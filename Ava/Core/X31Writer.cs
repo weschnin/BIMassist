@@ -20,6 +20,7 @@ public static class X31Writer
     private static readonly XNamespace SourceNs = "http://www.gaeb.de/GAEB_DA_XML/DA82/3.3";
     private static readonly XNamespace Ns = "http://www.gaeb.de/GAEB_DA_XML/DA31/3.3";
     private static readonly XNamespace BvbsNs = "BVBS";
+    private const int RemarkWidth = 9;
 
     public static string Serialize(AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows)
     {
@@ -63,7 +64,7 @@ public static class X31Writer
             {
                 if (!string.IsNullOrEmpty(row.ElementId))
                     throw new InvalidDataException("Es darf nur eine X31-Bemerkungsidentität angegeben werden.");
-                CheckText(row.RemarkIdentity, 9, "BIMassistID", false);
+                CheckText(row.RemarkIdentity, RemarkWidth, "X31-Bemerkungs-ID", false);
             }
             if (row.GroupLabel != null)
             {
@@ -145,11 +146,25 @@ public static class X31Writer
     private static QuantityTakeoffRow[] CreateMeasuredRows(IReadOnlyList<AvaQuantityRecord> records, bool useRevitElementId)
     {
         if (records == null) throw new InvalidDataException("Mengenermittlungsdatensätze fehlen.");
-        return records.Select(record => record == null
-            ? throw new InvalidDataException("Ein Mengenermittlungsdatensatz ist leer.")
-            : new QuantityTakeoffRow(record.LvItemId, record.Result, record.Unit, "",
-                ElementId: useRevitElementId ? record.RevitElementId : "")
-                { RemarkIdentity = useRevitElementId ? null : record.BimassistId }).ToArray();
+        return records.Select(record =>
+        {
+            if (record == null) throw new InvalidDataException("Ein Mengenermittlungsdatensatz ist leer.");
+            return new QuantityTakeoffRow(record.LvItemId, record.Result, record.Unit, "")
+            {
+                RemarkIdentity = useRevitElementId ? RevitIdForMeasuredRemark(record.RevitElementId) : record.BimassistId
+            };
+        }).ToArray();
+    }
+
+    internal static string RevitIdForMeasuredRemark(string id)
+    {
+        if (string.IsNullOrEmpty(id) || !id.All(char.IsAsciiDigit)
+            || !long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var numeric) || numeric <= 0)
+            throw new InvalidDataException($"Ungültige Revit-ElementID '{id}'. Für den X31-Export bitte BIMassistID wählen.");
+        if (id.Length > RemarkWidth)
+            throw new InvalidDataException($"Revit-ElementID '{id}' passt nicht in die {RemarkWidth}-stellige X31-Bemerkung. "
+                + "Keine Kürzung und keine Kommentarzeile: Bitte BIMassistID für den Export wählen.");
+        return id;
     }
 
     /// <summary>Write, flush, re-read and validate a same-directory temporary before atomic publication.

@@ -108,6 +108,48 @@ internal static class QuantityRunWindowTests
         Console.WriteLine("PASS: settings restore/capture, change callbacks, close/reopen, and refresh retention (real WPF).");
     }
 
+    internal static void SortByHeader()
+    {
+        var changes = new List<AvaQuantityViewSettings>();
+        var source = Run(Record("10", 2m), Record("2", 10m), Record("1", 1m));
+        var window = WithSettings(source, new() { Grouping = "" }, changes.Add);
+        window.ShowActivated = false;
+        window.ShowInTaskbar = false;
+        try
+        {
+            window.Show(); window.UpdateLayout();
+            var grid = Grid(window);
+            static IEnumerable<T> Descendants<T>(DependencyObject node) where T : DependencyObject
+            {
+                for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(node); i++)
+                {
+                    var child = System.Windows.Media.VisualTreeHelper.GetChild(node, i);
+                    if (child is T match) yield return match;
+                    foreach (var nested in Descendants<T>(child)) yield return nested;
+                }
+            }
+            void Click(string property)
+            {
+                var header = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grid)
+                    .Single(h => (h.Column as DataGridTextColumn)?.Binding is System.Windows.Data.Binding binding && binding.Path.Path == property);
+                typeof(System.Windows.Controls.Primitives.DataGridColumnHeader)
+                    .GetMethod("OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                    .Invoke(header, null);
+            }
+            string[] Ids() => grid.Items.Cast<object>().Select(item => (string)Value(item, "RevitElementId")!).ToArray();
+            Click("Result");
+            Check(Ids().SequenceEqual(["1", "10", "2"]), "Clicking Ergebnis must sort numerically ascending.");
+            Click("Result");
+            Check(Ids().SequenceEqual(["2", "10", "1"]), "Second click must reverse numeric order.");
+            Choose(window, "Familie und Typ");
+            Click("RevitElementId");
+            Check(Ids().SequenceEqual(["1", "2", "10"]), "Clicking Revit-ElementID must sort numerically even when grouped.");
+            Check(changes[^1].Sorts.SequenceEqual([new AvaQuantitySortSetting("RevitElementId", false)]), "Header sorting must persist the stable sort key.");
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS: actual DataGrid header sorts numeric values in both directions and with grouping.");
+    }
+
     internal static void TwoActionRowsAndMissingCallbacks()
     {
         bool? missing = null;
@@ -169,7 +211,7 @@ internal static class QuantityRunWindowTests
         {
             var grid = Grid(window);
             foreach (var column in grid.Columns) column.Visibility = Visibility.Collapsed;
-            var id = grid.Columns.Single(column => column.SortMemberPath == "RevitElementId");
+            var id = grid.Columns.Single(column => column.Header?.ToString() == "Revit-ElementID");
             var result = grid.Columns.Single(column => column.SortMemberPath == "Result");
             var groupingValue = grid.Columns.Single(column => column.SortMemberPath == "GroupingValue");
             result.Visibility = id.Visibility = groupingValue.Visibility = Visibility.Visible;

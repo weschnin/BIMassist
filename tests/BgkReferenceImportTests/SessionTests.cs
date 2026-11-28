@@ -17,11 +17,13 @@ internal static class SessionTests
         foreach (var signal in new[] { ExternalEventRequest.Accepted, ExternalEventRequest.Pending })
         {
             ExternalEvent.NextRaise = signal;
+            if (signal == ExternalEventRequest.Pending) reference.Symbols[0].Bgk!.Value = "09-26";
             ApiContext.Allowed = false; session.Queue(target); session.Queue(reference); ApiContext.Allowed = true;
             if (target.Symbols[0].Bgk!.SetCount != (signal == ExternalEventRequest.Accepted ? 0 : 1)) throw new Exception("Queue touched model before Execute");
             externalEvent.Fire(app);
         }
-        if (target.Symbols[0].Bgk!.SetCount != 2 || reference.Symbols[0].Bgk!.SetCount != 0 || externalEvent.Disposed)
+        if (target.Symbols[0].Bgk!.SetCount != 2 || target.Symbols[0].Bgk!.Value != "09-26"
+            || reference.Symbols[0].Bgk!.SetCount != 0 || externalEvent.Disposed)
             throw new Exception("Manager import must be repeatable and never replace the first queued target");
         Console.WriteLine("PASS BGK Manager API-free queue, duplicate guard, Accepted/Pending and repeatable imports");
 
@@ -31,6 +33,7 @@ internal static class SessionTests
         if (app.IdlingSubscribers != 0) throw new Exception("Closed BGK session retained its Idling subscription");
         Console.WriteLine("PASS BGK Manager closes idle events and detaches Idling in API context");
         ExternalEvent.NextRaise = ExternalEventRequest.Accepted;
+        reference.Symbols[0].Bgk!.Value = "09-27";
         target.CommitResult = TransactionStatus.Pending; target.IsModifiable = false; TaskDialog.Reset(); messages.Clear();
         session = new BgkReferenceImportSession(app, messages.Add, (_, _) => reference); externalEvent = ExternalEvent.Last!;
         ApiContext.Allowed = false; session.Queue(target); ApiContext.Allowed = true; externalEvent.Fire(app);
@@ -46,6 +49,7 @@ internal static class SessionTests
 
         foreach (var signal in new[] { ExternalEventRequest.Denied, ExternalEventRequest.TimedOut })
         {
+            reference.Symbols[0].Bgk!.Value = signal == ExternalEventRequest.Denied ? "09-28" : "09-29";
             target.CommitResult = TransactionStatus.Committed; TaskDialog.Reset();
             session = new BgkReferenceImportSession(app, messages.Add, (_, _) => reference); externalEvent = ExternalEvent.Last!;
             ExternalEvent.NextRaise = signal;

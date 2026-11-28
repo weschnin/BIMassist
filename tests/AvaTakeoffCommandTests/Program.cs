@@ -45,12 +45,9 @@ Check(validation.Contains("LV-Einheit") && validation.Contains("nicht umrechenba
 Check(source.Contains("result.Unmarked") && source.Contains("result.Unmapped"), "Scope omissions must be visible, not claimed a complete audit");
 var transfer = File.ReadAllText(Path.Combine(root, "Commands", "BgkTransferFromReferenceCommand.cs"));
 Check(transfer.Contains("Application.Documents") && transfer.Contains("!document.Equals(activeDocument)"), "Reference chooser must enumerate open projects and exclude the active document identity, even through a separate wrapper");
-Check(transfer.Contains("BgkReferenceTransfer.CreatePlan") && transfer.Contains("BuiltInParameter.ASSEMBLY_CODE")
-    && transfer.Contains("FamilyName(symbol)") && transfer.Contains("symbol.Name"), "Reference transfer does not use strict type identity and BGK field");
-var transferWriter = File.ReadAllText(Path.Combine(root, "Core", "BgkReferenceImportWriter.cs"));
-Check(transfer.Contains("writer.Write(activeDocument, targetSymbols, plan)")
-    && transferWriter.Contains("new Transaction(target") && transferWriter.Contains("parameter.Set(entry.Value)")
-    && transferWriter.Contains("BuiltInParameter.ASSEMBLY_CODE") && transferWriter.Contains("target!.GetElement(entry.Id)")
-    && transfer.Contains("FileSaveDialog(\"Tabellarischer Text"), "Shared reference transfer transaction, committed readback or optional text report missing");
+// Exact matching, the three built-in fields, report choices and commit/readback are exercised
+// through the real workflow in BgkReferenceImportTests; do not pin its local variables here.
+Check(transfer.Contains("BgkReferenceTransfer.CreatePlan") && transfer.Contains("writer.Write(activeDocument"),
+    "Reference transfer must use the shared exact-match planner and writer on the active project");
 ExecuteTests.Run();
 Console.WriteLine("PASS AVA quantity command ribbon/context/read-only/export-blocking and X31 save-dialog wiring (static, no Revit-host claim)");

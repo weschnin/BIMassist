@@ -338,7 +338,7 @@
                     Margin="8,0,0,0" Padding="8,2" Height="23"/>
             <TextBlock Width="10" />
             <Button Content="BGK aus Referenzprojekt übernehmen" Command="{Binding ImportBgkFromReference}"
-                    ToolTip="BGK aus einem geöffneten Referenzprojekt übernehmen: exakter, eindeutiger Familien-/Typname; nur ASSEMBLY_CODE"
+                    ToolTip="Baugruppencode, Typnummer und Beschreibung aus einem geöffneten Referenzprojekt übernehmen: exakter, eindeutiger Familien- und Typname."
                     Margin="8,3,0,0" Padding="8,2" MinHeight="26">
                 <Button.ContentTemplate>
                     <DataTemplate>

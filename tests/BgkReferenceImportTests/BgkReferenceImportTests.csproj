@@ -8,6 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\Ava\Core\BgkReferenceTransfer.cs" Link="BgkReferenceTransfer.cs" />
+    <Compile Include="..\..\Ava\Core\AvaExportDestination.cs" Link="AvaExportDestination.cs" />
+    <Compile Include="..\..\Ava\Core\CatalogReaders.cs" Link="CatalogReaders.cs" />
     <Compile Include="..\..\Core\BgkReferenceImportWriter.cs" Link="BgkReferenceImportWriter.cs" />
     <Compile Include="..\..\Ava\Revit\X31ReviewTransactionRecovery.cs" Link="X31ReviewTransactionRecovery.cs" />
     <Compile Include="..\..\Commands\BgkTransferFromReferenceCommand.cs" Link="BgkTransferFromReferenceCommand.cs" />

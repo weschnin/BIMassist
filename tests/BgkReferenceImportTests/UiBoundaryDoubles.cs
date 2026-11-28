@@ -44,20 +44,17 @@ namespace Autodesk.Revit.UI
         public TaskDialogCommonButtons CommonButtons;
         public TaskDialogResult DefaultButton;
         public static TaskDialogResult Confirmation = TaskDialogResult.Yes;
+        public static TaskDialogResult ReportConfirmation = TaskDialogResult.No;
         public static Action<TaskDialog>? OnShow;
         public static List<string> Shown = [];
         public string Title => title;
-        public TaskDialogResult Show() { Shown.Add(title); OnShow?.Invoke(this); return CommonButtons.HasFlag(TaskDialogCommonButtons.Yes) ? Confirmation : TaskDialogResult.Ok; }
+        public TaskDialogResult Show()
+        {
+            Shown.Add(title); OnShow?.Invoke(this);
+            return title == "Nicht übernommene Typen" ? ReportConfirmation
+                : CommonButtons.HasFlag(TaskDialogCommonButtons.Yes) ? Confirmation : TaskDialogResult.Ok;
+        }
         public static TaskDialogResult Show(string title, string message) { Shown.Add(title); return TaskDialogResult.No; }
-        public static void Reset() { Shown.Clear(); Confirmation = TaskDialogResult.Yes; OnShow = null; }
-    }
-    public enum ItemSelectionDialogResult { Confirmed, Cancelled }
-    public sealed class FileSaveDialog(string filter) : IDisposable
-    {
-        public string Title = "", DefaultFilterEntry = "", InitialFileName = "";
-        public string Filter = filter;
-        public ItemSelectionDialogResult Show() => ItemSelectionDialogResult.Cancelled;
-        public object? GetSelectedModelPath() => null;
-        public void Dispose() { }
+        public static void Reset() { Shown.Clear(); Confirmation = TaskDialogResult.Yes; ReportConfirmation = TaskDialogResult.No; OnShow = null; }
     }
 }

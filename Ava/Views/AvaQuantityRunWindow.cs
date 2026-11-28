@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -210,6 +211,7 @@ internal sealed class AvaQuantityRunWindow : Window
         grid.ContextMenu = columnMenu;
         rowsView = CollectionViewSource.GetDefaultView(rows);
         grid.ItemsSource = rowsView;
+        grid.Sorting += SortColumn;
         Grid.SetRow(grid, 4);
         layout.Children.Add(grid);
 
@@ -289,9 +291,9 @@ internal sealed class AvaQuantityRunWindow : Window
 
     internal AvaQuantityViewSettings CaptureSettings() => new()
     {
-        Columns = grid.Columns.Select(column => new AvaQuantityColumnSetting(column.SortMemberPath, column.DisplayIndex,
+        Columns = grid.Columns.Select(column => new AvaQuantityColumnSetting(ColumnKey(column.SortMemberPath), column.DisplayIndex,
             column.Visibility == Visibility.Visible, DisplayWidth(column))).ToArray(),
-        Sorts = rowsView.SortDescriptions.Select(sort => new AvaQuantitySortSetting(sort.PropertyName,
+        Sorts = rowsView.SortDescriptions.Select(sort => new AvaQuantitySortSetting(ColumnKey(sort.PropertyName),
             sort.Direction == ListSortDirection.Descending)).ToArray(),
         Grouping = SelectedGrouping(),
         VisibleOnly = visibleOnly.IsChecked == true,
@@ -301,9 +303,10 @@ internal sealed class AvaQuantityRunWindow : Window
     internal AvaQuantityTable CaptureTable()
     {
         var columns = grid.Columns.Where(column => column.Visibility == Visibility.Visible).OrderBy(column => column.DisplayIndex).ToArray();
-        return new AvaQuantityTable(columns.Select(column => new AvaQuantityTableColumn(column.SortMemberPath,
+        return new AvaQuantityTable(columns.Select(column => new AvaQuantityTableColumn(ColumnKey(column.SortMemberPath),
             column.Header?.ToString() ?? "", DisplayWidth(column))).ToArray(),
-            rowsView.Cast<RunRow>().Select(row => (IReadOnlyList<object?>)columns.Select(column => row.Cell(column.SortMemberPath)).ToArray()).ToArray());
+            rowsView.Cast<RunRow>().Select(row => (IReadOnlyList<object?>)columns
+                .Select(column => row.Cell(ColumnKey(column.SortMemberPath))).ToArray()).ToArray());
     }
 
     private static double DisplayWidth(DataGridColumn column) => column.Width.IsAbsolute ? column.Width.Value
@@ -314,10 +317,45 @@ internal sealed class AvaQuantityRunWindow : Window
         if (!suppressSettings) postSettings?.Invoke(CaptureSettings());
     }
 
+    private void SortColumn(object? sender, DataGridSortingEventArgs args)
+    {
+        // The DataGrid's default handler adds synthetic group sorts to SortDescriptions.
+        // Apply only the user's column sorts to the shared view, including when grouped.
+        args.Handled = true;
+        var path = args.Column.SortMemberPath;
+        var current = rowsView.SortDescriptions.ToList();
+        var index = current.FindIndex(sort => sort.PropertyName == path);
+        var direction = index >= 0 && current[index].Direction == ListSortDirection.Ascending
+            ? ListSortDirection.Descending : ListSortDirection.Ascending;
+        var requested = new SortDescription(path, direction);
+        if ((System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift) == 0)
+            current = [requested];
+        else if (index < 0) current.Add(requested);
+        else current[index] = requested;
+
+        var previousSuppression = suppressSettings;
+        suppressSettings = true;
+        try
+        {
+            using (rowsView.DeferRefresh())
+            {
+                rowsView.SortDescriptions.Clear();
+                foreach (var sort in current) rowsView.SortDescriptions.Add(sort);
+            }
+            foreach (var column in grid.Columns)
+            {
+                var sortIndex = current.FindIndex(sort => sort.PropertyName == column.SortMemberPath);
+                column.SortDirection = sortIndex >= 0 ? current[sortIndex].Direction : null;
+            }
+        }
+        finally { suppressSettings = previousSuppression; }
+        SettingsChanged();
+    }
+
     private void RestoreSettings(AvaQuantityViewSettings? settings)
     {
         if (settings == null) return;
-        var columns = grid.Columns.ToDictionary(column => column.SortMemberPath, StringComparer.Ordinal);
+        var columns = grid.Columns.ToDictionary(column => ColumnKey(column.SortMemberPath), StringComparer.Ordinal);
         var restored = new HashSet<string>(StringComparer.Ordinal);
         var order = new List<DataGridColumn>();
         foreach (var setting in settings.Columns.OrderBy(column => column.DisplayIndex))
@@ -327,14 +365,14 @@ internal sealed class AvaQuantityRunWindow : Window
             if (double.IsFinite(setting.Width) && setting.Width > 0) column.Width = new DataGridLength(setting.Width);
             order.Add(column);
         }
-        order.AddRange(grid.Columns.Where(column => !restored.Contains(column.SortMemberPath)));
+        order.AddRange(grid.Columns.Where(column => !restored.Contains(ColumnKey(column.SortMemberPath))));
         for (var index = 0; index < order.Count; index++) order[index].DisplayIndex = index;
         rowsView.SortDescriptions.Clear();
         foreach (var sort in settings.Sorts)
         {
             if (!columns.TryGetValue(sort.Key, out var column)) continue;
             var direction = sort.Descending ? ListSortDirection.Descending : ListSortDirection.Ascending;
-            rowsView.SortDescriptions.Add(new SortDescription(sort.Key, direction));
+            rowsView.SortDescriptions.Add(new SortDescription(column.SortMemberPath, direction));
             column.SortDirection = direction;
         }
         visibleOnly.IsChecked = settings.VisibleOnly;
@@ -369,10 +407,14 @@ internal sealed class AvaQuantityRunWindow : Window
         postSelection(selected, isolate);
     }
 
+    // Persist the original column key and keep IDs as text in the grid/Excel; sort by the full 64-bit value.
+    private static string ColumnKey(string sortProperty) => sortProperty == nameof(RunRow.RevitElementIdNumber)
+        ? nameof(RunRow.RevitElementId) : sortProperty;
+
     private void AddColumn(string header, string property, double width) => grid.Columns.Add(new DataGridTextColumn
     {
         Header = header,
-        SortMemberPath = property,
+        SortMemberPath = property == nameof(RunRow.RevitElementId) ? nameof(RunRow.RevitElementIdNumber) : property,
         Binding = new Binding(property) { Mode = BindingMode.OneWay, StringFormat = property == nameof(RunRow.Result) ? "0.###" : null },
         Width = new DataGridLength(width)
     });
@@ -400,6 +442,8 @@ internal sealed class AvaQuantityRunWindow : Window
         public string Kurztext => record.Kurztext;
         public string Unit => record.Unit;
         public string RevitElementId => record.RevitElementId;
+        public long? RevitElementIdNumber => long.TryParse(record.RevitElementId, NumberStyles.None,
+            CultureInfo.InvariantCulture, out var id) ? id : null;
         public string FormulaWithParameters => AvaQuantityDisplay.FormulaWithParameters(record.FormulaWithParameters);
         public string FormulaWithValues => AvaQuantityDisplay.FormulaWithValues(record.FormulaWithValues);
 

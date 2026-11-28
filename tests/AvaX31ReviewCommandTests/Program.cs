@@ -19,6 +19,7 @@ internal static class Program
         }
         QuantityRunWindowTests.GroupingAlwaysReflectsCurrentChoice();
         QuantityRunWindowTests.SettingsRoundTripAndRefresh();
+        QuantityRunWindowTests.SortByHeader();
         QuantityRunWindowTests.TwoActionRowsAndMissingCallbacks();
         QuantityRunWindowTests.ExcelCapturesCurrentPresentation();
         QuantityRunWindowTests.ExcelEmptyStateIsVisible();

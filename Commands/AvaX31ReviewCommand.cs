@@ -463,6 +463,8 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         private void ExportMeasuredX31(Document document, bool useRevitElementId)
         {
             if (quantityRun == null) throw new InvalidOperationException("Der gespeicherte Mengenermittlungslauf ist nicht verfügbar.");
+            if (useRevitElementId)
+                foreach (var record in quantityRun.Records) X31Writer.RevitIdForMeasuredRemark(record.RevitElementId);
             var save = CreateExportPicker("GAEB-Mengenermittlung (*.x31)|*.x31|Alle Dateien (*.*)|*.*",
                 "Gemessene Mengen als X31 speichern", ".x31");
             if (save.ShowDialog() != true)

@@ -415,12 +415,20 @@ internal static class Program
                 && !bimassistXml.ToString().Contains("Wand", StringComparison.Ordinal),
                 "Formula or grouping values leaked into the plain X31 export.");
 
-            var revitXml = XDocument.Parse(X31Writer.SerializeMeasured(template, [record], useRevitElementId: true));
-            var revitRows = revitXml.Descendants(Ns + "QTakeoff").Select(element => (string)element.Attribute("Row")!).ToArray();
-            Require(revitRows.Any(row => row.Contains("1234567890123", StringComparison.Ordinal)),
-                "The selected Revit ElementID is missing from X31 output.");
-            Require(revitRows.All(row => !row.Contains("[Länge]", StringComparison.Ordinal)
-                            && !row.Contains("Bauteil", StringComparison.Ordinal)), "Formula or grouping rows were emitted for the Revit-ID export.");
+            try
+            {
+                _ = X31Writer.SerializeMeasured(template, [record], useRevitElementId: true);
+                throw new Exception("A 13-digit ElementID must be rejected rather than exported via comment or truncated.");
+            }
+            catch (InvalidDataException ex) { Require(ex.Message.Contains("BIMassistID", StringComparison.Ordinal), "Missing identity alternative."); }
+            var revitExport = X31Writer.SerializeMeasured(template, [record with { RevitElementId = "123456789" }], useRevitElementId: true);
+            Validate(revitExport);
+            var revitRow = XDocument.Parse(revitExport).Descendants(Ns + "QTakeoff").Single().Attribute("Row")!.Value;
+            Equal(80, revitRow.Length);
+            Require(revitRow[12] != '*', "Measured X31 must never emit a comment row.");
+            Equal("123456789", revitRow.Substring(13, 9));
+            Equal("91", revitRow.Substring(29, 2));
+            Equal("7=", revitRow.Substring(31, 38).Trim());
         });
         Test("persisted run X31 export uses its embedded template and only measured records", () =>
         {

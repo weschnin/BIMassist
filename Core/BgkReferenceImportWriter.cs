@@ -8,24 +8,50 @@ internal sealed class BgkReferenceImportWriter
 {
     private Transaction? transaction;
     private Document? target;
-    private (ElementId Id, string Value)[] expected = [];
+    private (ElementId Id, BgkFieldUpdate Update)[] expected = [];
     private bool commitAccepted, checkedOutcome;
     internal bool IsBusy => transaction != null;
     internal Action? Committed { get; set; }
     internal Action<string>? Report { get; set; }
     internal string? LastError { get; private set; }
 
-    internal bool Write(Document target, IReadOnlyList<FamilySymbol> symbols, IReadOnlyList<BgkTransferDecision> plan)
+    internal static (string FamilyName, string TypeName) Key(ElementType type) =>
+        ((type as FamilySymbol)?.Family?.Name ?? type.FamilyName, type.Name);
+
+    internal static Parameter? TextParameter(ElementType type, BgkTypeField field)
+    {
+        var id = field switch
+        {
+            BgkTypeField.Code => BuiltInParameter.ASSEMBLY_CODE,
+            BgkTypeField.TypeNumber => BuiltInParameter.ALL_MODEL_TYPE_COMMENTS,
+            BgkTypeField.TypeDescription => BuiltInParameter.ALL_MODEL_DESCRIPTION,
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+        var parameter = type.get_Parameter(id);
+        return parameter is { StorageType: StorageType.String }
+            && parameter.Definition.GetDataType().Equals(SpecTypeId.String.Text) ? parameter : null;
+    }
+
+    internal static string FieldName(BgkTypeField field) => field switch
+    {
+        BgkTypeField.Code => "Baugruppencode",
+        BgkTypeField.TypeNumber => "Typnummer (Typkommentare)",
+        BgkTypeField.TypeDescription => "Beschreibung",
+        _ => throw new ArgumentOutOfRangeException(nameof(field))
+    };
+
+    internal bool Write(Document target, IReadOnlyList<ElementType> types, IReadOnlyList<BgkTransferDecision> plan)
     {
         if (IsBusy) throw new InvalidOperationException("Die vorherige BGK-Transaktion ist noch nicht abgeschlossen.");
         if (!target.IsValidObject || target.IsFamilyDocument || target.IsReadOnly || target.IsModifiable)
             throw new InvalidOperationException("Die BGK-Übernahme benötigt ein gültiges, beschreibbares Revit-Projekt ohne laufende Transaktion.");
         this.target = target;
         LastError = null; commitAccepted = false; checkedOutcome = false;
-        expected = plan.Where(x => x.Status == BgkTransferStatus.Copy).Select(decision =>
+        var targetTypes = types.ToLookup(Key);
+        expected = plan.Where(x => x.Status == BgkTransferStatus.Copy).SelectMany(decision =>
         {
-            var symbol = symbols.Single(x => (x.Family?.Name ?? "") == decision.Target.FamilyName && x.Name == decision.Target.TypeName);
-            return (symbol.Id, decision.Value!);
+            var type = targetTypes[(decision.Target.FamilyName, decision.Target.TypeName)].Single();
+            return decision.Updates.Select(update => (type.Id, update));
         }).ToArray();
         transaction = new Transaction(target, "BGK aus Referenzprojekt übernehmen");
         try
@@ -35,12 +61,12 @@ internal sealed class BgkReferenceImportWriter
             transaction.SetFailureHandlingOptions(transaction.GetFailureHandlingOptions().SetForcedModalHandling(true));
             foreach (var entry in expected)
             {
-                var parameter = (target.GetElement(entry.Id) as FamilySymbol)?.get_Parameter(BuiltInParameter.ASSEMBLY_CODE)
-                    ?? throw new InvalidOperationException("ASSEMBLY_CODE verschwand während der Übernahme.");
-                if (parameter.IsReadOnly || parameter.StorageType != StorageType.String
-                    || !parameter.Definition.GetDataType().Equals(SpecTypeId.String.Text))
-                    throw new InvalidOperationException("ASSEMBLY_CODE ist nicht mehr als Text beschreibbar.");
-                if (!parameter.Set(entry.Value)) throw new InvalidOperationException("BGK konnte nicht gesetzt werden.");
+                var field = FieldName(entry.Update.Field);
+                var parameter = target.GetElement(entry.Id) is ElementType type ? TextParameter(type, entry.Update.Field) : null;
+                if (parameter is not { IsReadOnly: false })
+                    throw new InvalidOperationException($"{field} am Typ {entry.Id.Value} ist nicht mehr beschreibbar.");
+                if (!parameter.Set(entry.Update.Value))
+                    throw new InvalidOperationException($"{field} am Typ {entry.Id.Value} konnte nicht gesetzt werden.");
             }
             var status = transaction.Commit();
             commitAccepted = status is TransactionStatus.Committed or TransactionStatus.Pending;
@@ -74,11 +100,11 @@ internal sealed class BgkReferenceImportWriter
                     throw new InvalidOperationException("Revit hat die BGK-Transaktion nicht übernommen.");
                 foreach (var entry in expected)
                 {
-                    var readback = (target!.GetElement(entry.Id) as FamilySymbol)?.get_Parameter(BuiltInParameter.ASSEMBLY_CODE)?.AsString();
-                    if (!string.Equals(readback, entry.Value, StringComparison.Ordinal))
-                        throw new InvalidOperationException("Die BGK-Rückleseprüfung nach Commit ist fehlgeschlagen.");
+                    var readback = target!.GetElement(entry.Id) is ElementType type ? TextParameter(type, entry.Update.Field)?.AsString() : null;
+                    if (!string.Equals(readback, entry.Update.Value, StringComparison.Ordinal))
+                        throw new InvalidOperationException($"Rückleseprüfung nach Commit fehlgeschlagen: {FieldName(entry.Update.Field)}, Typ {entry.Id.Value}.");
                 }
-                Notify("BGK-Übernahme abgeschlossen; ASSEMBLY_CODE nach Commit geprüft.");
+                Notify("BGK-Übernahme abgeschlossen; geänderte Typwerte nach Commit geprüft.");
                 var callback = Committed; Committed = null;
                 try { callback?.Invoke(); }
                 catch (Exception ex) { Notify("BGK-Übernahme bestätigt; Ergebnisanzeige/Bericht fehlgeschlagen: " + ex.Message); }
