@@ -93,8 +93,11 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             if (result.Errors.Count > 0)
             {
                 const int errorLimit = 15;
-                message = "Mengenermittlung abgebrochen: " + result.Errors.Count + " Fehler. Keine X31-Datei erstellt oder ersetzt.\n\n"
-                    + TemplateDiagnostics(template, workspace) + "\n\n"
+                var cause = ConciseCause(result.Errors[0]);
+                message = $"Mengenermittlung abgebrochen: {result.Errors.Count} Fehler in {result.Errors.Select(error => error.ElementId).Distinct(StringComparer.Ordinal).Count()} Element(en). "
+                    + "Keine Mengen übernommen. Ursache: " + cause;
+                var details = TemplateDiagnostics(template, workspace) + "\n\n"
+                    + "Keine X31-Datei erstellt oder ersetzt.\n"
                     + ResultDiagnostics(result, failed: true)
                     + "\n" + SkipDiagnostics(result)
                     + "\nUmfang: " + scopeDescription
@@ -102,16 +105,18 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                     + "\n\nFehlerdetails (erste " + Math.Min(errorLimit, result.Errors.Count) + " von " + result.Errors.Count + ", maximal " + errorLimit + "):\n"
                     + string.Join("\n\n", result.Errors.Take(errorLimit).Select(e => e.Message))
                     + (result.Errors.Count > errorLimit ? "\n" + (result.Errors.Count - errorLimit) + " weitere Fehler nicht angezeigt." : "");
-                TaskDialog.Show("AVA – Mengenermittlung", message);
+                ShowDiagnostic("AVA – Mengenermittlung", "Mengenermittlung abgebrochen", message, details);
                 return Result.Failed;
             }
             if (result.Rows.Count == 0)
             {
-                TaskDialog.Show("AVA – Mengenermittlung", "Keine passenden Mengenzeilen gefunden.\n" + TemplateDiagnostics(template, workspace)
+                var summary = $"Keine Mengen ermittelt. {result.Examined} Bauteil(e) geprüft. Prüfen Sie BGK-/Typkennzeichnung, Zuordnung und Bedingungen.";
+                var details = TemplateDiagnostics(template, workspace)
                     + "\n" + ResultDiagnostics(result)
                     + "\n" + SkipDiagnostics(result)
                     + "\nUmfang: " + scopeDescription
-                    + "\nKeine Datei erstellt. Verknüpfte Modelle werden nicht ausgewertet.");
+                    + "\nKeine Datei erstellt. Verknüpfte Modelle werden nicht ausgewertet.";
+                ShowDiagnostic("AVA – Mengenermittlung", "Keine Mengen ermittelt", summary, details);
                 return Result.Cancelled;
             }
             var labels = grouping.Mode switch
@@ -159,7 +164,12 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 {
                     details.Add(SkipDiagnostics(result));
                 }
-                TaskDialog.Show("AVA – Mengenermittlung Hinweise", string.Join("\n", details));
+                var summary = "Berechnung abgeschlossen";
+                if (result.SkippedTotal > 0)
+                    summary += $": {result.SkippedTotal} Element(e) ohne Mengenzeile. Prüfen Sie BGK-/Typkennzeichnung, Zuordnung oder Bedingungen.";
+                if (warnings.Count > 0)
+                    summary += $" {warnings.Count} Vorlagenhinweis(e); Vorlage prüfen.";
+                ShowDiagnostic("AVA – Mengenermittlung Hinweise", "Berechnung mit Hinweisen", summary, string.Join("\n", details));
             }
             if (present != null) present(persistedRun);
             else AvaQuantityRunWindowHost.Show(application, document, persistedRun);
@@ -171,8 +181,9 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         }
         catch (Exception ex)
         {
-            message = "Die AVA-Mengenermittlung konnte nicht abgeschlossen werden.\n\n" + ex.Message
-                + (scopeDescription == null ? "" : "\n\nUmfang: " + scopeDescription);
+            message = "Mengenermittlung fehlgeschlagen. Ursache: " + ConciseText(ex.Message, 130);
+            ShowDiagnostic("AVA – Mengenermittlung", "Berechnung fehlgeschlagen", message,
+                ex.ToString() + (scopeDescription == null ? "" : "\n\nUmfang: " + scopeDescription));
             return Result.Failed;
         }
     }
@@ -197,6 +208,39 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         "Vorlage (benutzerweit zuletzt gewählt, nicht projektgebunden): " + template.Name + " (" + template.Version + ")\n"
         + workspace.LastTemplatePath + "\nBGK-Quelle: " + template.BgkIdentification
         + "\nTyp-Quelle: " + template.TypeIdentification + "\nKeine automatische Typ-/Instanz-Ausweichsuche.";
+
+    private static string ConciseCause(TakeoffIssue issue)
+    {
+        var lines = issue.Message.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var detail = lines.Length > 1 ? lines[1] : lines[0];
+        if (detail.StartsWith("Parameter ", StringComparison.Ordinal))
+        {
+            var parameter = detail["Parameter ".Length..].Split(" | ", 2, StringSplitOptions.None)[0];
+            if (detail.Contains("nicht vorhanden", StringComparison.Ordinal)) return $"Parameter „{parameter}“ fehlt im gewählten Geltungsbereich.";
+            if (detail.Contains("mehrdeutig", StringComparison.Ordinal)) return $"Parameter „{parameter}“ ist im gewählten Geltungsbereich nicht eindeutig.";
+            if (detail.Contains("keinen Wert", StringComparison.Ordinal) || detail.Contains("kein Wert", StringComparison.Ordinal))
+                return $"Parameter „{parameter}“ enthält keinen verwendbaren Wert.";
+        }
+        return ConciseText(detail, 110);
+    }
+
+    private static string ConciseText(string text, int maxLength)
+    {
+        var endOfSentence = text.IndexOf(". ", StringComparison.Ordinal);
+        var firstSentence = (endOfSentence < 0 ? text : text[..(endOfSentence + 1)]).Trim();
+        return firstSentence.Length <= maxLength ? firstSentence : firstSentence[..(maxLength - 1)] + "…";
+    }
+
+    private static void ShowDiagnostic(string title, string instruction, string summary, string details)
+    {
+        var dialog = new TaskDialog(title)
+        {
+            MainInstruction = instruction,
+            MainContent = summary,
+            ExpandedContent = details
+        };
+        dialog.Show();
+    }
 
     // Mirror WpfOwner's Revit HWND ownership without showing a second window.
     // WPF CommonDialog accepts a Window, not an arbitrary external HWND.

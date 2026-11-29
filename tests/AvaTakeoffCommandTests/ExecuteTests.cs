@@ -22,6 +22,14 @@ internal static class ExecuteTests
 
     public static void Run()
     {
+        Test("informational dialogs do not consume queued confirmation answers", _ =>
+        {
+            TaskDialog.Answers.Enqueue(TaskDialogResult.Yes);
+            new TaskDialog("Information") { MainInstruction = "Notice" }.Show();
+            var confirmation = new TaskDialog("Confirmation") { CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No };
+            Equal(TaskDialogResult.Yes, confirmation.Show());
+            Equal(1, TaskDialog.Confirmations.Count);
+        });
         Test("recalculation diagnoses exact identification source and missing versus empty without guessing values", f =>
         {
             var template = f.Template();
@@ -32,7 +40,7 @@ internal static class ExecuteTests
             f.Instance.Category!.Name = "Skelettbau";
             f.Remember(template);
             Equal(Result.Cancelled, f.Recalculate(false, _ => throw new Exception("Unmarked element was measured")));
-            var notice = TaskDialog.Notices.Single();
+            var notice = TaskDialog.ShownDialogs.Single().ExpandedContent;
             Contains("Klasse: FamilyInstance", notice);
             Contains("Kategorie: Skelettbau", notice);
             Contains("Familie: Sample family", notice);
@@ -58,7 +66,7 @@ internal static class ExecuteTests
             for (var i = 0; i < 101; i++) f.Document.Elements.Add(new FamilyInstance { Id = new(500000 + i), TypeId = new(999999) });
             f.Remember(template);
             Equal(Result.Succeeded, f.Recalculate(false, _ => { }));
-            var notice = TaskDialog.Notices.Single();
+            var notice = TaskDialog.ShownDialogs.Single().ExpandedContent;
             Contains("Untersuchte Modellelemente: 103 (verschiedene ElementIDs)", notice);
             Contains("Mit passender BGK-/Typzuordnung: 2", notice);
             Contains("Elemente mit Mengenzeile: 1 (verschiedene ElementIDs)", notice);
@@ -93,9 +101,9 @@ internal static class ExecuteTests
             f.Remember(template);
             foreach (var visibleOnly in new[] { false, true })
             {
-                TaskDialog.Notices.Clear();
+                TaskDialog.Notices.Clear(); TaskDialog.ShownDialogs.Clear();
                 Equal(Result.Succeeded, f.Recalculate(visibleOnly, _ => { }));
-                var notice = TaskDialog.Notices.Single();
+                var notice = TaskDialog.ShownDialogs.Single().ExpandedContent;
                 Contains("Untersuchte Modellelemente: 3", notice);
                 Contains("Ohne vollständige BGK-/Typkennzeichnung: 1", notice);
                 Contains("Elemente mit Mengenzeile: 2", notice);
@@ -237,7 +245,7 @@ internal static class ExecuteTests
             Check(ReferenceEquals(previous, AvaQuantityRunStorage.Load(f.Document)), "Rollback lost the last confirmed snapshot");
             Check(!f.Document.IsModifiable, "Rollback left the storage transaction open");
         });
-        Test("failed recalculation preserves the last run and its existing error details", f =>
+        Test("failed recalculation shows a concise cause and retains technical details as expandable content", f =>
         {
             f.Remember(f.Template());
             Equal(Result.Succeeded, f.Execute());
@@ -248,8 +256,13 @@ internal static class ExecuteTests
             f.Remember(invalid);
             var callbacks = 0;
             Equal(Result.Failed, f.Recalculate(false, _ => callbacks++));
-            Contains("Missing", f.Message);
-            Contains("429496", f.Message);
+            Contains("Mengenermittlung abgebrochen", f.Message);
+            Check(f.Message.Length < 240, "failure message should stay concise");
+            var dialog = TaskDialog.ShownDialogs.Single();
+            Contains("fehlt im gewählten Geltungsbereich", dialog.MainContent);
+            Check(dialog.MainContent.Length < 240, "failure dialog should stay concise");
+            Contains("Missing", dialog.ExpandedContent);
+            Contains("429496", dialog.ExpandedContent);
             Equal(0, callbacks);
             Equal(1, Transaction.StartCount);
             Equal(1, AvaQuantityRunStorage.SaveCount);
@@ -266,7 +279,7 @@ internal static class ExecuteTests
             Equal(1, Transaction.StartCount);
             Equal(1, AvaQuantityRunStorage.SaveCount);
             Check(ReferenceEquals(previous, AvaQuantityRunStorage.Load(f.Document)), "Empty recalculation discarded the last run");
-            Contains("Keine passenden Mengenzeilen", TaskDialog.Notices.Single());
+            Contains("Keine Mengen ermittelt", TaskDialog.ShownDialogs.Single().MainInstruction);
         });
         Test("visible-only scope passes the active view to collection and persists only its visible instances", f =>
         {
@@ -304,7 +317,7 @@ internal static class ExecuteTests
             for (var id = 600; id <= 609; id++) f.Document.Elements.Add(new FamilyInstance { Id = new(id), TypeId = unmatchedType.Id });
             f.Remember(f.Template()); f.ApproveAndSave();
             Equal(Result.Succeeded, f.Execute());
-            var details = TaskDialog.Notices.Single();
+            var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
             Contains("Elemente ohne Mengenzeile", details);
             Contains("Element 520: BGK '' / Typ '' unvollständig", details);
             Contains("Element 609: BGK '999' / Typ '99': keine exakte Zuordnung.", details);
@@ -315,6 +328,8 @@ internal static class ExecuteTests
             AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.Position, VisibleOnly: true));
             f.Remember(f.Template());
             Equal(Result.Failed, f.Execute()); Contains("Ansichtsvorlage", f.Message); f.NoOutput();
+            Check(f.Message.Length < 200, "unexpected calculation error should stay concise");
+            Contains("Ansichtsvorlage", TaskDialog.ShownDialogs.Single().ExpandedContent);
             Equal(0, TaskDialog.Confirmations.Count);
         });
         Test("actual Execute stores converted real model-parameter results in the project run", f =>
@@ -460,10 +475,11 @@ internal static class ExecuteTests
                 Operator = ConditionOperator.Equal, Operand = OperandKind.Numeric, Number = 625, Unit = "mm" });
             f.Remember(template);
             Equal(Result.Failed, f.Execute()); f.NoOutput();
-            Contains(f.TemplatePath, f.Message); Contains("BGK 001 / Typ 02", f.Message);
-            Contains("LV 0010", f.Message); Contains("AVA_DN Equal 625 mm", f.Message);
-            Contains(template.Mappings[0].Id.ToString(), f.Message);
-            Check(!f.Message.Contains("Element 429496: Element 429496"), "Element prefix is duplicated");
+            var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
+            Contains(f.TemplatePath, details); Contains("BGK 001 / Typ 02", details);
+            Contains("LV 0010", details); Contains("AVA_DN Equal 625 mm", details);
+            Contains(template.Mappings[0].Id.ToString(), details);
+            Check(!details.Contains("Element 429496: Element 429496"), "Element prefix is duplicated");
             Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);
         });
         Test("one failed quantity blocks all valid sibling rows and never asks to save", f =>
@@ -471,8 +487,10 @@ internal static class ExecuteTests
             var template = f.Template(); template.Mappings[0].Positions.Add(new() { LvItemId = "FirstItem", Quantity = new()
                 { Source = new() { Kind = ParameterKind.LocalFamily, Name = "Missing", Spec = "LENGTH", Scope = ParameterScope.Instance }, Unit = "m" } });
             f.Remember(template); f.ApproveAndSave();
-            Equal(Result.Failed, f.Execute()); Contains("Keine X31-Datei", f.Message); Contains("Missing", f.Message);
-            Contains("429496", f.Message); f.NoOutput(); Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);
+            Equal(Result.Failed, f.Execute()); Contains("Mengenermittlung abgebrochen", f.Message);
+            var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
+            Contains("Keine X31-Datei", details); Contains("Missing", details);
+            Contains("429496", details); f.NoOutput(); Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);
             Equal(0, AvaQuantityRunStorage.SaveCount);
         });
         foreach (var defect in new[] { "spec", "storage" })
@@ -487,8 +505,10 @@ internal static class ExecuteTests
             f.Remember(template); f.ApproveAndSave();
             var outcome = f.Execute();
             // The old bug exported the valid sibling. Check the actual file, not just a fabricated reader result.
-            f.NoOutput(); Equal(Result.Failed, outcome); Contains("Identification", f.Message);
-            Contains(defect == "spec" ? "Parameterspezifikation" : "Zeichenfolge", f.Message);
+            f.NoOutput(); Equal(Result.Failed, outcome);
+            var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
+            Contains("Identification", details);
+            Contains(defect == "spec" ? "Parameterspezifikation" : "Zeichenfolge", details);
             Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);
         });
         Test("fatal quantity failure reports complete scope counts in message and dialog without replacing a target", f =>
@@ -509,19 +529,20 @@ internal static class ExecuteTests
             Check(original.SequenceEqual(File.ReadAllBytes(f.Output)), "Fatal result replaced existing output");
             Equal(1, System.IO.Directory.GetFiles(f.Directory, "*.x31").Length);
             Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);
-            Contains("Untersuchte Modellelemente: 3", f.Message);
-            Contains("Ohne vollständige BGK-/Typkennzeichnung: 1", f.Message);
-            Contains("Ohne passende BGK-/Typzuordnung: 1", f.Message);
-            Contains("Ermittelte Mengenzeilen (nicht exportiert): 1", f.Message);
-            Contains("1 Fehler", f.Message); Contains("Absent", f.Message);
-            Contains("Umfang: Revit-Ansichtssichtbarkeit in „Grundriss EG“", f.Message);
-            Contains("dauerhaft in Ansicht oder Kategorie sowie temporär ausgeblendete Elemente ausgeschlossen", f.Message);
-            Contains("Zoom-/Pan-Bildausschnitt nicht maßgeblich", f.Message);
-            Contains("Elemente außerhalb des Zuschneidebereichs können dennoch enthalten sein", f.Message);
-            Contains("keine pixelgenaue Sichtbarkeits- oder Verdeckungsprüfung", f.Message);
-            Equal(f.Message, TaskDialog.Notices.Single());
+            Contains("Mengenermittlung abgebrochen", f.Message); Check(f.Message.Length < 240, "failure message should stay concise");
+            var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
+            Contains("Untersuchte Modellelemente: 3", details);
+            Contains("Ohne vollständige BGK-/Typkennzeichnung: 1", details);
+            Contains("Ohne passende BGK-/Typzuordnung: 1", details);
+            Contains("Ermittelte Mengenzeilen (nicht exportiert): 1", details);
+            Contains("1 Fehler", TaskDialog.ShownDialogs.Single().MainContent); Contains("Absent", details);
+            Contains("Umfang: Revit-Ansichtssichtbarkeit in „Grundriss EG“", details);
+            Contains("dauerhaft in Ansicht oder Kategorie sowie temporär ausgeblendete Elemente ausgeschlossen", details);
+            Contains("Zoom-/Pan-Bildausschnitt nicht maßgeblich", details);
+            Contains("Elemente außerhalb des Zuschneidebereichs können dennoch enthalten sein", details);
+            Contains("keine pixelgenaue Sichtbarkeits- oder Verdeckungsprüfung", details);
         });
-        Test("fatal error detail limit discloses total, displayed and omitted counts", f =>
+        Test("fatal error detail limit keeps the dialog summary short and details expandable", f =>
         {
             var template = f.Template();
             for (var i = 1; i <= 22; i++)
@@ -529,16 +550,23 @@ internal static class ExecuteTests
                     { Source = new() { Kind = ParameterKind.LocalFamily, Name = "Missing" + i, Spec = "LENGTH", Scope = ParameterScope.Instance }, Unit = "m" } });
             f.Remember(template); f.ApproveAndSave();
             Equal(Result.Failed, f.Execute()); f.NoOutput();
-            Contains("22 Fehler", f.Message); Contains("erste 15 von 22", f.Message); Contains("7 weitere Fehler", f.Message);
-            Contains("Missing15", f.Message); Check(!f.Message.Contains("Missing16"), "Error detail limit ignored");
-            Contains("Ermittelte Mengenzeilen (nicht exportiert): 1", f.Message);
-            Equal(f.Message, TaskDialog.Notices.Single()); Equal(0, CommonDialog.Shown.Count);
+            Contains("Mengenermittlung abgebrochen", f.Message); Check(f.Message.Length < 240, "failure message should stay concise");
+            var dialog = TaskDialog.ShownDialogs.Single();
+            Contains("22 Fehler", dialog.MainContent); Contains("Ursache:", dialog.MainContent);
+            Check(dialog.MainContent.Length < 240, "failure summary should stay concise");
+            Contains("erste 15 von 22", dialog.ExpandedContent); Contains("7 weitere Fehler", dialog.ExpandedContent);
+            Contains("Missing15", dialog.ExpandedContent); Check(!dialog.ExpandedContent.Contains("Missing16"), "Error detail limit ignored");
+            Contains("Ermittelte Mengenzeilen (nicht exportiert): 1", dialog.ExpandedContent);
+            Equal(0, CommonDialog.Shown.Count);
         });
         Test("empty model returns no rows and no save dialog", f =>
         {
             f.Remember(f.Template()); f.Document.Elements.Clear();
-            Equal(Result.Cancelled, f.Execute()); f.NoOutput(); Contains("Untersuchte Modellelemente: 0", TaskDialog.Notices.Single());
-            Contains("Umfang: alle Modellelement-Instanzen im aktuellen Hauptmodell", TaskDialog.Notices.Single());
+            Equal(Result.Cancelled, f.Execute()); f.NoOutput();
+            Contains("Keine Mengen ermittelt", TaskDialog.ShownDialogs.Single().MainInstruction);
+            Check(TaskDialog.ShownDialogs.Single().MainContent.Length < 200, "empty-result summary should stay concise");
+            Contains("Untersuchte Modellelemente: 0", TaskDialog.ShownDialogs.Single().ExpandedContent);
+            Contains("Umfang: alle Modellelement-Instanzen im aktuellen Hauptmodell", TaskDialog.ShownDialogs.Single().ExpandedContent);
             Equal(0, CommonDialog.Shown.Count);
         });
         Test("empty visible-only result discloses the active view scope", f =>
@@ -548,11 +576,12 @@ internal static class ExecuteTests
             AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.Position, VisibleOnly: true));
             f.Remember(f.Template());
             Equal(Result.Cancelled, f.Execute());
-            Contains("Umfang: Revit-Ansichtssichtbarkeit in „Grundriss EG“", TaskDialog.Notices.Single());
-            Contains("dauerhaft in Ansicht oder Kategorie sowie temporär ausgeblendete Elemente ausgeschlossen", TaskDialog.Notices.Single());
-            Contains("Zoom-/Pan-Bildausschnitt nicht maßgeblich", TaskDialog.Notices.Single());
-            Contains("Elemente außerhalb des Zuschneidebereichs können dennoch enthalten sein", TaskDialog.Notices.Single());
-            Contains("keine pixelgenaue Sichtbarkeits- oder Verdeckungsprüfung", TaskDialog.Notices.Single());
+            var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
+            Contains("Umfang: Revit-Ansichtssichtbarkeit in „Grundriss EG“", details);
+            Contains("dauerhaft in Ansicht oder Kategorie sowie temporär ausgeblendete Elemente ausgeschlossen", details);
+            Contains("Zoom-/Pan-Bildausschnitt nicht maßgeblich", details);
+            Contains("Elemente außerhalb des Zuschneidebereichs können dennoch enthalten sein", details);
+            Contains("keine pixelgenaue Sichtbarkeits- oder Verdeckungsprüfung", details);
             Equal(0, CommonDialog.Shown.Count);
         });
         Test("missing and unmatched marks are counted independently; types and annotations excluded", f =>
@@ -566,7 +595,7 @@ internal static class ExecuteTests
             f.Document.Elements.AddRange([otherType, new FamilyInstance { Id = new(102), TypeId = otherType.Id },
                 new ElementType { Id = new(900) }, new Element { Id = new(901), Category = null },
                 new Element { Id = new(902), Category = new() { CategoryType = CategoryType.Annotation } }]);
-            Equal(Result.Cancelled, f.Execute()); f.NoOutput(); var notice = TaskDialog.Notices.Single();
+            Equal(Result.Cancelled, f.Execute()); f.NoOutput(); var notice = TaskDialog.ShownDialogs.Single().ExpandedContent;
             Contains("Untersuchte Modellelemente: 2", notice); Contains("Typkennzeichnung: 1", notice); Contains("Typzuordnung: 1", notice);
         });
         foreach (var linkKind in new[] { "Revit", "CAD" })
@@ -594,7 +623,7 @@ internal static class ExecuteTests
             var template = f.Template(); template.Mappings[0].Positions[0].Quantity!.Unit = "St";
             f.Remember(template); TaskDialog.Answers.Enqueue(TaskDialogResult.No);
             Equal(Result.Failed, f.Execute()); f.NoOutput(); Equal(0, TaskDialog.Confirmations.Count);
-            Contains("nicht umrechenbar", f.Message);
+            Contains("nicht umrechenbar", TaskDialog.ShownDialogs.Single().ExpandedContent);
         });
         Test("missing source LV snapshot is preserved for explicit X82 rejection, without blocking the takeoff", f =>
         {

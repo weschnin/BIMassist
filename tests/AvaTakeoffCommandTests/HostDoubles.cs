@@ -73,11 +73,18 @@ namespace Autodesk.Revit.UI
         public TaskDialogCommonButtons CommonButtons { get; set; }
         public TaskDialogResult DefaultButton { get; set; }
         public static readonly List<TaskDialog> Confirmations = [];
+        public static readonly List<TaskDialog> ShownDialogs = [];
         public static readonly List<string> Notices = [];
         public static readonly Queue<TaskDialogResult> Answers = new();
         public static TaskDialogResult Show(string title, string content) { Notices.Add(content); return TaskDialogResult.Ok; }
-        public TaskDialogResult Show() { Confirmations.Add(this); return Answers.Count > 0 ? Answers.Dequeue() : TaskDialogResult.No; }
-        public static void Reset() { Confirmations.Clear(); Notices.Clear(); Answers.Clear(); }
+        public TaskDialogResult Show()
+        {
+            ShownDialogs.Add(this);
+            if (CommonButtons == 0) return TaskDialogResult.Ok;
+            Confirmations.Add(this);
+            return Answers.Count > 0 ? Answers.Dequeue() : TaskDialogResult.No;
+        }
+        public static void Reset() { Confirmations.Clear(); ShownDialogs.Clear(); Notices.Clear(); Answers.Clear(); }
     }
     public sealed class FileSaveDialog(string filter) : IDisposable
     {
