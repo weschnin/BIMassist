@@ -69,6 +69,7 @@ public static class TemplateValidator
         Unique(template.ParameterCatalog.Entries.Select(p => p.Guid.ToString()), "Parameterkatalog");
         foreach (var p in template.ParameterCatalog.Entries) if (p.Guid == Guid.Empty || string.IsNullOrWhiteSpace(p.Name) || string.IsNullOrWhiteSpace(p.Spec)) Error("PARAMETER_DEFINITION", "Parameterkatalog", "Unvollständige Definition.");
         Unique(template.Mappings.Select(m => m.Id.ToString()), "Regeln");
+        Unique(template.Mappings.SelectMany(m => m.Conditions).Where(c => c.Id != Guid.Empty).Select(c => c.Id.ToString()), "Bedingungen");
         Unique(template.Mappings.SelectMany(m => m.Positions).Select(p => p.Id.ToString()), "Positionen");
         foreach (var rule in template.Mappings)
         {

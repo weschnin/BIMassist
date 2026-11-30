@@ -473,12 +473,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 return;
             }
             var outputPath = Path.GetFullPath(save.FileName);
-            var destination = ChooseExportDestination(document, outputPath);
-            if (destination == null)
-            {
-                ReportIsolationStatus("X31-Export abgebrochen. Die vorhandene Datei bleibt unverändert.");
-                return;
-            }
+            var destination = ChooseNewGaebDestination(document, outputPath, ".x31");
             destination.Save(outputPath, temporary => AvaQuantityRunExport.SaveX31(temporary, quantityRun, useRevitElementId));
             ReportIsolationStatus("X31-Datei erstellt und gelesen geprüft.\n" + outputPath);
         }
@@ -494,12 +489,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 return;
             }
             var outputPath = Path.GetFullPath(save.FileName);
-            var destination = ChooseExportDestination(document, outputPath);
-            if (destination == null)
-            {
-                ReportIsolationStatus("X82-Export abgebrochen. Die vorhandene Datei bleibt unverändert.");
-                return;
-            }
+            var destination = ChooseNewGaebDestination(document, outputPath, ".x82");
             AvaQuantityRunExport.SaveX82(outputPath, quantityRun, destination);
             ReportIsolationStatus("X82-Datei mit den ermittelten LV-Positionen und kumulierten Mengen erstellt und geprüft. Die LV-Einheiten bleiben unverändert.\n" + outputPath);
         }
@@ -537,17 +527,34 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             AddExtension = true,
             CheckPathExists = true,
             // Choosing a name must not create a placeholder or authorize replacement.
+            CheckFileExists = false,
+            CreatePrompt = false,
             CreateTestFile = false,
             OverwritePrompt = false
         };
 
-        private AvaExportDestination? ChooseExportDestination(Document document, string path)
+        private AvaExportDestination ChooseNewGaebDestination(Document document, string path, string extension)
+        {
+            if (!string.Equals(Path.GetExtension(path), extension, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Wählen Sie einen Dateinamen mit der Erweiterung " + extension + ".");
+            return AvaExportDestination.NewFile(path, ProtectedExportPaths(document, SourceLv()));
+        }
+
+        private SourceStamp? SourceLv() => quantityRun == null ? null : TemplateJson.Deserialize(quantityRun.TemplateJson).LvCatalog.Source;
+
+        private string?[] ProtectedExportPaths(Document document, SourceStamp? sourceLv)
         {
             var workspace = new AvaWorkspace();
-            var sourceLv = quantityRun == null ? null : TemplateJson.Deserialize(quantityRun.TemplateJson).LvCatalog.Source;
-            var protectedPaths = new[] { document.PathName, quantityRun?.ProjectPath, workspace.LastTemplatePath,
-                AvaWorkspace.DefaultSettingsPath, sourceLv?.FileName };
-            return AvaExportDestination.Choose(path, protectedPaths, existingPath =>
+            return new[] { document.PathName, quantityRun?.ProjectPath, workspace.LastTemplatePath,
+                AvaWorkspace.DefaultSettingsPath, sourceLv?.FileName }
+                .Where(candidate => !string.IsNullOrEmpty(candidate) && Path.IsPathFullyQualified(candidate))
+                .ToArray();
+        }
+
+        private AvaExportDestination? ChooseExportDestination(Document document, string path)
+        {
+            var sourceLv = SourceLv();
+            return AvaExportDestination.Choose(path, ProtectedExportPaths(document, sourceLv), existingPath =>
             {
                 var dialog = new TaskDialog("AVA – vorhandene Exportdatei ersetzen?")
                 {

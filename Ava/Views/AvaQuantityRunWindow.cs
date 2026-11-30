@@ -8,12 +8,14 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Media;
 using Brushes = System.Windows.Media.Brushes;
+using SystemColors = System.Windows.SystemColors;
 using BIMassist.Ava.Core;
 
 namespace BIMassist.Ava.Views;
 
 internal sealed class AvaQuantityRunWindow : Window
 {
+    private const string ResultFormat = "0.###";
     private readonly ObservableCollection<RunRow> rows = [];
     private readonly ICollectionView rowsView;
     private readonly Action<IReadOnlyList<string>, bool> postSelection;
@@ -23,6 +25,10 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly Action<bool> postRecalculate;
     private readonly TextBlock status;
     private readonly DataGrid grid;
+    private readonly ContextMenu cellMenu = new();
+    private readonly Dictionary<DataGridColumn, HashSet<object>> columnFilters = [];
+    private readonly Style filteredHeaderStyle;
+    private readonly Button clearFiltersButton;
     private readonly ComboBox groupingSelector;
     private readonly TextBlock runHeading;
     private readonly IReadOnlyList<GroupingParameterOption> groupingOptions;
@@ -124,6 +130,9 @@ internal sealed class AvaQuantityRunWindow : Window
         toolbar.Children.Add(selectMissing);
         toolbar.Children.Add(isolateMissing);
         toolbar.Children.Add(visibleOnly);
+        clearFiltersButton = Button("Filter zurücksetzen", ClearFilters, 120);
+        clearFiltersButton.IsEnabled = false;
+        toolbar.Children.Add(clearFiltersButton);
         var exports = new WrapPanel { Margin = new Thickness(0, 0, 0, 8), VerticalAlignment = VerticalAlignment.Center };
         exports.Children.Add(useRevitId);
         exports.Children.Add(x31Button);
@@ -207,9 +216,18 @@ internal sealed class AvaQuantityRunWindow : Window
         var headerStyle = new Style(typeof(DataGridColumnHeader));
         headerStyle.Setters.Add(new Setter(ContextMenuService.ContextMenuProperty, columnMenu));
         grid.ColumnHeaderStyle = headerStyle;
+        filteredHeaderStyle = new Style(typeof(DataGridColumnHeader), headerStyle);
+        filteredHeaderStyle.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.Bold));
+        filteredHeaderStyle.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension(SystemColors.InfoBrushKey)));
+        filteredHeaderStyle.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension(SystemColors.InfoTextBrushKey)));
         // Remain recoverable even after the user hides every column header.
         grid.ContextMenu = columnMenu;
+        var cellStyle = new Style(typeof(DataGridCell));
+        cellStyle.Setters.Add(new Setter(ContextMenuService.ContextMenuProperty, cellMenu));
+        grid.CellStyle = cellStyle;
+        cellMenu.Opened += BuildCellMenu;
         rowsView = CollectionViewSource.GetDefaultView(rows);
+        rowsView.Filter = item => item is RunRow row && columnFilters.All(filter => filter.Value.Contains(FilterValue(row, filter.Key)));
         grid.ItemsSource = rowsView;
         grid.Sorting += SortColumn;
         Grid.SetRow(grid, 4);
@@ -238,6 +256,7 @@ internal sealed class AvaQuantityRunWindow : Window
         useRevitId.SelectionChanged += (_, _) => SettingsChanged();
         Closed += (_, _) =>
         {
+            cellMenu.IsOpen = false;
             SettingsChanged();
             foreach (var observer in columnObservers)
                 observer.Descriptor.RemoveValueChanged(observer.Column, observer.Handler);
@@ -259,6 +278,10 @@ internal sealed class AvaQuantityRunWindow : Window
         initializingGrouping = true;
         try
         {
+            cellMenu.IsOpen = false;
+            // A recalculated snapshot has a new domain of filter values. Keep layout and sorts, not stale selections.
+            columnFilters.Clear();
+            UpdateFilterMarkers();
             runHeading.Text = $"Projekt: {run.ProjectTitle}    Letzter Lauf: {run.CreatedUtc.ToLocalTime():g}    Umfang: {run.ScopeDescription}";
             runHeading.ToolTip = run.ProjectPath;
             var options = new List<GroupingChoice>
@@ -276,8 +299,7 @@ internal sealed class AvaQuantityRunWindow : Window
             groupingSelector.SelectedItem = options.FirstOrDefault(choice => choice.DisplayName == selectedParameter) ?? options[0];
             ApplyGrouping(groupingSelector.SelectedItem as GroupingChoice);
             hasRun = true;
-            status.Text = $"{run.Records.Count} Mengenermittlungsdatensätze im letzten Lauf. Spaltenkopf anklicken zum Sortieren; Rechtsklick in die Tabelle zeigt die Spaltenauswahl."
-                + (actionsEnabled ? "" : " Neuberechnung ist in dieser Ansicht noch nicht angeboten.");
+            UpdateFilterStatus();
         }
         finally
         {
@@ -317,6 +339,98 @@ internal sealed class AvaQuantityRunWindow : Window
         if (!suppressSettings) postSettings?.Invoke(CaptureSettings());
     }
 
+    private static object FilterValue(RunRow row, DataGridColumn column) => row.Cell(ColumnKey(column.SortMemberPath)) switch
+    {
+        null => "",
+        string text when string.IsNullOrWhiteSpace(text) => "",
+        var value => value
+    };
+
+    private void BuildCellMenu(object sender, RoutedEventArgs args)
+    {
+        cellMenu.Items.Clear();
+        if (cellMenu.PlacementTarget is not DataGridCell { Column: { } column, DataContext: RunRow }) return;
+
+        void Command(string label, Action action, bool staysOpen = false)
+        {
+            var item = new MenuItem { Header = label, StaysOpenOnClick = staysOpen };
+            item.Click += (_, _) =>
+            {
+                if (!staysOpen) cellMenu.IsOpen = false;
+                action();
+            };
+            cellMenu.Items.Add(item);
+        }
+
+        Command("Aufsteigend sortieren", () => ApplySorts([new(column.SortMemberPath, ListSortDirection.Ascending)]));
+        Command("Absteigend sortieren", () => ApplySorts([new(column.SortMemberPath, ListSortDirection.Descending)]));
+        cellMenu.Items.Add(new Separator());
+        // Use the full run so other filters cannot hide choices needed to broaden this column.
+        var values = rows.Select(row => FilterValue(row, column)).Distinct().OrderBy(value => value).ToArray();
+        var selected = columnFilters.GetValueOrDefault(column);
+        var choices = new List<(MenuItem Item, object Value)>();
+        void CheckAll(bool isChecked)
+        {
+            foreach (var choice in choices) choice.Item.IsChecked = isChecked;
+        }
+        Command("Alle", () => CheckAll(true), staysOpen: true);
+        Command("Keine Werte", () => CheckAll(false), staysOpen: true);
+        Command("Anwenden", () =>
+        {
+            var checkedValues = choices.Where(choice => choice.Item.IsChecked).Select(choice => choice.Value).ToHashSet();
+            SetColumnFilter(column, checkedValues.Count == values.Length ? null : checkedValues);
+        });
+        cellMenu.Items.Add(new Separator());
+        var culture = grid.Language.GetSpecificCulture();
+        foreach (var value in values)
+        {
+            var label = value switch
+            {
+                "" => "(Leer)",
+                decimal number => number.ToString(ResultFormat, culture),
+                _ => value.ToString()
+            };
+            // TextBlock preserves underscores instead of interpreting them as access keys.
+            var item = new MenuItem { Header = new TextBlock { Text = label, FontStyle = Equals(value, "") ? FontStyles.Italic : FontStyles.Normal },
+                IsCheckable = true, StaysOpenOnClick = true, IsChecked = selected?.Contains(value) ?? true };
+            choices.Add((item, value));
+            cellMenu.Items.Add(item);
+        }
+    }
+
+    private void SetColumnFilter(DataGridColumn column, HashSet<object>? values)
+    {
+        if (values == null) columnFilters.Remove(column);
+        else columnFilters[column] = values;
+        rowsView.Refresh();
+        UpdateFilterMarkers();
+        UpdateFilterStatus();
+    }
+
+    private void ClearFilters()
+    {
+        if (columnFilters.Count == 0) return;
+        cellMenu.IsOpen = false;
+        columnFilters.Clear();
+        rowsView.Refresh();
+        UpdateFilterMarkers();
+        UpdateFilterStatus();
+    }
+
+    private void UpdateFilterMarkers()
+    {
+        foreach (var column in grid.Columns)
+            column.HeaderStyle = columnFilters.ContainsKey(column) ? filteredHeaderStyle : null;
+        clearFiltersButton.IsEnabled = columnFilters.Count > 0;
+    }
+
+    private void UpdateFilterStatus()
+    {
+        var count = columnFilters.Count == 0 ? $"{rows.Count}" : $"{grid.Items.Count} von {rows.Count}";
+        status.Text = $"{count} Mengenermittlungsdatensätze im letzten Lauf. Rechtsklick auf eine Zelle zum Filtern und Sortieren; Rechtsklick auf einen Spaltenkopf zur Spaltenauswahl."
+            + (actionsEnabled ? "" : " Neuberechnung ist in dieser Ansicht noch nicht angeboten.");
+    }
+
     private void SortColumn(object? sender, DataGridSortingEventArgs args)
     {
         // The DataGrid's default handler adds synthetic group sorts to SortDescriptions.
@@ -332,7 +446,11 @@ internal sealed class AvaQuantityRunWindow : Window
             current = [requested];
         else if (index < 0) current.Add(requested);
         else current[index] = requested;
+        ApplySorts(current);
+    }
 
+    private void ApplySorts(List<SortDescription> current)
+    {
         var previousSuppression = suppressSettings;
         suppressSettings = true;
         try
@@ -384,12 +502,23 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private void ApplyGrouping(GroupingChoice? choice)
     {
-        rowsView.GroupDescriptions.Clear();
-        foreach (var row in rows)
-            row.SetGrouping(choice);
-        if (!string.IsNullOrWhiteSpace(choice?.GroupingProperty))
-            rowsView.GroupDescriptions.Add(new PropertyGroupDescription(choice.GroupingProperty));
-        rowsView.Refresh();
+        cellMenu.IsOpen = false;
+        // Changing the selector redefines one column; filters on other columns still apply.
+        var groupingColumn = grid.Columns.Single(column => column.SortMemberPath == nameof(RunRow.GroupingValue));
+        var removedFilter = columnFilters.Remove(groupingColumn);
+        using (rowsView.DeferRefresh())
+        {
+            rowsView.GroupDescriptions.Clear();
+            foreach (var row in rows)
+                row.SetGrouping(choice);
+            if (!string.IsNullOrWhiteSpace(choice?.GroupingProperty))
+                rowsView.GroupDescriptions.Add(new PropertyGroupDescription(choice.GroupingProperty));
+        }
+        if (removedFilter)
+        {
+            UpdateFilterMarkers();
+            UpdateFilterStatus();
+        }
     }
 
     internal void ShowStatus(string message)
@@ -415,7 +544,7 @@ internal sealed class AvaQuantityRunWindow : Window
     {
         Header = header,
         SortMemberPath = property == nameof(RunRow.RevitElementId) ? nameof(RunRow.RevitElementIdNumber) : property,
-        Binding = new Binding(property) { Mode = BindingMode.OneWay, StringFormat = property == nameof(RunRow.Result) ? "0.###" : null },
+        Binding = new Binding(property) { Mode = BindingMode.OneWay, StringFormat = property == nameof(RunRow.Result) ? ResultFormat : null },
         Width = new DataGridLength(width)
     });
 

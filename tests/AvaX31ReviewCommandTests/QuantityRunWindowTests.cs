@@ -242,6 +242,162 @@ internal static class QuantityRunWindowTests
         }
         finally { window.Close(); }
         Console.WriteLine("PASS: Excel visible columns/order/widths, live sorted/grouped rows, numeric quantities, and textual IDs (real WPF).");
+        FilterCurrentPresentation();
+    }
+
+    private static void FilterCurrentPresentation()
+    {
+        var records = new[]
+        {
+            Record("10", 2.123456m) with { FamilyName = "Alpha", Unit = "m" },
+            Record("2", 10m) with { FamilyName = "Beta", Unit = "m" },
+            Record("1", 1m) with { FamilyName = "_Gamma", Unit = "m" },
+            Record("13", 3m) with { FamilyName = "Alpha", Unit = "" }
+        };
+        AvaQuantityTable? exported = null;
+        var actions = new List<(string Id, bool Isolate)>();
+        var window = new AvaQuantityRunWindow(Run(records), [], (ids, isolate) => actions.Add((ids.Single(), isolate)),
+            (_, _) => { }, () => { }, _ => { }, _ => { }, settings: new() { Grouping = "" }, postExcel: table => exported = table);
+        window.ShowActivated = false;
+        window.ShowInTaskbar = false;
+        try
+        {
+            window.Show();
+            var grid = Grid(window);
+            grid.Language = System.Windows.Markup.XmlLanguage.GetLanguage("de-DE");
+            grid.SelectedItem = grid.Items[1];
+            var family = OpenCellMenu(grid, "FamilyName");
+            Check(MenuChoice(family, "Alpha").IsChecked && MenuChoice(family, "Beta").IsChecked,
+                "A data cell's menu must offer its own column values, selected initially.");
+            Check(actions.Count == 0, "Opening a cell menu must not post model selection or isolation.");
+            Toggle(family, "_Gamma");
+            Invoke(family, "Anwenden");
+            Check(GridIds(grid).SequenceEqual(["10", "2", "13"]), "Selected values in one column must be ORed.");
+
+            var unit = OpenCellMenu(grid, "Unit");
+            Toggle(unit, "(Leer)");
+            Invoke(unit, "Anwenden");
+            Check(GridIds(grid).SequenceEqual(["10", "2"]), "Different column filters must be ANDed.");
+            Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            var idIndex = Array.FindIndex(exported!.Columns.ToArray(), column => column.Key == "RevitElementId");
+            Check(exported.Rows.Select(row => row[idIndex]).SequenceEqual(GridIds(grid)), "Excel must use the filtered view order and rows.");
+            Check(window.CurrentRun.Records.SequenceEqual(records), "Filtering must not alter the run used by the source exports.");
+            grid.SelectedItem = grid.Items[1];
+            Button(window, "Selektieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Button(window, "Isolieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check(actions.SequenceEqual([("2", false), ("2", true)]), "Selection and isolation must remain distinct explicit actions on selected rows.");
+
+            family = OpenCellMenu(grid, "FamilyName");
+            Invoke(family, "Alle");
+            Invoke(family, "Anwenden");
+            Check(GridIds(grid).SequenceEqual(["10", "2", "1"]), "Alle must clear only the corresponding column filter.");
+            unit = OpenCellMenu(grid, "Unit");
+            Check(!MenuChoice(unit, "(Leer)").IsChecked, "Reopening must show the active selections.");
+            Invoke(unit, "Keine Werte");
+            Check(unit.IsOpen && grid.Items.Count == 3 && !MenuChoice(unit, "m").IsChecked,
+                "Deselect all must clear the checklist without closing the menu, so a subset can be picked before applying.");
+            Toggle(unit, "(Leer)");
+            Invoke(unit, "Anwenden");
+            Check(GridIds(grid).SequenceEqual(["13"]), "The explicit blank choice must select blank rows.");
+            unit = OpenCellMenu(grid, "Unit");
+            Invoke(unit, "Keine Werte");
+            Invoke(unit, "Anwenden");
+            Check(grid.Items.Count == 0 && window.CaptureTable().Rows.Count == 0, "Keine Werte must select no rows, not just blanks.");
+            var clear = Button(window, "Filter zurücksetzen");
+            Check(clear.IsEnabled && ((Grid)window.Content).Children.OfType<TextBlock>().Any(text => text.Text.Contains("0 von 4")),
+                "An empty filtered view must show zero of four records and offer recovery without a data cell.");
+            clear.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check(GridIds(grid).SequenceEqual(["10", "2", "1", "13"]) && !clear.IsEnabled, "Reset must restore all rows and remove filters.");
+
+            var result = OpenCellMenu(grid, "Result");
+            Check(MenuChoice(result, "2,123").IsChecked, "The filter label must use the same localized rounded display as the result cell.");
+            Invoke(result, "Aufsteigend sortieren");
+            Check(GridIds(grid).SequenceEqual(["1", "10", "13", "2"]), "Cell-menu result sort must be numeric, not lexical.");
+            var idMenu = OpenCellMenu(grid, "RevitElementId");
+            Toggle(idMenu, "13");
+            Invoke(idMenu, "Anwenden");
+            Invoke(OpenCellMenu(grid, "RevitElementId"), "Absteigend sortieren");
+            Check(GridIds(grid).SequenceEqual(["10", "2", "1"]), "Cell-menu ID sort must be numeric and retain the filter.");
+            Check(grid.Columns.Single(column => column.SortMemberPath == "RevitElementIdNumber").SortDirection == System.ComponentModel.ListSortDirection.Descending,
+                "Cell-menu sorting must drive the standard header sort direction.");
+
+            var idHeader = ColumnHeader(grid, "RevitElementIdNumber");
+            Check(idHeader.FontWeight == FontWeights.Bold && ReferenceEquals(idHeader.ContextMenu, grid.ContextMenu),
+                "A filtered header must visibly stay marked after sorting and retain the column-selection menu.");
+            Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check(exported.Columns[idIndex].Header == "Revit-ElementID" && exported.Rows.Select(row => row[idIndex]).SequenceEqual(GridIds(grid)),
+                "A filter mark must not alter the exported header or the filtered numeric sort order.");
+
+            Choose(window, "OZ");
+            var grouping = OpenCellMenu(grid, "GroupingValue");
+            Check(MenuChoice(grouping, "0010").IsChecked, "The group column must offer values from the actual current grouping.");
+            Invoke(grouping, "Keine Werte");
+            Invoke(grouping, "Anwenden");
+            Check(grid.Items.Count == 0, "The dynamic grouping column must itself be filterable.");
+            Choose(window, "Gewerk (Typ)");
+            Check(GridIds(grid).SequenceEqual(["10", "2", "1"]), "Changing the grouping must clear only the filter for the redefined group column.");
+            grouping = OpenCellMenu(grid, "GroupingValue");
+            Check(MenuChoice(grouping, "Rohbau").IsChecked, "Changing grouping must rebuild the column's menu from its new displayed values.");
+            Invoke(grouping, "Alle");
+            Invoke(grouping, "Anwenden");
+
+            window.SetRun(Run(Record("30"), Record("100")));
+            Check(GridIds(grid).SequenceEqual(["100", "30"]) && !clear.IsEnabled
+                && ColumnHeader(grid, "RevitElementIdNumber").FontWeight != FontWeights.Bold,
+                "A refreshed run must discard old selections and header marks while retaining sorting.");
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS: actual WPF cell menus, multi-column filters, and filtered Excel capture.");
+    }
+
+    private static ContextMenu OpenCellMenu(DataGrid grid, string property)
+    {
+        var column = grid.Columns.OfType<DataGridTextColumn>().Single(candidate =>
+            ((System.Windows.Data.Binding)candidate.Binding).Path.Path == property);
+        var row = grid.Items[0];
+        grid.ScrollIntoView(row, column);
+        grid.UpdateLayout();
+        var content = column.GetCellContent(row);
+        var cell = (DataGridCell)content.Parent;
+        var menu = cell.ContextMenu ?? throw new Exception("A data cell must have its own column context menu: " + property);
+        // The Apps key goes through WPF's popup service, which also resolves the right-click target.
+        System.Windows.Input.InputManager.Current.ProcessInput(new System.Windows.Input.KeyEventArgs(
+            System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(content), 0, System.Windows.Input.Key.Apps)
+            { RoutedEvent = System.Windows.Input.Keyboard.KeyUpEvent, Source = content });
+        Check(menu.IsOpen && ReferenceEquals(menu.PlacementTarget, cell), "WPF must open the targeted cell's menu: " + property);
+        return menu;
+    }
+
+    private static MenuItem MenuChoice(ContextMenu menu, string label) => menu.Items.OfType<MenuItem>().Single(item =>
+        (item.Header is TextBlock text ? text.Text : item.Header?.ToString()) == label);
+
+    private static void Invoke(ContextMenu menu, string label) => MenuChoice(menu, label).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
+    private static void Toggle(ContextMenu menu, string label)
+    {
+        var item = MenuChoice(menu, label);
+        Check(item.IsCheckable, "Individual filter values must be checkable.");
+        item.IsChecked = !item.IsChecked;
+    }
+
+    private static string[] GridIds(DataGrid grid) => grid.Items.Cast<object>().Select(item => (string)Value(item, "RevitElementId")!).ToArray();
+
+    private static System.Windows.Controls.Primitives.DataGridColumnHeader ColumnHeader(DataGrid grid, string sortPath)
+    {
+        grid.ScrollIntoView(grid.Items[0], grid.Columns.Single(column => column.SortMemberPath == sortPath));
+        grid.UpdateLayout();
+        return Descendants(grid).OfType<System.Windows.Controls.Primitives.DataGridColumnHeader>()
+            .Single(header => header.Column?.SortMemberPath == sortPath);
+
+        static IEnumerable<DependencyObject> Descendants(DependencyObject node)
+        {
+            for (var index = 0; index < System.Windows.Media.VisualTreeHelper.GetChildrenCount(node); index++)
+            {
+                var child = System.Windows.Media.VisualTreeHelper.GetChild(node, index);
+                yield return child;
+                foreach (var nested in Descendants(child)) yield return nested;
+            }
+        }
     }
 
     internal static void ExcelEmptyStateIsVisible()

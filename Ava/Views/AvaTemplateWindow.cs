@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Input;
 using Binding = System.Windows.Data.Binding;
 using BIMassist.Ava.Core;
 using W = System.Windows.Controls;
@@ -32,6 +33,7 @@ public sealed class AvaTemplateWindow : Window
     private readonly W.Button lvCollapseAll;
     private readonly W.TextBlock status = EditorUi.Text("");
     private readonly W.TreeView mappings = new() { Margin = new Thickness(6) };
+
     private readonly W.TreeView bgkCatalogTree = new() { Margin = new Thickness(6) };
     private readonly W.TreeView lvCatalogTree = new() { Margin = new Thickness(6) };
     private readonly Dictionary<string, bool> bgkCatalogTreeExpansion = new(StringComparer.Ordinal);
@@ -84,7 +86,7 @@ public sealed class AvaTemplateWindow : Window
         FontFamily = new System.Windows.Media.FontFamily("Segoe UI"); FontSize = 13;
         var root = new W.DockPanel { Margin = new Thickness(16) };
         var toolbar = new W.WrapPanel(); W.DockPanel.SetDock(toolbar, W.Dock.Top); root.Children.Add(toolbar);
-        toolbar.Children.Add(EditorUi.Button("Neu", () => { if (ConfirmPending()) { editor.New(); Refresh(); } }));
+        toolbar.Children.Add(EditorUi.Button("Neu", () => { if (ConfirmPending()) { editor.New(); ResetMappingTree(); Refresh(); } }));
         toolbar.Children.Add(EditorUi.Button("Öffnen…", () => Open(false)));
         toolbar.Children.Add(EditorUi.Button("Speichern", () => Save(false)));
         toolbar.Children.Add(EditorUi.Button("Speichern unter…", () => Save(true)));
@@ -149,7 +151,7 @@ public sealed class AvaTemplateWindow : Window
         Loaded -= LoadWorkspace;
         if (workspace.HasRememberedTemplate)
         {
-            try { workspace.LoadLast(); editor.Open(workspace.LastTemplatePath!); }
+            try { workspace.LoadLast(); editor.Open(workspace.LastTemplatePath!); ResetMappingTree(); }
             catch (Exception ex) when (EditorUi.IsInputError(ex))
             {
                 workspaceWarning.Text = ex.Message; workspaceWarning.Visibility = Visibility.Visible;
@@ -236,18 +238,24 @@ public sealed class AvaTemplateWindow : Window
     private UIElement MappingTab()
     {
         var panel = new W.DockPanel { Margin = new Thickness(12) };
-        var hint = EditorUi.Text("BGK → Typ → Zuordnung / Bedingungen → Leistungspositionen. Jede Position besitzt ihre eigene Menge. Gruppen lassen sich auf- und zuklappen; Doppelklick bearbeitet die gewählte Zuordnung oder Position.");
+        var hint = EditorUi.Text("BGK → Typ → Zuordnung / Bedingungen → Leistungspositionen. Doppelklick bearbeitet den Eintrag. Entfernen blendet BGK oder Typen ohne Zuordnungen nur in dieser Ansicht aus.");
         W.DockPanel.SetDock(hint, W.Dock.Top); panel.Children.Add(hint);
         var buttons = new W.WrapPanel(); W.DockPanel.SetDock(buttons, W.Dock.Top); panel.Children.Add(buttons);
         buttons.Children.Add(EditorUi.Button("Zuordnung hinzufügen…", () => EditMapping(false)));
         buttons.Children.Add(EditorUi.Button("Ausgewählte bearbeiten…", () => EditMapping(true)));
         buttons.Children.Add(EditorUi.Button("Leistungsposition hinzufügen…", () => EditPosition(false)));
-        buttons.Children.Add(EditorUi.Button("Zuordnung duplizieren…", () => EditorUi.Guard(this, DuplicateSelectedMapping)));
+        buttons.Children.Add(EditorUi.Button("Zuordnung duplizieren", () => EditorUi.Guard(this, DuplicateSelectedMapping)));
         buttons.Children.Add(EditorUi.Button("Ausgewählte entfernen", () => EditorUi.Guard(this, RemoveSelectedMapping)));
         var moveUp = EditorUi.Button("Nach oben", () => MoveSelectedMapping(-1));
         moveUp.Name = "MoveMappingUp"; RegisterName(moveUp.Name, moveUp); buttons.Children.Add(moveUp);
         var moveDown = EditorUi.Button("Nach unten", () => MoveSelectedMapping(1));
         moveDown.Name = "MoveMappingDown"; RegisterName(moveDown.Name, moveDown); buttons.Children.Add(moveDown);
+        buttons.Children.Add(EditorUi.Button("Ausgeblendete BGK / Typen anzeigen", () =>
+        {
+            if (editor.Document.HiddenMappingGroups == null) return;
+            editor.Document.HiddenMappingGroups = null;
+            Refresh();
+        }));
         var mappingExpandButtons = new W.WrapPanel();
         W.DockPanel.SetDock(mappingExpandButtons, W.Dock.Top); panel.Children.Add(mappingExpandButtons);
         mappingExpandButtons.Children.Add(EditorUi.Button("Alle aufklappen", () => ExpandMappings(true)));
@@ -255,17 +263,18 @@ public sealed class AvaTemplateWindow : Window
         mappings.Name = "MappingsTree"; RegisterName(mappings.Name, mappings);
         mappings.MouseDoubleClick += (_, e) =>
         {
-            if (SelectedMapping is { Kind: "BGK" } bgk)
-            { EditBgkEntry(bgk.Key["bgk:".Length..], null); e.Handled = true; }
-            else if (SelectedMapping is { Kind: "Typ" } type)
+            if (e.ChangedButton != MouseButton.Left || e.OriginalSource is not DependencyObject source
+                || W.ItemsControl.ContainerFromElement(null, source) is not W.TreeViewItem { Tag: MappingTreeNode node } row) return;
+            row.IsSelected = true;
+            e.Handled = true;
+            if (node.Kind == "BGK") EditBgkEntry(node.Key["bgk:".Length..], null);
+            else if (node.Kind == "Typ")
             {
                 const string marker = "/typ:";
-                int separator = type.Key.LastIndexOf(marker, StringComparison.Ordinal);
-                if (separator > "bgk:".Length) EditBgkEntry(type.Key["bgk:".Length..separator], type.Key[(separator + marker.Length)..]);
-                e.Handled = true;
+                int separator = node.Key.LastIndexOf(marker, StringComparison.Ordinal);
+                if (separator > "bgk:".Length) EditBgkEntry(node.Key["bgk:".Length..separator], node.Key[(separator + marker.Length)..]);
             }
-            else if (SelectedMapping?.Rule != null)
-            { if (SelectedMapping.Position != null) EditPosition(true); else EditMapping(true); e.Handled = true; }
+            else if (node.Rule != null) EditMapping(true);
         };
         panel.Children.Add(mappings); return panel;
     }
@@ -273,11 +282,12 @@ public sealed class AvaTemplateWindow : Window
     {
         var copy = TemplateJson.Copy(source);
         copy.Id = Guid.NewGuid();
+        foreach (var condition in copy.Conditions) condition.Id = Guid.NewGuid();
         foreach (var position in copy.Positions) position.Id = Guid.NewGuid();
         return copy;
     }
     private bool ConfirmRemoval(string question) => RemovalPrompt?.Invoke(question)
-        ?? System.Windows.MessageBox.Show(this, question, "AVA", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+        ?? System.Windows.MessageBox.Show(this, question, "AVA", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
     private void RemoveSelectedMapping()
     {
         var selected = SelectedMapping;
@@ -296,13 +306,21 @@ public sealed class AvaTemplateWindow : Window
             var conditionCount = mappingsToRemove.Sum(rule => rule.Conditions.Count);
             var isSubtree = selected.Kind is "BGK" or "Typ";
             var question = isSubtree
-                ? $"Alle Elemente unterhalb von '{selected.Label}' einschließlich {conditionCount} Bedingungen, {mappingsToRemove.Count} Zuordnungen, {positionCount} Leistungspositionen und Mengen löschen?"
+                ? $"Unter „{selected.Label}“ {mappingsToRemove.Count} Zuordnungen mit {conditionCount} Bedingungen, {positionCount} Leistungspositionen und ihren Mengen löschen? Der BGK-Katalog bleibt unverändert."
                 : selected.Kind == "Position"
                     ? $"Diese Leistungsposition ist die letzte in ihrer Zuordnung. Beim Entfernen werden auch die gesamte Zuordnung, {conditionCount} {(conditionCount == 1 ? "Bedingung" : "Bedingungen")} und ihre Mengenangabe gelöscht. Wirklich fortfahren?"
                     : "Diese Zuordnung mit allen Bedingungen, Leistungspositionen und Mengen entfernen?";
             if (!ConfirmRemoval(question)) return;
             editor.RemoveMappings(mappingsToRemove.Select(rule => rule.Id));
+            if (isSubtree) HideMappingGroup(selected.Key);
             Refresh();
+            return;
+        }
+        if (selected.Kind is "BGK" or "Typ")
+        {
+            HideMappingGroup(selected.Key);
+            Refresh();
+            status.Text = $"„{selected.Label}“ wurde aus Zuordnungen entfernt. Der BGK-Katalog bleibt unverändert. Speichern übernimmt die Änderung in die Vorlage.";
             return;
         }
         if (selected.Kind == "Position" && selected.Rule != null && selected.Position != null)
@@ -329,12 +347,9 @@ public sealed class AvaTemplateWindow : Window
     {
         if (SelectedMapping?.Rule is not { } source) return;
         var duplicate = DuplicateMappingRule(source);
-        var dialog = new MappingEditorWindow(editor.Document, duplicate, manualUnitChoices) { Owner = this };
-        if (dialog.ShowDialog() == true)
-        {
-            editor.UpsertMapping(dialog.BuildRule());
-            Refresh();
-        }
+        editor.UpsertMapping(duplicate);
+        RefreshMappings("rule:" + duplicate.Id);
+        RefreshDerived(); MarkTitle();
     }
     private void MoveSelectedMapping(int offset)
     {
@@ -409,29 +424,41 @@ public sealed class AvaTemplateWindow : Window
             if (knownIds.Contains(id) && existingIds.Add(id)) copy.Positions.Add(new MappingPosition { LvItemId = id });
         return copy;
     }
-    internal void RefreshMappings()
+    private void HideMappingGroup(string key)
+    {
+        var hidden = editor.Document.HiddenMappingGroups ??= [];
+        if (!hidden.Contains(key, StringComparer.Ordinal)) hidden.Add(key);
+    }
+
+    private void ResetMappingTree() => mappings.Items.Clear();
+    internal void RefreshMappings(string? selectKey = null)
     {
         var expanded = new Dictionary<string, bool>(StringComparer.Ordinal);
-        string? selected = SelectedMapping?.Key;
+        string? selected = selectKey ?? SelectedMapping?.Key;
         void Remember(W.ItemsControl parent)
         {
             foreach (W.TreeViewItem item in parent.Items) { expanded[((MappingTreeNode)item.Tag).Key] = item.IsExpanded; Remember(item); }
         }
         Remember(mappings); mappings.Items.Clear();
         W.TreeViewItem? selection = null;
+        var hidden = (editor.Document.HiddenMappingGroups ?? []).ToHashSet(StringComparer.Ordinal);
+        static bool HasMappings(MappingTreeNode node) => node.Rule != null || node.Children.Any(HasMappings);
+        // A newly assigned rule must never be hidden, including when a parent branch is marked hidden.
+        bool IsVisible(MappingTreeNode node) => !hidden.Contains(node.Key) || HasMappings(node);
         W.TreeViewItem Create(MappingTreeNode node)
         {
-            var item = new W.TreeViewItem { Tag = node, IsExpanded = expanded.GetValueOrDefault(node.Key, true),
+            var item = new W.TreeViewItem { Tag = node, IsExpanded = expanded.GetValueOrDefault(node.Key),
                 Header = new W.TextBlock { Text = node.Label, TextWrapping = TextWrapping.Wrap, MaxWidth = 980, Margin = new Thickness(3, 5, 3, 5), FontWeight = node.Kind is "BGK" or "Typ" ? FontWeights.SemiBold : FontWeights.Normal },
                 ToolTip = node.Position == null ? node.Rule?.Id.ToString() : "LV-ID: " + node.Position.LvItemId + " | Position: " + node.Position.Id };
             EditorUi.SelectTreeItemOnClick(item);
-            foreach (var child in node.Children) item.Items.Add(Create(child));
+            foreach (var child in node.Children.Where(IsVisible)) item.Items.Add(Create(child));
             if (node.Key == selected) selection = item;
             return item;
         }
-        foreach (var node in MappingTreeModel.Build(editor.Document)) mappings.Items.Add(Create(node));
+        foreach (var node in MappingTreeModel.Build(editor.Document).Where(IsVisible)) mappings.Items.Add(Create(node));
         // Selection changes reach the TreeView only after the item belongs to its hierarchy.
         if (selection != null) selection.IsSelected = true;
+        if (selectKey != null) selection?.BringIntoView();
     }
     private void ExpandMappings(bool expand)
     {
@@ -476,6 +503,7 @@ public sealed class AvaTemplateWindow : Window
             if (hadPendingEdits) candidate = ReadCandidate();
             if (!import) workspace.Remember(candidate.FilePath!);
             editor = candidate;
+            ResetMappingTree();
             workspaceWarning.Text = ""; workspaceWarning.Visibility = Visibility.Collapsed;
             Refresh(); return true;
         }

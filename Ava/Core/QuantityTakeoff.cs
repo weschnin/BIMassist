@@ -25,7 +25,7 @@ public sealed record TakeoffLine(string LvItemId, decimal Value, string Unit, st
     string? FormulaExpression = null, string? CalculationApproach = null,
     string FormulaWithParameters = "", string FormulaWithValues = "", string ElementUniqueId = "",
     string FamilyName = "", string TypeName = "");
-/// <summary>Rows are ordered by input element, mapping, then position; Errors must block the entire export.
+/// <summary>Only successfully calculated rows are returned, ordered by input element, mapping, then position.
 /// Unmapped counts marked elements without an exact BGK/type rule, not elements whose conditions are false.</summary>
 public sealed record TakeoffResult(IReadOnlyList<TakeoffLine> Rows, IReadOnlyList<TakeoffIssue> Errors,
     int Examined, int Unmarked, int Unmapped, IReadOnlyList<TakeoffSkip> Skipped)
@@ -35,12 +35,13 @@ public sealed record TakeoffResult(IReadOnlyList<TakeoffLine> Rows, IReadOnlyLis
     public int MeasuredElements => Rows.Select(row => row.ElementId).Distinct(StringComparer.Ordinal).Count();
 }
 
-/// <summary>Read-only, decimal takeoff. Any Errors must block export of the entire result.</summary>
+/// <summary>Read-only, decimal takeoff. Row-level errors do not invalidate independently measured rows.</summary>
 public static class QuantityTakeoff
 {
     private const int MaxSkipDetailLength = 600;
     private const int MaxSkipDetails = 100;
-    public static TakeoffResult Calculate(AvaTemplate template, IEnumerable<TakeoffElement> elements)
+    public static TakeoffResult Calculate(AvaTemplate template, IEnumerable<TakeoffElement> elements,
+        Action<TakeoffSkip>? observeFullSkip = null, Action<TakeoffIssue>? observeIssue = null)
     {
         TemplateEditor.EnsureValid(template);
         if (template.Mappings.Count == 0) throw new InvalidDataException("At least one mapping is required for takeoff.");
@@ -51,12 +52,19 @@ public static class QuantityTakeoff
         void Skip(TakeoffElement element, string reason)
         {
             skippedTotal++;
+            if (observeFullSkip == null && skipped.Count >= MaxSkipDetails) return;
+            var message = $"Element {element.Id}: {reason}";
+            observeFullSkip?.Invoke(new(element.Id, message));
             if (skipped.Count < MaxSkipDetails)
             {
-                var message = $"Element {element.Id}: {reason}";
                 if (message.Length > MaxSkipDetailLength) message = message[..(MaxSkipDetailLength - 1)] + "…";
                 skipped.Add(new(element.Id, message));
             }
+        }
+        void Issue(TakeoffIssue issue)
+        {
+            errors.Add(issue);
+            observeIssue?.Invoke(issue);
         }
         var elementIds = new HashSet<string>(StringComparer.Ordinal);
         int examined = 0, unmarked = 0, unmapped = 0;
@@ -95,7 +103,7 @@ public static class QuantityTakeoff
             }
             catch (Exception ex) when (ex is InvalidDataException or OverflowException)
             {
-                errors.Add(new(element.Id, $"Element {element.Id}; Identification: {ex.Message}"));
+                Issue(new(element.Id, $"Element {element.Id}; Identification: {ex.Message}"));
                 continue;
             }
             if (string.IsNullOrWhiteSpace(bgk) || string.IsNullOrWhiteSpace(type))
@@ -147,7 +155,7 @@ public static class QuantityTakeoff
                     }
                     catch (Exception ex) when (ex is InvalidDataException or OverflowException)
                     {
-                        errors.Add(new(element.Id, $"Element {element.Id}; {RuleContext(template, rule)}; Condition {condition}:\n{ex.Message}"));
+                        Issue(new(element.Id, $"Element {element.Id}; {RuleContext(template, rule)}; Condition {condition}:\n{ex.Message}"));
                         matches.Add(false);
                         conditionFailed = true;
                     }
@@ -169,7 +177,7 @@ public static class QuantityTakeoff
                     }
                     catch (Exception ex) when (ex is InvalidDataException or OverflowException)
                     {
-                        errors.Add(new(element.Id, $"Element {element.Id}; {RuleContext(template, rule, position)}; Position {position.Id}:\n{ex.Message}"));
+                        Issue(new(element.Id, $"Element {element.Id}; {RuleContext(template, rule, position)}; Position {position.Id}:\n{ex.Message}"));
                     }
                 }
             }

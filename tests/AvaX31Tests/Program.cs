@@ -54,6 +54,38 @@ internal static class Program
             legacy["LvCatalog"]!["Source"]!.AsObject().Remove("X82SnapshotBase64");
             Require(TemplateJson.Deserialize(legacy.ToJsonString()).SchemaVersion == 3, "Legacy schema changed");
         });
+        Test("X82 preserves source ItemID but identifies BIMassist instead of inheriting the source program and certificate", () =>
+        {
+            var source = Fixture.Replace("</GAEBInfo>", "<Time>09:23:00</Time><ProgSystem>CaliforniaX</ProgSystem><ProgName>CaliforniaX V25</ProgName><Certific>Available</Certific></GAEBInfo>");
+            var saved = XDocument.Parse(X82QuantityWriter.Serialize(Read(source), [new("FirstItem", 2m, "m2", "", "101")]));
+            var info = saved.Root!.Element(SourceNs + "GAEBInfo")!;
+            Equal("BIMassist", (string?)info.Element(SourceNs + "ProgSystem"));
+            Require(info.Element(SourceNs + "Certific") == null && !info.ToString().Contains("CaliforniaX", StringComparison.Ordinal),
+                "Exporter must not claim another program's certification or identity");
+            Equal("FirstItem", (string?)saved.Descendants(SourceNs + "Item").Single().Attribute("ID"));
+            ValidateX82(saved);
+        });
+        Test("X82 rejects a dangling measured description reference rather than exporting a broken LV", () =>
+        {
+            var source = Fixture.Replace("<Item ID=\"FirstItem\" RNoPart=\"0010\"><Qty>",
+                "<Item ID=\"FirstItem\" RNoPart=\"0010\"><RefRNo IDRef=\"SecondItem\"/><Qty>");
+            var template = Read(source);
+            var rows = new[] { new QuantityTakeoffRow("FirstItem", 2m, "m2", "", "101") };
+            Reject(() => X82QuantityWriter.Serialize(template, rows));
+            var complete = XDocument.Parse(X82QuantityWriter.Serialize(template, [.. rows, new("SecondItem", 1m, "m3", "", "102")]));
+            Equal("SecondItem", (string?)complete.Descendants(SourceNs + "RefRNo").Single().Attribute("IDRef"));
+            ValidateX82(complete);
+        });
+        Test("X82 distinguishes schema IDs from description GUIDs and rejects duplicate reference targets", () =>
+        {
+            const string descriptionId = "0f0facd6-355e-4d0b-9f17-46b0fdf6e83d";
+            var source = Fixture.Replace("<QU>m2</QU>", $"<QU>m2</QU><Description ID=\"{descriptionId}\"/>");
+            var rows = new[] { new QuantityTakeoffRow("FirstItem", 2m, "m2", "", "101") };
+            var saved = XDocument.Parse(X82QuantityWriter.Serialize(Read(source), rows));
+            Equal(descriptionId, (string?)saved.Descendants(SourceNs + "Description").Single().Attribute("ID"));
+            ValidateX82(saved);
+            Reject(() => X82QuantityWriter.Serialize(Read(source.Replace("ID=\"OriginalCategory\"", "ID=\"FirstItem\"")), rows));
+        });
         Test("X82 quantity export clones the source, reduces positions, sums quantities and preserves LV text and units", () =>
         {
             var source = XDocument.Parse(Fixture);

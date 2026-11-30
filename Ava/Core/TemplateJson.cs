@@ -150,8 +150,20 @@ public static class TemplateJson
         [JsonRequired] public string BgkKey { get; set; } = "";
         [JsonRequired] public string TypeNumber { get; set; } = "";
         [JsonRequired] public string LvItemId { get; set; } = "";
-        [JsonRequired] public List<RuleCondition> Conditions { get; set; } = [];
+        [JsonRequired] public List<LegacyCondition> Conditions { get; set; } = [];
         [JsonRequired] public TQuantity? Quantity { get; set; }
+    }
+    private sealed class LegacyCondition
+    {
+        [JsonRequired] public ParameterSource Source { get; set; } = new();
+        [JsonRequired] public ConditionOperator Operator { get; set; }
+        [JsonRequired] public OperandKind Operand { get; set; }
+        [JsonRequired] public decimal Number { get; set; }
+        [JsonRequired] public bool Boolean { get; set; }
+        [JsonRequired] public string Text { get; set; } = "";
+        [JsonRequired] public string Unit { get; set; } = "";
+        public bool AllowCustomUnit { get; set; }
+        public ConditionJoin JoinWithPrevious { get; set; }
     }
     private sealed class LegacyQuantity1
     {

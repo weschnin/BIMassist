@@ -57,8 +57,9 @@ namespace Autodesk.Revit.DB
 namespace Autodesk.Revit.UI
 {
     public enum Result { Succeeded, Cancelled, Failed }
-    [Flags] public enum TaskDialogCommonButtons { Yes = 1, No = 2 }
-    public enum TaskDialogResult { Yes, No, Cancel, Ok }
+    [Flags] public enum TaskDialogCommonButtons { Yes = 1, No = 2, Close = 4 }
+    public enum TaskDialogCommandLinkId { CommandLink1 }
+    public enum TaskDialogResult { Yes, No, Cancel, Ok, CommandLink1 }
     public enum ItemSelectionDialogResult { Confirmed, Canceled }
     public sealed class UIDocument(Autodesk.Revit.DB.Document document) { public Autodesk.Revit.DB.Document Document { get; } = document; public Autodesk.Revit.DB.View ActiveView { get; set; } = new(); }
     public sealed class UIApplication { public UIDocument? ActiveUIDocument { get; set; } public IntPtr MainWindowHandle { get; set; } = new(1234); }
@@ -76,15 +77,19 @@ namespace Autodesk.Revit.UI
         public static readonly List<TaskDialog> ShownDialogs = [];
         public static readonly List<string> Notices = [];
         public static readonly Queue<TaskDialogResult> Answers = new();
+        public static readonly Queue<TaskDialogResult> CommandAnswers = new();
+        public Dictionary<TaskDialogCommandLinkId, string> CommandLinks { get; } = [];
+        public void AddCommandLink(TaskDialogCommandLinkId id, string label) => CommandLinks.Add(id, label);
         public static TaskDialogResult Show(string title, string content) { Notices.Add(content); return TaskDialogResult.Ok; }
         public TaskDialogResult Show()
         {
             ShownDialogs.Add(this);
-            if (CommonButtons == 0) return TaskDialogResult.Ok;
+            if (CommandLinks.Count > 0) return CommandAnswers.Count > 0 ? CommandAnswers.Dequeue() : TaskDialogResult.Ok;
+            if ((CommonButtons & (TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No)) == 0) return TaskDialogResult.Ok;
             Confirmations.Add(this);
             return Answers.Count > 0 ? Answers.Dequeue() : TaskDialogResult.No;
         }
-        public static void Reset() { Confirmations.Clear(); ShownDialogs.Clear(); Notices.Clear(); Answers.Clear(); }
+        public static void Reset() { Confirmations.Clear(); ShownDialogs.Clear(); Notices.Clear(); Answers.Clear(); CommandAnswers.Clear(); }
     }
     public sealed class FileSaveDialog(string filter) : IDisposable
     {
@@ -107,6 +112,7 @@ namespace System.Windows
     public class Window
     {
         public IntPtr NativeOwner { get; set; }
+        public IntPtr Handle { get; set; }
         public static int Created, Closed;
         public Window() { Created++; }
         public void Close() { Closed++; }
@@ -115,7 +121,10 @@ namespace System.Windows
 namespace System.Windows.Interop
 {
     public sealed class WindowInteropHelper(System.Windows.Window window)
-    { public IntPtr Owner { get => window.NativeOwner; set => window.NativeOwner = value; } }
+    {
+        public IntPtr Owner { get => window.NativeOwner; set => window.NativeOwner = value; }
+        public IntPtr EnsureHandle() => window.Handle = new IntPtr(8877);
+    }
 }
 namespace BIMassist.Ava.Views
 {
@@ -137,32 +146,21 @@ namespace BIMassist.Ava.Views
         }
         public static void Reset() { NextIdentity = null; RememberNext = false; Shown = 0; }
     }
-    internal static class AvaTakeoffOptionsWindow
-    {
-        public static readonly Queue<(bool? Result, bool VisibleOnly)> Choices = new();
-        public static int Calls;
-        public static long LastViewId;
-        public static bool? Show(Autodesk.Revit.UI.UIApplication application, Autodesk.Revit.DB.View activeView, out bool selected)
-        {
-            _ = application;
-            Calls++;
-            LastViewId = activeView.Id.Value;
-            var choice = Choices.Count == 0 ? (true, false) : Choices.Dequeue();
-            selected = choice.Item2;
-            return choice.Item1;
-        }
-        public static void Reset() { Choices.Clear(); Calls = 0; LastViewId = 0; }
-    }
-    internal static class LvX82ViewerWindow
-    {
-        public static string? LastPath;
-        public static int Calls;
-        public static void Show(string path, IntPtr ownerHandle) { LastPath = path; Calls++; }
-        public static void Reset() { LastPath = null; Calls = 0; }
-    }
 }
 namespace BIMassist.Ava.Revit
 {
+    internal static class AvaQuantityViewSettingsStorage
+    {
+        public static BIMassist.Ava.Core.AvaQuantityViewSettings? Settings { get; set; }
+        public static int ReadCount { get; private set; }
+        public static BIMassist.Ava.Core.AvaQuantityViewSettings? Load(Autodesk.Revit.DB.Document document)
+        {
+            ReadCount++;
+            return Settings;
+        }
+        public static void Reset() { Settings = null; ReadCount = 0; }
+    }
+
     internal static class AvaQuantityRunWindowHost
     {
         public static BIMassist.Ava.Core.AvaQuantityRun? LastRun { get; private set; }
@@ -182,9 +180,13 @@ namespace BIMassist.Ava.Revit
     {
         public static BIMassist.Ava.Core.AvaQuantityRun? LastRun { get; private set; }
         public static int SaveCount { get; private set; }
+        public static Func<BIMassist.Ava.Core.AvaQuantityRun?, BIMassist.Ava.Core.AvaQuantityRun?>? OnLoad { get; set; }
         private static Autodesk.Revit.DB.Document? savedDocument;
-        public static BIMassist.Ava.Core.AvaQuantityRun? Load(Autodesk.Revit.DB.Document document) =>
-            ReferenceEquals(savedDocument, document) ? LastRun : null;
+        public static BIMassist.Ava.Core.AvaQuantityRun? Load(Autodesk.Revit.DB.Document document)
+        {
+            var run = ReferenceEquals(savedDocument, document) ? LastRun : null;
+            return OnLoad == null ? run : OnLoad(run);
+        }
         public static void Save(Autodesk.Revit.DB.Document document, BIMassist.Ava.Core.AvaQuantityRun run)
         {
             if (!document.IsModifiable) throw new InvalidOperationException("Storage write outside a transaction");
@@ -195,7 +197,7 @@ namespace BIMassist.Ava.Revit
             LastRun = run;
             SaveCount++;
         }
-        public static void Reset() { LastRun = null; savedDocument = null; SaveCount = 0; }
+        public static void Reset() { LastRun = null; savedDocument = null; SaveCount = 0; OnLoad = null; }
     }
 }
 namespace Microsoft.Win32
@@ -210,7 +212,7 @@ namespace Microsoft.Win32
         public static readonly Queue<string?> OpenChoices = new(), SaveChoices = new();
         public static readonly List<(object Dialog, IntPtr Owner)> Shown = [];
         public bool? ShowDialog() => Choose(IntPtr.Zero);
-        public bool? ShowDialog(System.Windows.Window owner) => Choose(owner.NativeOwner);
+        public bool? ShowDialog(System.Windows.Window owner) => Choose(owner.Handle != IntPtr.Zero ? owner.NativeOwner : IntPtr.Zero);
         public static Autodesk.Revit.DB.ModelPath? ChooseNativeSave(object dialog)
         {
             Shown.Add((dialog, IntPtr.Zero));
@@ -229,5 +231,11 @@ namespace Microsoft.Win32
         public static void Reset() { OpenChoices.Clear(); SaveChoices.Clear(); Shown.Clear(); }
     }
     public sealed class OpenFileDialog : CommonDialog { public bool CheckFileExists { get; set; } public bool Multiselect { get; set; } }
-    public sealed class SaveFileDialog : CommonDialog { public bool AddExtension { get; set; } public bool OverwritePrompt { get; set; } }
+    public sealed class SaveFileDialog : CommonDialog
+    {
+        public bool AddExtension { get; set; }
+        public bool CheckPathExists { get; set; }
+        public bool CreateTestFile { get; set; } = true;
+        public bool OverwritePrompt { get; set; } = true;
+    }
 }

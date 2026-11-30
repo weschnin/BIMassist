@@ -56,6 +56,27 @@ internal static class Program
                 Check(TemplateValidator.Validate(template).Any(x => x.Code == "MULTIPLE_RULES"),
                     "validator assumed OR alternatives were disjoint from a sibling rule");
             });
+            Test("Optional condition IDs round-trip, and assigned IDs cannot be reused", () => {
+                var template = ValidTemplate();
+                var rule = template.Mappings.Single();
+                rule.Conditions = [new() { Source = new() { Kind = ParameterKind.ByName, Name = "DN", Spec = "LENGTH", Scope = ParameterScope.Instance },
+                    Operator = ConditionOperator.Equal, Operand = OperandKind.Numeric, Number = 100, Unit = "mm" }];
+                var original = rule.Conditions.Single();
+                rule.Conditions.Add(TemplateJson.Copy(original));
+                var withoutIds = TemplateJson.Serialize(template);
+                var conditions = JsonNode.Parse(withoutIds)!["Mappings"]![0]!["Conditions"]!.AsArray();
+                Check(conditions.All(condition => !condition!.AsObject().ContainsKey("Id")), "Unidentified legacy conditions changed wire shape");
+                var roundTrip = TemplateJson.Deserialize(withoutIds);
+                TemplateEditor.EnsureValid(roundTrip);
+                Check(TemplateJson.Serialize(roundTrip) == withoutIds, "Round trip assigned random IDs to untouched old conditions");
+                original.Id = Guid.NewGuid();
+                rule.Conditions[1].Id = original.Id;
+                Check(TemplateValidator.Validate(template).Any(d => d.Code == "DUPLICATE_KEY" && d.Path == "Bedingungen"), "Reused condition ID accepted");
+                rule.Conditions[1].Id = Guid.NewGuid();
+                var identified = TemplateJson.Deserialize(TemplateJson.Serialize(template));
+                TemplateEditor.EnsureValid(identified);
+                Check(identified.Mappings.Single().Conditions.Select(c => c.Id).SequenceEqual(rule.Conditions.Select(c => c.Id)), "Assigned condition IDs changed on round trip");
+            });
             Test("Different DN equalities on one source and unit are mutually exclusive, not a multiple-rule warning", () => {
                 var template = ValidTemplate();
                 var first = template.Mappings.Single();
@@ -149,6 +170,7 @@ internal static class Program
                 foreach (int schema in new[] { 1, 2 }) {
                     var baseline = Legacy(schema);
                     var changes = new List<(string Label, Action<JsonNode> Change)> {
+                        ("new condition ID", n => n["Mappings"]![0]!["Conditions"]![0]!["Id"] = Guid.NewGuid()),
                         ("new positions", n => n["Mappings"]![0]!["Positions"] = new JsonArray()),
                         ("new expression", n => n["Mappings"]![0]!["Quantity"]!["Expression"] = "discarded"),
                         ("new variables", n => n["Mappings"]![0]!["Quantity"]!["Variables"] = new JsonArray()),

@@ -36,6 +36,12 @@ public sealed class TemplateEditor
         int index = p.Mappings.FindIndex(m => m.Id == rule.Id);
         if (index < 0) p.Mappings.Add(TemplateJson.Copy(rule)); else p.Mappings[index] = TemplateJson.Copy(rule);
     });
+    internal static RuleCondition DuplicateCondition(RuleCondition source)
+    {
+        var copy = TemplateJson.Copy(source);
+        copy.Id = Guid.NewGuid();
+        return copy;
+    }
     public void RemoveMapping(Guid id) => Change(p => p.Mappings.RemoveAll(m => m.Id == id));
     public void RemoveMappings(IEnumerable<Guid> ids)
     {

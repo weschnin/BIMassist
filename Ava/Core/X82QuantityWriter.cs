@@ -122,6 +122,7 @@ public static class X82QuantityWriter
             throw new InvalidDataException("Mindestens eine X82-Position fehlt im eingebetteten Quell-LV.");
         PruneUnrelatedMarkup(document.Root!, totals.Keys.ToHashSet(StringComparer.Ordinal));
         PruneEmptyContainers(document.Root!);
+        SetExporterInfo(document.Root!);
         using var output = new MemoryStream();
         using (var writer = XmlWriter.Create(output, new XmlWriterSettings { Encoding = new UTF8Encoding(false, true), Indent = true, NewLineHandling = NewLineHandling.Entitize }))
             document.Save(writer);
@@ -188,6 +189,15 @@ public static class X82QuantityWriter
             if (!category.Descendants(Ns + "Item").Any()) category.Remove();
     }
 
+    private static void SetExporterInfo(XElement root)
+    {
+        var info = root.Element(Ns + "GAEBInfo");
+        if (info == null) root.AddFirst(info = new XElement(Ns + "GAEBInfo"));
+        info.ReplaceNodes(new XElement(Ns + "Version", "3.3"), new XElement(Ns + "VersDate", "2021-05"),
+            new XElement(Ns + "Date", DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
+            new XElement(Ns + "ProgSystem", "BIMassist"));
+    }
+
     private static void PruneUnrelatedMarkup(XElement root, IReadOnlySet<string> includedItemIds)
     {
         // A Zuschlagsposition is retained only while its GAEB IDREF still targets an included service or in-scope description.
@@ -228,6 +238,7 @@ public static class X82QuantityWriter
         using var reader = XmlReader.Create(stream, SafeSettings());
         var document = XDocument.Load(reader);
         if (document.Root?.Name != Ns + "GAEB") throw new InvalidDataException("Der X82-Export ist kein GAEB DA82/3.3-Dokument.");
+        ValidateReferences(document.Root);
         var output = document.Descendants(Ns + "Item").ToArray();
         if (output.Length != totals.Count || output.Select(item => (string?)item.Attribute("ID")).Distinct(StringComparer.Ordinal).Count() != totals.Count)
             throw new InvalidDataException("Die X82-Datei enthält nicht jede gemessene LV-Position genau einmal.");
@@ -265,6 +276,28 @@ public static class X82QuantityWriter
             }
             if (approach.Length != 0) throw new InvalidDataException("Unvollständiger REB91-Ansatz in X82.");
             if (sum != actual) throw new InvalidDataException("REB-Zeilen und X82-Aufmaßmenge weichen voneinander ab.");
+        }
+    }
+
+    private static void ValidateReferences(XElement root)
+    {
+        var elements = root.DescendantsAndSelf().Where(element => element.Name.Namespace == Ns);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        // The DA82/2021-05 library types these three attributes as GUIDs, not xs:ID.
+        foreach (var id in elements.Where(element => element.Name.LocalName is not ("Description" or "TextComplement" or "QtyDetermInfo"))
+            .Select(element => element.Attribute("ID")).OfType<XAttribute>())
+        {
+            try { XmlConvert.VerifyNCName(id.Value); }
+            catch (XmlException ex) { throw new InvalidDataException("Ungültige GAEB-ID: „" + id.Value + "“.", ex); }
+            if (!ids.Add(id.Value)) throw new InvalidDataException("Doppelte GAEB-ID: „" + id.Value + "“.");
+        }
+        foreach (var reference in elements.Select(element => element.Attribute("IDRef")).OfType<XAttribute>())
+        {
+            if (ids.Contains(reference.Value)) continue;
+            var item = reference.Parent!.AncestorsAndSelf(Ns + "Item").FirstOrDefault();
+            var origin = item == null ? reference.Parent.Name.LocalName : "Position mit ID „" + (string?)item.Attribute("ID") + "“";
+            throw new InvalidDataException("X82 kann nicht erstellt werden: " + origin + " verweist auf „" + reference.Value
+                + "“, das im reduzierten LV fehlt. Prüfen Sie die Bezugseinträge im Quell-LV.");
         }
     }
 

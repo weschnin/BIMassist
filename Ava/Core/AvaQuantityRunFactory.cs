@@ -2,7 +2,7 @@ using System.IO;
 
 namespace BIMassist.Ava.Core;
 
-/// <summary>Builds the persisted last-run snapshot from a complete, error-free takeoff result.</summary>
+/// <summary>Builds the persisted last-run snapshot from independently measured quantity rows.</summary>
 public static class AvaQuantityRunFactory
 {
     public static AvaQuantityRun Create(AvaTemplate template, TakeoffResult takeoff, string projectTitle,
@@ -12,8 +12,6 @@ public static class AvaQuantityRunFactory
     {
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(takeoff);
-        if (takeoff.Errors.Count > 0)
-            throw new InvalidDataException("Fehlerhafte Mengenergebnisse dürfen nicht als letzter Lauf gespeichert werden.");
         if (takeoff.Rows.Count == 0)
             throw new InvalidDataException("Ein Lauf ohne ermittelte Mengenzeilen kann nicht gespeichert werden.");
 
@@ -37,6 +35,9 @@ public static class AvaQuantityRunFactory
             });
         }
 
+        // Keep incompleteness visible even when the persisted run is reopened, without a new storage schema.
+        if (takeoff.Errors.Count > 0)
+            scopeDescription = $"Teilergebnis ({takeoff.Errors.Count} Fehler) — " + scopeDescription;
         var run = new AvaQuantityRun(AvaQuantityRunCodec.CurrentSchemaVersion, runId, createdUtc,
             projectTitle, projectPath, scopeDescription, TemplateJson.Serialize(template), records.AsReadOnly());
         _ = AvaQuantityRunCodec.Serialize(run);

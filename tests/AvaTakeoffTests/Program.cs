@@ -67,8 +67,12 @@ internal static class Program
             Equal("Family", record.FamilyName);
             Equal("Type", record.TypeName);
             Equal(7.44m, record.Result);
+            var partial = takeoff with { Errors = [new("123", "invalid")] };
+            var savedPartial = AvaQuantityRunFactory.Create(template, partial, "Projekt", "", "gesamtes Modell", runId, created);
+            Equal(7.44m, savedPartial.Records.Single().Result);
+            Contains("Teilergebnis (1 Fehler)", savedPartial.ScopeDescription);
             Reject<InvalidDataException>(() => AvaQuantityRunFactory.Create(template,
-                takeoff with { Errors = [new("123", "invalid")] }, "Projekt", "", "gesamtes Modell", runId, created));
+                partial with { Rows = [] }, "Projekt", "", "gesamtes Modell", runId, created));
         });
         Test("takeoff presentation metadata is concise while diagnostics and machine calculations stay exact", () =>
         {

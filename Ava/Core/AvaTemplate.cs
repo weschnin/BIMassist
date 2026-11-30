@@ -28,6 +28,9 @@ public sealed class ParameterSource
 }
 public sealed class RuleCondition
 {
+    // Older templates did not assign condition identities. Preserve their wire shape until edited.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid Id { get; set; }
     [JsonRequired] public ParameterSource Source { get; set; } = new();
     [JsonRequired] public ConditionOperator Operator { get; set; }
     [JsonRequired] public OperandKind Operand { get; set; }
@@ -114,4 +117,7 @@ public sealed class AvaTemplate
     [JsonRequired] public Catalog<LvEntry> LvCatalog { get; set; } = new(new("", "", ""), []);
     [JsonRequired] public Catalog<SharedParameter> ParameterCatalog { get; set; } = new(new("", "", ""), []);
     [JsonRequired] public List<MappingRule> Mappings { get; set; } = [];
+    // View metadata only: hiding unused mapping branches must never modify the catalog or takeoff rules.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? HiddenMappingGroups { get; set; }
 }

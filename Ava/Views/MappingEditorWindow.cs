@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Windows;
+using System.Windows.Input;
 using Binding = System.Windows.Data.Binding;
 using BIMassist.Ava.Core;
 using W = System.Windows.Controls;
@@ -79,6 +80,13 @@ internal sealed class MappingEditorWindow : Window
         var conditionHint = EditorUi.Text("UND bindet stärker als ODER; z. B. (DN=150 UND Winkel=90) ODER (DN=125 UND Winkel=90). Alle Eingänge werden gelesen; fehlende Werte bleiben Fehler, auch wenn ein anderer Zweig zutrifft.");
         W.DockPanel.SetDock(conditionHint, W.Dock.Top); conditionPanel.Children.Add(conditionHint);
         var conditionButtons = new W.WrapPanel(); W.DockPanel.SetDock(conditionButtons, W.Dock.Top); conditionPanel.Children.Add(conditionButtons);
+        void RefreshConditions(int selectedIndex)
+        {
+            conditions.ItemsSource = null;
+            conditions.ItemsSource = draft.Conditions;
+            conditions.SelectedIndex = selectedIndex;
+            if (conditions.SelectedItem is { } item) conditions.ScrollIntoView(item);
+        }
         void EditCondition(bool edit)
         {
             var selected = conditions.SelectedItem as RuleCondition; if (edit && selected == null) return;
@@ -89,12 +97,50 @@ internal sealed class MappingEditorWindow : Window
             if (dialog.ShowDialog() == true && dialog.Result is { } result)
             {
                 if (edit) draft.Conditions[selectedIndex] = result; else draft.Conditions.Add(result);
-                conditions.ItemsSource = null; conditions.ItemsSource = draft.Conditions;
+                RefreshConditions(selectedIndex);
             }
+        }
+        void MoveCondition(int offset)
+        {
+            int index = conditions.SelectedIndex, target = index + offset;
+            var rows = draft.Conditions;
+            if (index < 0 || target < 0 || target >= rows.Count) return;
+            (rows[index], rows[target]) = (rows[target], rows[index]);
+            if (index == 0 || target == 0)
+            {
+                // The first row has no predecessor. Keep the existing connector between these two rows.
+                rows[1].JoinWithPrevious = rows[0].JoinWithPrevious;
+                rows[0].JoinWithPrevious = ConditionJoin.And;
+            }
+            RefreshConditions(target);
         }
         conditionButtons.Children.Add(EditorUi.Button("Bedingung hinzufügen", () => EditCondition(false)));
         conditionButtons.Children.Add(EditorUi.Button("Bearbeiten", () => EditCondition(true)));
-        conditionButtons.Children.Add(EditorUi.Button("Entfernen", () => { if (conditions.SelectedItem is RuleCondition c) { int index = draft.Conditions.IndexOf(c); draft.Conditions.Remove(c); if (index == 0 && draft.Conditions.Count > 0) draft.Conditions[0].JoinWithPrevious = ConditionJoin.And; conditions.ItemsSource = null; conditions.ItemsSource = draft.Conditions; } }));
+        conditionButtons.Children.Add(EditorUi.Button("Duplizieren", () =>
+        {
+            if (conditions.SelectedItem is not RuleCondition selected) return;
+            int insertAt = conditions.SelectedIndex + 1;
+            draft.Conditions.Insert(insertAt, TemplateEditor.DuplicateCondition(selected));
+            RefreshConditions(insertAt);
+        }));
+        conditionButtons.Children.Add(EditorUi.Button("Entfernen", () =>
+        {
+            int index = conditions.SelectedIndex;
+            if (index < 0) return;
+            draft.Conditions.RemoveAt(index);
+            if (index == 0 && draft.Conditions.Count > 0) draft.Conditions[0].JoinWithPrevious = ConditionJoin.And;
+            RefreshConditions(Math.Min(index, draft.Conditions.Count - 1));
+        }));
+        conditionButtons.Children.Add(EditorUi.Button("Nach oben", () => MoveCondition(-1)));
+        conditionButtons.Children.Add(EditorUi.Button("Nach unten", () => MoveCondition(1)));
+        conditions.MouseDoubleClick += (_, e) =>
+        {
+            if (e.ChangedButton != MouseButton.Left || e.OriginalSource is not DependencyObject source
+                || W.ItemsControl.ContainerFromElement(conditions, source) is not W.ListBoxItem row) return;
+            row.IsSelected = true;
+            e.Handled = true;
+            EditCondition(true);
+        };
         conditions.ItemsSource = draft.Conditions; conditionPanel.Children.Add(conditions);
         tabs.Items.Add(new W.TabItem { Header = "2  Bedingungen (UND / ODER)", Content = conditionPanel });
 
@@ -111,7 +157,14 @@ internal sealed class MappingEditorWindow : Window
         positionButtons.Children.Add(EditorUi.Button("Leistungsposition(en) hinzufügen…", AddPositionsFromCatalog));
         positionButtons.Children.Add(EditorUi.Button("Position / Menge bearbeiten…", () => EditPosition(true)));
         positionButtons.Children.Add(EditorUi.Button("Position entfernen", () => { if (positions.SelectedItem is PositionRow row) RemovePosition(row.Position.Id); }));
-        positions.MouseDoubleClick += (_, _) => { if (positions.SelectedItem is PositionRow) EditPosition(true); };
+        positions.MouseDoubleClick += (_, e) =>
+        {
+            if (e.ChangedButton != MouseButton.Left || e.OriginalSource is not DependencyObject source
+                || W.ItemsControl.ContainerFromElement(positions, source) is not W.DataGridRow row) return;
+            row.IsSelected = true;
+            e.Handled = true;
+            EditPosition(true);
+        };
         positions.Columns.Add(new W.DataGridTextColumn { Header = "OZ", Binding = new Binding("Ordinal"), Width = 130 });
         positions.Columns.Add(new W.DataGridTextColumn { Header = "Leistung", Binding = new Binding("Text"), Width = new W.DataGridLength(1, W.DataGridLengthUnitType.Star) });
         positions.Columns.Add(new W.DataGridTextColumn { Header = "Eigene Mengenvorschrift", Binding = new Binding("Quantity"), Width = 330 });
@@ -254,9 +307,9 @@ internal sealed class ConditionEditorWindow : Window
         EditorUi.Field(panel, "Vergleichswert: Zahl mit Punkt oder Komma; Ja-Nein: true / false; Text exakt", value);
         EditorUi.Field(panel, "Explizite Einheit (für Text / Ja-Nein leer)", unit);
         panel.Children.Add(manualUnit);
-        void RefreshUnits()
+        string SelectedUnit() => unit.IsEditable ? unit.Text : unit.SelectedItem as string ?? "";
+        void RefreshUnits(string selected)
         {
-            var selected = unit.SelectedItem as string ?? unit.Text;
             string spec;
             try { spec = source.ReadSource().Spec; } catch (InvalidDataException) { spec = ""; }
             bool supportsCustomUnit = spec is "NUMBER" or "INTEGER";
@@ -265,18 +318,19 @@ internal sealed class ConditionEditorWindow : Window
             bool custom = supportsCustomUnit && manualUnit.IsChecked == true;
             unit.IsEditable = custom;
             unit.ItemsSource = custom ? manualUnitChoices : UnitCatalog.ForSpec(spec);
-            if (custom) unit.Text = selected.Length == 0 ? draft.Unit : selected;
+            if (custom) unit.Text = selected;
             else unit.SelectedItem = selected;
         }
         manualUnit.IsChecked = draft.AllowCustomUnit;
-        manualUnit.Checked += (_, _) => RefreshUnits();
-        manualUnit.Unchecked += (_, _) => RefreshUnits();
-        source.SourceChanged += RefreshUnits; RefreshUnits();
+        RefreshUnits(draft.Unit);
+        manualUnit.Checked += (_, _) => RefreshUnits(SelectedUnit());
+        manualUnit.Unchecked += (_, _) => RefreshUnits(SelectedUnit());
+        source.SourceChanged += () => RefreshUnits(SelectedUnit());
         buttons.Children.Add(EditorUi.Button("Übernehmen", () => EditorUi.Guard(this, () => {
             var s = source.ReadSource();
-            var c = new RuleCondition { Source = s, Operator = EditorUi.Selected<ConditionOperator>(op), Unit = unit.SelectedItem as string ?? unit.Text,
-                AllowCustomUnit = manualUnit.IsChecked == true,
-                JoinWithPrevious = isFirst ? ConditionJoin.And : EditorUi.Selected<ConditionJoin>(joinWithPrevious) };
+            var c = new RuleCondition { Id = draft.Id == Guid.Empty ? Guid.NewGuid() : draft.Id,
+                Source = s, Operator = EditorUi.Selected<ConditionOperator>(op), Unit = SelectedUnit(),
+                AllowCustomUnit = manualUnit.IsChecked == true };
             if (s.Spec == "TEXT") { c.Operand = OperandKind.Text; c.Text = value.Text; }
             else if (s.Spec == "YESNO") { c.Operand = OperandKind.Boolean; if (!bool.TryParse(value.Text, out var boolean)) throw new InvalidDataException("Ja-Nein benötigt true oder false."); c.Boolean = boolean; }
             else
@@ -288,6 +342,8 @@ internal sealed class ConditionEditorWindow : Window
             var copy = TemplateJson.Copy(template); copy.Mappings = [new MappingRule { Conditions = [c] }];
             var errors = TemplateValidator.Validate(copy).Where(d => d.Severity == DiagnosticSeverity.Error && (d.Code.StartsWith("CONDITION", StringComparison.Ordinal) || d.Path.EndsWith(" / Bedingung", StringComparison.Ordinal))).ToList();
             if (errors.Count > 0) throw new InvalidDataException(string.Join("\n", errors));
+            // Validate the operand on its own, then apply the connector for its actual place in the rule.
+            c.JoinWithPrevious = isFirst ? ConditionJoin.And : EditorUi.Selected<ConditionJoin>(joinWithPrevious);
             Result = c; DialogResult = true;
         })));
         buttons.Children.Add(EditorUi.Button("Abbrechen", () => DialogResult = false)); Content = root;

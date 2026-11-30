@@ -39,6 +39,16 @@ public sealed class AvaExportDestination
 
     public static AvaExportDestination NewFile(string path) => new(Normalize(path), false, []);
 
+    public static AvaExportDestination NewFile(string path, IEnumerable<string?> protectedPaths)
+    {
+        var fullPath = Normalize(path);
+        var protectedSnapshot = protectedPaths.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => Normalize(value!)).ToArray();
+        EnsureNotProtected(fullPath, protectedSnapshot);
+        if (File.Exists(fullPath) || Directory.Exists(fullPath))
+            throw new IOException("Der Name ist bereits belegt. Wählen Sie einen neuen Dateinamen; vorhandene Dateien werden nicht ersetzt.");
+        return new AvaExportDestination(fullPath, false, protectedSnapshot);
+    }
+
     public static void EnsureNotProtected(string path, IEnumerable<string?> protectedPaths)
     {
         var fullPath = Normalize(path);

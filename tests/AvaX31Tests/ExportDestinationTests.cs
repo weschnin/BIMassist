@@ -106,13 +106,32 @@ internal static class ExportDestinationTests
         test("new destination creation races never acquire overwrite permission", () => InDirectory(directory =>
         {
             var path = Path.Combine(directory, "new.x82");
-            var destination = AvaExportDestination.Choose(path, [], _ => throw new Exception("New path prompted"))!;
+            var destination = AvaExportDestination.NewFile(path, []);
             ExpectIo(() => destination.Save(path, temporary =>
             {
                 File.WriteAllText(temporary, "export");
                 File.WriteAllText(path, "concurrent writer");
             }));
             Equal("concurrent writer", File.ReadAllText(path));
+        }));
+        test("GAEB new-file policy publishes absent targets and rejects existing or protected ones", () => InDirectory(directory =>
+        {
+            foreach (var extension in new[] { ".x31", ".x82" })
+            {
+                var path = Path.Combine(directory, "Mengenermittlung" + extension);
+                var destination = AvaExportDestination.NewFile(path, [Path.Combine(directory, "Quelle.x82")]);
+                Equal(false, File.Exists(path));
+                destination.Save(path, temporary => File.WriteAllText(temporary, "GAEB"));
+                ExpectIo(() => AvaExportDestination.NewFile(path, []));
+                Equal("GAEB", File.ReadAllText(path));
+                try
+                {
+                    AvaExportDestination.NewFile(path, [path]);
+                    throw new Exception("Protected path allowed");
+                }
+                catch (InvalidDataException) { }
+            }
+            Equal(2, Directory.GetFiles(directory).Length);
         }));
         test("protected project template workspace and LV paths cannot request consent including case and dot aliases", () => InDirectory(directory =>
         {

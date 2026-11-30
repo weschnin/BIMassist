@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+
 if (args.Contains("--execute-only", StringComparer.Ordinal))
 {
     ExecuteTests.Run();
@@ -17,10 +17,8 @@ Check(ava >= 0 && info > ava && app[ava..info].Contains("BIMassist.Commands.AvaQ
     && app[ava..info].Contains("BIMassist.Commands.BGKManagerCommandStartup")
     && !app.Contains("new PulldownButtonData(\"BGK\"", StringComparison.Ordinal), "AVA functions are not grouped under AVA or the obsolete BGK group remains");
 var source = File.ReadAllText(Path.Combine(root, "Commands", "AvaQuantityTakeoffCommand.cs"));
-var options = File.ReadAllText(Path.Combine(root, "Ava", "Revit", "AvaGroupingDialog.cs"));
-Check(options.Contains("Nur sichtbare Elemente der aktiven Ansicht berücksichtigen")
-    && source.Contains("grouping.VisibleOnly") && !source.Contains("AvaTakeoffOptionsWindow.Show"),
-    "Visible-only scope must be selected in the grouping window rather than a separate dialog");
+Check(!source.Contains("AvaGroupingDialog") && !source.Contains("AvaTakeoffOptionsWindow"),
+    "The ribbon command must not open a separate grouping or scope dialog.");
 Check(source.Contains("dauerhaft in Ansicht oder Kategorie sowie temporär ausgeblendete Elemente ausgeschlossen")
     && source.Contains("Elemente außerhalb des Zuschneidebereichs können dennoch enthalten sein")
     && source.Contains("keine pixelgenaue Sichtbarkeits- oder Verdeckungsprüfung"), "Scope results must disclose crop-boundary and pixel-visibility limitations");
@@ -32,10 +30,7 @@ Check(source.Contains("document.IsFamilyDocument") && source.Contains("ActiveUID
 Check(source.Contains("QuantityTakeoff.Calculate") && source.Contains("RevitQuantityReader.Elements")
     && source.Contains("AvaQuantityRunFactory.Create") && source.Contains("AvaQuantityRunWindowHost.Show"),
     "The command must calculate, persist, and open the unified measured-run window.");
-Check(source.Contains("AvaQuantityRunStorage.Save(document, run)") && source.Contains("AvaQuantityRunStorage.Load(document)")
-    && Regex.IsMatch(source, @"result\.Errors\.Count\s*>\s*0")
-    && source.IndexOf("result.Errors.Count", StringComparison.Ordinal) < source.IndexOf("AvaQuantityRunStorage.Save", StringComparison.Ordinal),
-    "Partial/error results must not be persisted or exported.");
+
 Check(!source.Contains("X31Writer.Save") && !source.Contains("X82QuantityWriter.Save")
     && !source.Contains("MainInstruction = \"Mengenermittlung als X31 exportieren?\""),
     "Export must start from the unified run window instead of separate immediate dialogs.");
@@ -50,4 +45,4 @@ Check(transfer.Contains("Application.Documents") && transfer.Contains("!document
 Check(transfer.Contains("BgkReferenceTransfer.CreatePlan") && transfer.Contains("writer.Write(activeDocument"),
     "Reference transfer must use the shared exact-match planner and writer on the active project");
 ExecuteTests.Run();
-Console.WriteLine("PASS AVA quantity command ribbon/context/read-only/export-blocking and X31 save-dialog wiring (static, no Revit-host claim)");
+Console.WriteLine("PASS AVA quantity command ribbon/context/read-only and deferred export wiring (static, no Revit-host claim)");

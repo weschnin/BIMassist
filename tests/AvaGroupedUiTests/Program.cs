@@ -1,9 +1,11 @@
 using System.IO;
 using System.Reflection;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Threading;
 using BIMassist.Ava.Core;
 using BIMassist.Ava.Views;
 
@@ -15,6 +17,19 @@ internal static class Program
     {
         try
         {
+            if (args is ["--conditions"])
+            {
+                TestSavedConditionUnit(new AvaTemplate());
+                TestConditionOrderingAndDuplication();
+                TestRowDoubleClick();
+                return 0;
+            }
+            if (args is ["--mapping-tree"])
+            {
+                TestMappingTreeOpenAndDuplicate();
+                TestBgkSubtreeRemoval();
+                return 0;
+            }
             var t = new AvaTemplate { ReviewScope = "Flansche" };
             t.BgkCatalog.Entries.Add(new("44-40", "Flansche", "", [new("110", "Losflansch")]));
             t.LvCatalog.Entries.Add(new("pieces", "b", ["01"], "01", "Flansch", "", "St"));
@@ -64,6 +79,9 @@ internal static class Program
             Check(!conditionUnit.IsEditable && !((IEnumerable<string>)conditionUnit.ItemsSource!).Contains("m"),
                 "unchecking manual units did not restore dimension-safe NUMBER units");
             customUnitCondition.Close();
+            TestSavedConditionUnit(t);
+            TestConditionOrderingAndDuplication();
+            TestRowDoubleClick();
             var preselectedTypeDialog = new BgkEntryEditorWindow(new("44-40", "Flansche", "", [new("110", "Losflansch")]), "110");
             Check(Field<DataGrid>(preselectedTypeDialog, "types").SelectedItem is BgkType { Number: "110" }
                 && Field<TextBox>(preselectedTypeDialog, "typeDescription").Text == "Losflansch",
@@ -254,9 +272,11 @@ internal static class Program
             var temp = Path.Combine(Path.GetTempPath(), "ava-group-ui-" + Guid.NewGuid() + ".json");
             try
             {
-                TemplateJson.Save(temp, t); var main = new AvaTemplateWindow(new AvaWorkspace(temp + ".workspace.json"));
+                TemplateJson.Save(temp, t);
+                var main = new AvaTemplateWindow(new AvaWorkspace(temp + ".workspace.json")) { PendingPrompt = () => MessageBoxResult.No,
+                    ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000 };
                 Field<TemplateEditor>(main, "editor").Open(temp);
-                main.GetType().GetMethod("Refresh", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(main, null);
+                main.Show();
                 Layout(main);
                 var bgkEditPrompt = typeof(AvaTemplateWindow).GetProperty("BgkEditPrompt", BindingFlags.NonPublic | BindingFlags.Instance);
                 Check(bgkEditPrompt != null, "BGK tree does not expose the direct edit interaction for its double-click handler");
@@ -277,18 +297,21 @@ internal static class Program
                     && !headers.Any(h => h!.Contains("Quellkataloge", StringComparison.Ordinal)),
                     "BGK, LV and parameter catalogs must have separate top-level tabs");
                 var tree = (TreeView)main.FindName("MappingsTree"); var root = (TreeViewItem)tree.Items[0]; var type = (TreeViewItem)root.Items[0]; var row = (TreeViewItem)type.Items[0];
-                var mappingPanel = (DockPanel)editorTabs.Items.Cast<TabItem>().Single(item => item.Header!.ToString()!.Contains("Zuordnungen", StringComparison.Ordinal)).Content;
+                var mappingTab = editorTabs.Items.Cast<TabItem>().Single(item => item.Header!.ToString()!.Contains("Zuordnungen", StringComparison.Ordinal));
+                var mappingPanel = (DockPanel)mappingTab.Content;
                 var mappingToolbars = mappingPanel.Children.OfType<WrapPanel>().ToArray();
                 Check(mappingToolbars.Length == 2
                     && mappingToolbars[1].Children.Cast<Button>().Select(button => button.Content?.ToString()).SequenceEqual(new[] { "Alle aufklappen", "Alle zuklappen" }),
                     "mapping expand/collapse controls are not together on their own second toolbar row");
                 Check(main.FindName("MoveMappingUp") is Button && main.FindName("MoveMappingDown") is Button,
                     "mapping tab lacks named up/down controls");
+                editorTabs.SelectedItem = mappingTab;
+                ClickInTab(mappingTab, "Alle aufklappen"); Layout(main);
                 var targetedBgkEdit = typeof(AvaTemplateWindow).GetProperty("BgkEditTargetPrompt", BindingFlags.NonPublic | BindingFlags.Instance);
                 Check(targetedBgkEdit != null, "mapping catalog double-click does not expose its selected BGK/type edit target");
                 if (targetedBgkEdit != null)
                 {
-                    string? editedTarget = null;
+                    string? editedTarget = "noch nicht bearbeitet";
                     targetedBgkEdit.SetValue(main, (Func<BgkEntry, string?, BgkEntry?>)((entry, target) =>
                     {
                         editedTarget = target;
@@ -299,11 +322,12 @@ internal static class Program
                     }));
                     var mappingBgk = FindMappingTreeItem(tree, "bgk:44-40");
                     mappingBgk.IsSelected = true;
-                    tree.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent });
+                    tree.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent, Source = mappingBgk });
                     Check(editedTarget == null, "double-clicking a BGK node was not targeted at the BGK entry");
+                    Layout(main);
                     var mappingType = FindMappingTreeItem(tree, "bgk:44-40/typ:110");
                     mappingType.IsSelected = true;
-                    tree.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent });
+                    tree.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent, Source = mappingType });
                     Check(editedTarget == "110" && Field<TemplateEditor>(main, "editor").Document.BgkCatalog.Entries.Single().Types.Single().Description == "Losflansch aktualisiert",
                         "double-clicking a mapping type did not edit that exact type through the catalog update path");
                 }
@@ -385,6 +409,7 @@ internal static class Program
             TestValidationNavigation();
             TestBgkSubtreeRemoval();
             TestMappingMove();
+            TestMappingTreeOpenAndDuplicate();
             if (args.Length > 0 && args[0] != "--render")
             {
                 var old = TemplateJson.Load(args[0]); TemplateEditor.EnsureValid(old); var nodes = MappingTreeModel.Build(old);
@@ -395,6 +420,155 @@ internal static class Program
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
     private static void Layout(Window w) { w.Measure(new Size(1200, 850)); w.Arrange(new Rect(0, 0, 1200, 850)); w.UpdateLayout(); }
+    private static void TestSavedConditionUnit(AvaTemplate template)
+    {
+        foreach (var (spec, savedUnit) in new[] { ("LENGTH", "mm"), ("AREA", "m²"), ("ANGLE", "deg"), ("NUMBER", "1") })
+        {
+            var condition = new RuleCondition
+            {
+                Source = new() { Kind = ParameterKind.ByName, Name = "Messwert", Spec = spec, Scope = ParameterScope.Instance },
+                Operator = ConditionOperator.Greater, Operand = OperandKind.Numeric, Unit = savedUnit, Number = 12.5m
+            };
+            var dialog = new ConditionEditorWindow(template, condition, ConditionJoin.Or, false);
+            try
+            {
+                Layout(dialog);
+                Check(Field<ComboBox>(dialog, "unit").SelectedItem is string unit && unit == savedUnit,
+                    $"Reopening a {spec} condition did not select its saved unit {savedUnit}");
+                var source = ((StackPanel)((ScrollViewer)((DockPanel)dialog.Content).Children.OfType<ScrollViewer>().Single()).Content)
+                    .Children.OfType<ParameterSourceEditor>().Single();
+                Field<TextBox>(source, "name").Text = "";
+                Field<TextBox>(source, "name").Text = "Geänderter Messwert";
+                Check(Equals(Field<ComboBox>(dialog, "unit").SelectedItem, savedUnit),
+                    "Changing the name without changing the physical spec discarded the saved unit");
+                dialog.Loaded += (_, _) => dialog.Dispatcher.BeginInvoke(new Action(() =>
+                    ((DockPanel)dialog.Content).Children.OfType<WrapPanel>().Single().Children.OfType<Button>()
+                        .Single(button => Equals(button.Content, "Übernehmen")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+                Check(dialog.ShowDialog() == true && dialog.Result is { Number: 12.5m, JoinWithPrevious: ConditionJoin.Or, Source.Name: "Geänderter Messwert" }
+                    && dialog.Result.Unit == savedUnit, "Accepting the edit lost the numeric value, unit, or OR connector");
+            }
+            finally { dialog.Close(); }
+        }
+        Console.WriteLine("PASS reopening and accepting numeric conditions preserves the exact saved unit and OR connector");
+    }
+    private static void TestConditionOrderingAndDuplication()
+    {
+        var (template, rule) = ConditionFixture();
+        var window = new MappingEditorWindow(template, rule);
+        try
+        {
+            var tab = Tabs(window)[1];
+            var list = ((DockPanel)tab.Content).Children.OfType<ListBox>().Single();
+            list.SelectedIndex = 0;
+            ClickInTab(tab, "Nach oben");
+            Check(Order() == "100,200,300" && list.SelectedIndex == 0, "Moving the first condition up should be a no-op");
+            list.SelectedIndex = 1;
+            ClickInTab(tab, "Nach oben");
+            Check(Order() == "200,100,300" && list.SelectedIndex == 0
+                && Conditions()[0].JoinWithPrevious == ConditionJoin.And && Conditions()[1].JoinWithPrevious == ConditionJoin.Or,
+                "Moving a condition to first must keep the selection and preserve the OR boundary without a first join");
+            ClickInTab(tab, "Nach unten");
+            Check(Order() == "100,200,300" && list.SelectedIndex == 1 && Conditions()[1].JoinWithPrevious == ConditionJoin.Or,
+                "Moving down did not restore the original OR group and selection");
+            ClickInTab(tab, "Duplizieren");
+            var saved = window.BuildRule();
+            var duplicate = (RuleCondition)list.SelectedItem;
+            var original = (RuleCondition)list.Items[1];
+            Check(Order() == "100,200,200,300" && list.SelectedIndex == 2, "Duplicate is not inserted after and selected independently of the original");
+            Check(!ReferenceEquals(duplicate.Source, original.Source) && duplicate is { Number: 200, Unit: "mm", JoinWithPrevious: ConditionJoin.Or },
+                "The duplicate did not independently preserve its parameter, operand, unit and join");
+            duplicate.Source.Name = "Nur Kopie";
+            Check(original.Source.Name == "DN" && rule.Conditions.Count == 3, "Editing the duplicated source mutated the original or committed the draft");
+            template.Mappings = [saved];
+            var json = TemplateJson.Serialize(template);
+            var wire = JsonNode.Parse(json)!["Mappings"]![0]!["Conditions"]!.AsArray();
+            var copyId = wire[2]!["Id"]?.GetValue<Guid>();
+            Check(copyId.HasValue && copyId.Value != Guid.Empty && copyId != wire[1]!["Id"]?.GetValue<Guid>()
+                && TemplateJson.Serialize(TemplateJson.Deserialize(json)) == json, "The duplicate did not receive an independent, persistent ID");
+            TemplateEditor.EnsureValid(TemplateJson.Deserialize(json));
+
+            string Order() => string.Join(',', Conditions().Select(c => c.Number));
+            List<RuleCondition> Conditions() => window.BuildRule().Conditions;
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS condition reordering, OR boundaries, independent duplicate identity and selected row");
+    }
+    private static (AvaTemplate Template, MappingRule Rule) ConditionFixture()
+    {
+        var template = new AvaTemplate();
+        template.BgkCatalog.Entries.Add(new("44", "BGK", "", [new("110", "Typ")]));
+        template.LvCatalog.Entries.Add(new("position", "b", ["01"], "01", "Position", "", "St"));
+        var rule = new MappingRule { BgkKey = "44", TypeNumber = "110", Positions = [new() { LvItemId = "position" }],
+            Conditions = [Condition(100, ConditionJoin.And), Condition(200, ConditionJoin.Or), Condition(300, ConditionJoin.And)] };
+        template.Mappings.Add(rule);
+        return (template, rule);
+        static RuleCondition Condition(decimal number, ConditionJoin join) => new()
+        {
+            Source = new() { Kind = ParameterKind.ByName, Name = "DN", Spec = "LENGTH", Scope = ParameterScope.Instance },
+            Operator = ConditionOperator.Equal, Operand = OperandKind.Numeric, Number = number, Unit = "mm", JoinWithPrevious = join
+        };
+    }
+    private static TabItem[] Tabs(Window window) => ((DockPanel)window.Content).Children.OfType<TabControl>()
+        .Single().Items.OfType<TabItem>().ToArray();
+    private static void TestRowDoubleClick()
+    {
+        var (template, rule) = ConditionFixture();
+        rule.Positions[0].Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 7, Unit = "St" };
+        var group = new MappingEditorWindow(template, rule) { ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000 };
+        var tabs = (TabControl)((DockPanel)group.Content).Children.OfType<TabControl>().Single();
+        var conditionTab = (TabItem)tabs.Items[1]; var positionTab = (TabItem)tabs.Items[2];
+        var list = ((DockPanel)conditionTab.Content).Children.OfType<ListBox>().Single();
+        var grid = ((DockPanel)positionTab.Content).Children.OfType<DataGrid>().Single();
+        var seen = new List<string>();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+        timer.Tick += (_, _) =>
+        {
+            if (group.OwnedWindows.OfType<ConditionEditorWindow>().FirstOrDefault() is { } condition)
+            {
+                var panel = (StackPanel)((DockPanel)condition.Content).Children.OfType<ScrollViewer>().Single().Content;
+                seen.Add($"condition:{panel.Children.OfType<TextBox>().Single().Text}:{Field<ComboBox>(condition, "unit").SelectedItem}");
+                condition.Close();
+            }
+            if (group.OwnedWindows.OfType<PositionEditorWindow>().FirstOrDefault() is { } position)
+            {
+                var opened = position.BuildPosition();
+                seen.Add($"position:{opened.Id}:{opened.Quantity?.ConstantValue}");
+                position.Close();
+            }
+        };
+        try
+        {
+            group.Show(); timer.Start();
+            tabs.SelectedIndex = 1; list.SelectedIndex = 1; Layout(group);
+            var conditionRow = list.ItemContainerGenerator.ContainerFromIndex(1) as ListBoxItem;
+            Check(conditionRow != null, "Condition row was not realized");
+            ClickInTab(conditionTab, "Bearbeiten");
+            DoubleClick(list, list); DoubleClick(list, conditionRow!, MouseButton.Right);
+            Check(seen.SequenceEqual(["condition:200:mm"]), "A blank or right double-click opened the selected condition editor");
+            DoubleClick(list, conditionRow!);
+            Check(seen.SequenceEqual(["condition:200:mm", "condition:200:mm"]), "Condition row double-click did not reuse the selected Edit action");
+
+            tabs.SelectedIndex = 2; grid.SelectedIndex = 0; Layout(group);
+            var positionRow = grid.ItemContainerGenerator.ContainerFromIndex(0) as DataGridRow;
+            Check(positionRow != null, "Position row was not realized");
+            seen.Clear();
+            string expected = $"position:{rule.Positions[0].Id}:7";
+            ClickInTab(positionTab, "Position / Menge bearbeiten…");
+            DoubleClick(grid, grid); DoubleClick(grid, positionRow!, MouseButton.Right);
+            Check(seen.SequenceEqual([expected]), "A blank or right double-click opened the selected position editor");
+            DoubleClick(grid, positionRow!);
+            Check(seen.SequenceEqual([expected, expected]), "Position row double-click did not reuse the selected Edit action");
+        }
+        finally { timer.Stop(); group.Close(); }
+        Console.WriteLine("PASS double-click edits exact condition/LV rows; blank space and right button do not edit");
+        static void DoubleClick(Control list, DependencyObject origin, MouseButton mouseButton = MouseButton.Left) =>
+            list.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, mouseButton)
+                { RoutedEvent = Control.MouseDoubleClickEvent, Source = origin });
+    }
+    private static void ClickInTab(TabItem tab, string label) => ((DockPanel)tab.Content).Children.OfType<WrapPanel>()
+        .SelectMany(panel => panel.Children.OfType<Button>()).FirstOrDefault(button => Equals(button.Content, label))
+        ?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     private static void TestValidationNavigation()
     {
         var template = new AvaTemplate { ReviewScope = "Flansche" };
@@ -409,7 +583,7 @@ internal static class Program
         try
         {
             TemplateJson.Save(path, template);
-            var window = new AvaTemplateWindow();
+            var window = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No };
             Field<TemplateEditor>(window, "editor").Open(path);
             window.GetType().GetMethod("Refresh", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, null);
             Layout(window);
@@ -464,10 +638,13 @@ internal static class Program
         try
         {
             TemplateJson.Save(path, template);
-            var window = new AvaTemplateWindow();
-            Field<TemplateEditor>(window, "editor").Open(path);
+            var window = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No };
+            var editor = Field<TemplateEditor>(window, "editor"); editor.Open(path);
+            string originalCatalog = System.Text.Json.JsonSerializer.Serialize(editor.Document.BgkCatalog);
             window.RefreshMappings(); Layout(window);
             var tree = Field<TreeView>(window, "mappings");
+            var mappingTab = Tabs(window).Single(x => x.Header.ToString()!.Contains("Zuordnungen", StringComparison.Ordinal));
+            ClickInTab(mappingTab, "Alle aufklappen");
             var lastRule = template.Mappings.Single(rule => rule.BgkKey == "44-30");
             var lastPosition = lastRule.Positions.Single();
             var positionNode = FindMappingTreeItem(tree, $"position:{lastRule.Id}:{lastPosition.Id}"); positionNode.IsSelected = true;
@@ -497,12 +674,53 @@ internal static class Program
                 && Field<TemplateEditor>(window, "editor").Document.Mappings.Count == 1
                 && Field<TemplateEditor>(window, "editor").Document.Mappings.Single().BgkKey == "44-20",
                 "Confirming last-position deletion did not remove exactly its rule, conditions and quantity mapping");
+            var unusedType = FindMappingTreeItem(tree, "bgk:44-30/typ:110"); unusedType.IsSelected = true;
+            ClickInTab(mappingTab, "Ausgewählte entfernen");
+            var unusedBgk = FindMappingTreeItem(tree, "bgk:44-30");
+            Check(unusedBgk.Items.Count == 0 && editor.Document.Mappings.Single().BgkKey == "44-20",
+                "Removing a leftover type did not hide only that unmapped type");
+            unusedBgk.IsSelected = true;
+            ClickInTab(mappingTab, "Ausgewählte entfernen");
+            Check(!HasNode("bgk:44-30") && HasNode("bgk:44-20")
+                && System.Text.Json.JsonSerializer.Serialize(editor.Document.BgkCatalog) == originalCatalog,
+                "Removing a leftover BGK did not hide it without changing the catalog or adjacent branches");
+            window.RefreshMappings();
+            Check(!HasNode("bgk:44-30"), "An unrelated refresh brought back the hidden BGK");
+            editor.SaveAs(path);
+            var reopened = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No };
+            try
+            {
+                Field<TemplateEditor>(reopened, "editor").Open(path);
+                reopened.RefreshMappings();
+                var reopenedTree = Field<TreeView>(reopened, "mappings");
+                var reopenedRoot = FindMappingTreeItem(reopenedTree, "bgk:44");
+                var childKeys = reopenedRoot.Items.Cast<TreeViewItem>().Select(item => ((MappingTreeNode)item.Tag).Key).ToArray();
+                Check(!childKeys.Contains("bgk:44-30") && childKeys.Contains("bgk:44-20"),
+                    "Saving and reopening the template brought back the removed BGK or hid its live neighbor");
+            }
+            finally { reopened.Close(); }
+            editor.UpsertMapping(lastRule); window.RefreshMappings();
+            Check(HasNode("bgk:44-30/typ:110") && HasNode("rule:" + lastRule.Id),
+                "Adding a mapping to a hidden branch did not make its BGK and type visible again");
+            editor.RemoveMapping(lastRule.Id); window.RefreshMappings();
             root = FindMappingTreeItem(tree, "bgk:44"); root.IsSelected = true;
             removalPrompt.SetValue(window, (Func<string, bool>)(_ => true));
             typeof(AvaTemplateWindow).GetMethod("RemoveSelectedMapping", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, null);
             Check(Field<TemplateEditor>(window, "editor").Document.Mappings.Count == 0,
                 "Confirmed parent-BGK deletion did not remove every descendant mapping");
+            Check(tree.Items.Count == 0 && System.Text.Json.JsonSerializer.Serialize(editor.Document.BgkCatalog) == originalCatalog,
+                "Confirmed parent deletion should also remove its branch from the mapping tree and leave the source catalog untouched");
+            ClickInTab(mappingTab, "Ausgeblendete BGK / Typen anzeigen");
+            Check(HasNode("bgk:44-30/typ:110") && HasNode("bgk:44-20/typ:100") && editor.Document.Mappings.Count == 0,
+                "Restoring hidden catalog nodes modified or recreated deleted mappings");
             window.Close();
+            Console.WriteLine("PASS counted mapping removal and reversible view-only cleanup of unmapped BGK/types");
+
+            bool HasNode(string key)
+            {
+                try { return FindMappingTreeItem(tree, key) != null; }
+                catch (InvalidOperationException) { return false; }
+            }
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
@@ -524,6 +742,7 @@ internal static class Program
             var window = new AvaTemplateWindow(new AvaWorkspace(path + ".workspace.json"));
             Field<TemplateEditor>(window, "editor").Open(path); window.RefreshMappings(); Layout(window);
             var tree = Field<TreeView>(window, "mappings");
+            ClickInTab(Tabs(window).Single(x => x.Header.ToString()!.Contains("Zuordnungen")), "Alle aufklappen");
             var up = (Button)window.FindName("MoveMappingUp")!; var down = (Button)window.FindName("MoveMappingDown")!;
             var firstNode = "rule:" + first.Id;
             var rules = Field<TemplateEditor>(window, "editor").Document.Mappings;
@@ -549,6 +768,84 @@ internal static class Program
             window.Close();
         }
         finally { if (File.Exists(path)) File.Delete(path); }
+    }
+    private static void TestMappingTreeOpenAndDuplicate()
+    {
+        var (template, rule) = ConditionFixture();
+        rule.Conditions[1].Id = Guid.NewGuid();
+        template.BgkCatalog.Entries.Add(new("45", "Andere BGK", "", [new("120", "Typ")]));
+        template.LvCatalog.Entries.Add(new("area", "b", ["02"], "02", "Fläche", "", "m²"));
+        rule.Positions[0].Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 7, Unit = "St" };
+        rule.Positions.Add(new() { LvItemId = "area", Quantity = new() { Kind = QuantityKind.Formula, Source = null,
+            Unit = "m²", Expression = "B * H", Variables = [Binding("B"), Binding("H")] } });
+        var path = Path.Combine(Path.GetTempPath(), "ava-open-duplicate-" + Guid.NewGuid() + ".json");
+        var window = new AvaTemplateWindow(new AvaWorkspace(path + ".workspace.json")) { PendingPrompt = () => MessageBoxResult.No, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000 };
+        int modals = 0;
+        var openedPositions = new List<Guid>();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+        timer.Tick += (_, _) =>
+        {
+            foreach (var dialog in window.OwnedWindows.OfType<MappingEditorWindow>().ToArray()) { modals++; dialog.Close(); }
+            foreach (var dialog in window.OwnedWindows.OfType<PositionEditorWindow>().ToArray())
+            {
+                openedPositions.Add(dialog.BuildPosition().Id);
+                dialog.Close();
+            }
+        };
+        try
+        {
+            TemplateJson.Save(path, template);
+            var editor = Field<TemplateEditor>(window, "editor"); editor.Open(path); window.RefreshMappings();
+            var tabs = (TabControl)window.FindName("EditorTabs"); var tab = Tabs(window).Single(x => x.Header.ToString()!.Contains("Zuordnungen"));
+            tabs.SelectedItem = tab; window.Show(); Layout(window);
+            var tree = (TreeView)window.FindName("MappingsTree");
+            var root = FindMappingTreeItem(tree, "bgk:44"); var type = FindMappingTreeItem(tree, "bgk:44/typ:110");
+            var source = FindMappingTreeItem(tree, "rule:" + rule.Id);
+            var unrelated = FindMappingTreeItem(tree, "bgk:45");
+            Check(!root.IsExpanded && !type.IsExpanded && !source.IsExpanded && !unrelated.IsExpanded,
+                "The mapping tree should open with all branches collapsed");
+            root.IsExpanded = true; type.IsExpanded = true; source.IsExpanded = true; source.IsSelected = true; Layout(window);
+            timer.Start();
+            var positionNode = FindMappingTreeItem(tree, $"position:{rule.Id}:{rule.Positions[0].Id}");
+            positionNode.IsSelected = true;
+            ClickInTab(tab, "Ausgewählte bearbeiten…");
+            tree.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent });
+            Check(openedPositions.SequenceEqual([rule.Positions[0].Id]), "A blank click in the main mapping tree opened the selected position");
+            tree.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Control.MouseDoubleClickEvent, Source = positionNode });
+            Check(openedPositions.SequenceEqual([rule.Positions[0].Id, rule.Positions[0].Id]),
+                "Double-click in the main mapping tree did not use the position's Edit action");
+            source.IsSelected = true;
+            var duplicateButton = ((DockPanel)tab.Content).Children.OfType<WrapPanel>().First().Children.OfType<Button>()
+                .Single(button => button.Content.ToString()!.StartsWith("Zuordnung duplizieren", StringComparison.Ordinal));
+            duplicateButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Layout(window);
+            Check(modals == 0 && editor.Document.Mappings.Count == 2, "Duplicate should immediately add a mapping without opening a modal editor");
+            var clone = editor.Document.Mappings.Single(m => m.Id != rule.Id);
+            var original = editor.Document.Mappings.Single(m => m.Id == rule.Id);
+            var conditionIds = clone.Conditions.Select(c => c.Id).ToArray();
+            Check(conditionIds.All(id => id != Guid.Empty) && conditionIds.Distinct().Count() == conditionIds.Length
+                && !conditionIds.Intersect(original.Conditions.Select(c => c.Id)).Any()
+                && clone.Conditions.Select(c => c.ToString()).SequenceEqual(original.Conditions.Select(c => c.ToString())),
+                "Duplicate lost the original conditions/joins or reused their IDs");
+            Check(!clone.Positions.Select(p => p.Id).Intersect(original.Positions.Select(p => p.Id)).Any()
+                && clone.Positions.Select(p => p.LvItemId).SequenceEqual(original.Positions.Select(p => p.LvItemId))
+                && clone.Positions[0].Quantity is { ConstantValue: 7, Unit: "St" }
+                && clone.Positions[1].Quantity is { Expression: "B * H", Unit: "m²", Variables.Count: 2 }, "Duplicate lost or reused its independent positions or quantities");
+            clone.Positions[1].Quantity!.Variables[0].Source.Name = "Nur Kopie";
+            Check(original.Positions[1].Quantity!.Variables[0].Source.Name == "B", "Duplicate shares a nested formula binding with the original");
+            Check((tree.SelectedItem as TreeViewItem)?.Tag is MappingTreeNode node && node.Rule?.Id == clone.Id
+                && FindMappingTreeItem(tree, "bgk:44").IsExpanded && FindMappingTreeItem(tree, "bgk:44/typ:110").IsExpanded
+                && FindMappingTreeItem(tree, "rule:" + original.Id).IsExpanded && !FindMappingTreeItem(tree, "bgk:45").IsExpanded,
+                "Duplicate should be selected without resetting any existing expansion state");
+            Check(window.OpenPath(path, false) && !FindMappingTreeItem(tree, "bgk:44").IsExpanded && tree.SelectedItem == null,
+                "Opening a template should reset the mapping tree to a collapsed, unselected state");
+        }
+        finally { timer.Stop(); window.Close(); File.Delete(path); File.Delete(path + ".workspace.json"); }
+        Console.WriteLine("PASS collapsed mapping tree on open, direct independent duplicate and preserved expansion/selection");
+        static FormulaVariable Binding(string name) => new() { Name = name, Unit = "m", Source = new()
+        { Kind = ParameterKind.ByName, Name = name, Spec = "LENGTH", Scope = ParameterScope.Instance } };
     }
     private static TreeViewItem FindMappingTreeItem(ItemsControl parent, string key)
     {

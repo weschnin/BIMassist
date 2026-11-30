@@ -261,19 +261,7 @@ internal static class Program
         while (root != null && !File.Exists(Path.Combine(root.FullName, "Commands", "AvaX31ReviewCommand.cs")))
             root = root.Parent;
         Check(root != null, "Could not locate production command source.");
-        var groupingDialog = File.ReadAllText(Path.Combine(root!.FullName, "Ava", "Revit", "AvaGroupingDialog.cs"));
-        Check(!groupingDialog.Contains("X31-Ausgabe-LV", StringComparison.Ordinal)
-            && !groupingDialog.Contains("exportLv", StringComparison.Ordinal)
-            && !groupingDialog.Contains("Reduziertes GAEB-LV", StringComparison.Ordinal),
-            "Initial grouping must not promise X31 output grouping or offer/return an automatic reduced-X82 export checkbox.");
-        Check(groupingDialog.Contains("Fenster Mengenermittlung", StringComparison.Ordinal)
-            && groupingDialog.Contains("zunächst gruppiert", StringComparison.Ordinal),
-            "First-run setup must describe the initial grouping in the Mengenermittlung window.");
-        Check(groupingDialog.Contains("X31 und X82 exportieren Sie", StringComparison.Ordinal)
-            && groupingDialog.Contains("Hauptfenster Mengenermittlung", StringComparison.Ordinal),
-            "First-run setup must direct users to explicit X31/X82 exports in the main window.");
-        Console.WriteLine("PASS: first-run grouping and explicit main-window export guidance (production source/UI contract; no live Revit).");
-        var command = File.ReadAllText(Path.Combine(root.FullName, "Commands", "AvaX31ReviewCommand.cs"));
+        var command = File.ReadAllText(Path.Combine(root!.FullName, "Commands", "AvaX31ReviewCommand.cs"));
         Check(command.Contains("workspace.LoadLast()", StringComparison.Ordinal)
             && command.Contains("new X31ReviewPosition(", StringComparison.Ordinal)
             && command.Contains("X31ReviewReader.ReadFile(dialog.FileName, positions, X31Writer.EvaluateReb91)", StringComparison.Ordinal),

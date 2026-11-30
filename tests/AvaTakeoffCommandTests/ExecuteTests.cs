@@ -134,9 +134,31 @@ internal static class ExecuteTests
             Equal(Result.Succeeded, f.Execute());
             Equal("Raum A", AvaQuantityRunWindowHost.LastRun!.Records.Single().GroupingValues["Teilbereich (Instanz)"]);
         });
+        Test("first ribbon run calculates the whole model without waiting for any grouping choice", f =>
+        {
+            f.Document.Elements.Add(new FamilyInstance { Id = new(430000), TypeId = f.Type.Id });
+            f.Remember(f.Template());
+            Equal(Result.Succeeded, f.Execute());
+            Equal(0, CommonDialog.Shown.Count);
+            var run = AvaQuantityRunWindowHost.LastRun!;
+            Equal(false, run.VisibleOnly);
+            Equal(2, run.Records.Count);
+            Check(run.Records.All(row => row.GroupingParameter == ""), "No grouping should be selected by the command");
+        });
+        Test("first ribbon run respects the existing project scope preference", f =>
+        {
+            f.Instance.VisibleInViews.Add(700);
+            f.Document.Elements.Add(new FamilyInstance { Id = new(430000), TypeId = f.Type.Id });
+            AvaQuantityViewSettingsStorage.Settings = new() { VisibleOnly = true };
+            f.Remember(f.Template());
+            Equal(Result.Succeeded, f.Execute());
+            Equal(1, AvaQuantityViewSettingsStorage.ReadCount);
+            var run = AvaQuantityRunWindowHost.LastRun!;
+            Equal(true, run.VisibleOnly);
+            Equal("429496", run.Records.Single().RevitElementId);
+        });
         Test("last successful takeoff is saved as the only current run in the active document", f =>
         {
-            AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.FamilyAndType));
             f.Remember(f.Template()); f.ApproveAndSave();
             Equal(Result.Succeeded, f.Execute());
             var run = AvaQuantityRunStorage.LastRun ?? throw new Exception("No current run was written to project storage");
@@ -145,8 +167,8 @@ internal static class ExecuteTests
             Equal(Path.GetFullPath(f.Document.PathName), run.ProjectPath);
             Equal("B0000001", run.Records.Single().BimassistId);
             Equal("429496", run.Records.Single().RevitElementId);
-            Equal("Familie und Typ", run.Records.Single().GroupingParameter);
-            Equal("Sample family — Sample type", run.Records.Single().GroupingValue);
+            Equal("", run.Records.Single().GroupingParameter);
+            Equal("", run.Records.Single().GroupingValue);
             Equal("Sample family", run.Records.Single().FamilyName);
             Equal("Sample type", run.Records.Single().TypeName);
             Equal(1, BIMassist.Ava.Revit.AvaQuantityRunWindowHost.ShowCount);
@@ -154,18 +176,17 @@ internal static class ExecuteTests
                 "The run window must display the exact project-persisted snapshot");
             Check(f.Document.IsModifiable == false, "Project storage transaction remained open");
         });
-        Test("second Execute reopens the persisted run before an unavailable template or grouping dialog", f =>
+        Test("second Execute reopens the persisted run before looking up the current template or scope preference", f =>
         {
             f.Remember(f.Template());
             Equal(Result.Succeeded, f.Execute());
             var run = AvaQuantityRunStorage.LastRun!;
             File.Delete(f.TemplatePath);
             f.Document.Elements.Clear(); // A fresh calculation cannot reproduce the saved result.
-            AvaGroupingDialog.Choices.Enqueue(null);
 
             Equal(Result.Succeeded, f.Execute());
             Equal(1, AvaQuantityRunStorage.SaveCount);
-            Equal(1, AvaGroupingDialog.Calls);
+            Equal(1, AvaQuantityViewSettingsStorage.ReadCount);
             Equal(0, CommonDialog.Shown.Count);
             Equal(0, TaskDialog.Notices.Count);
             Equal(2, AvaQuantityRunWindowHost.ShowCount);
@@ -177,7 +198,6 @@ internal static class ExecuteTests
         {
             f.Instance.VisibleInViews.Add(700);
             f.Document.Elements.Add(new FamilyInstance { Id = new(430000), TypeId = f.Type.Id });
-            AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.FamilyAndType));
             f.Remember(f.Template());
             Equal(Result.Succeeded, f.Execute());
             var previous = AvaQuantityRunStorage.LastRun!;
@@ -185,7 +205,7 @@ internal static class ExecuteTests
             var changedTemplate = f.Template();
             changedTemplate.Mappings[0].Positions[0].Quantity!.ConstantValue = 7;
             f.Remember(changedTemplate);
-            AvaGroupingDialog.Choices.Enqueue(null); // Recalculation must not ask for grouping again.
+            AvaQuantityViewSettingsStorage.Settings = new() { VisibleOnly = !visibleOnly };
             AvaQuantityRun? presented = null;
             var callbackCount = 0;
 
@@ -206,22 +226,11 @@ internal static class ExecuteTests
             Check(presented.Records.All(record => record.Result == 7m && record.Unit == "m"), "New quantities or LV units were not persisted");
             Equal("", presented.Records[0].GroupingParameter);
             Contains(visibleOnly ? "Revit-Ansichtssichtbarkeit" : "alle Modellelement-Instanzen", presented.ScopeDescription);
-            Equal(1, AvaGroupingDialog.Calls);
+            Equal(1, AvaQuantityViewSettingsStorage.ReadCount);
             Equal(1, AvaQuantityRunWindowHost.ShowCount);
             Equal(0, CommonDialog.Shown.Count);
         });
-        Test("scope options default to all model elements and identify the active view", f =>
-        {
-            var hidden = new FamilyInstance { Id = new(430000), TypeId = f.Type.Id };
-            f.Document.Elements.Add(hidden);
-            f.Remember(f.Template()); f.ApproveAndSave();
-            Equal(Result.Succeeded, f.Execute());
-            Equal(1, AvaGroupingDialog.Calls);
-            Equal(700L, AvaGroupingDialog.LastViewId);
-            var run = AvaQuantityRunStorage.LastRun!;
-            Contains("alle Modellelement-Instanzen im aktuellen Hauptmodell", run.ScopeDescription);
-            Equal(2, run.Records.Count);
-        });
+
         Test("storage commit forces modal failure handling and reopening starts no transaction", f =>
         {
             f.Remember(f.Template());
@@ -231,19 +240,37 @@ internal static class ExecuteTests
             Equal(Result.Succeeded, f.Execute());
             Equal(1, Transaction.StartCount);
         });
-        Test("rolled-back recalculation never claims success or presents an uncommitted replacement", f =>
+        Test("mixed recalculation with storage rollback stays fatal and includes calculation errors in its report", f =>
         {
             f.Remember(f.Template());
             Equal(Result.Succeeded, f.Execute());
             var previous = AvaQuantityRunStorage.LastRun!;
+            var mixed = f.Template(); AddMissingQuantity(mixed, "Fehlende Länge"); f.Remember(mixed);
             Transaction.NextCommitStatus = TransactionStatus.RolledBack;
+            var path = Path.Combine(f.Directory, "rollback.txt");
+            TaskDialog.CommandAnswers.Enqueue(TaskDialogResult.CommandLink1);
+            CommonDialog.SaveChoices.Enqueue(path);
             var callbacks = 0;
             Equal(Result.Failed, f.Recalculate(false, _ => callbacks++));
             Contains("nicht im Revit-Projekt bestätigt", f.Message);
+            var report = File.ReadAllText(path, Encoding.UTF8);
+            Contains("nicht im Revit-Projekt bestätigt", report);
+            Contains("Fehlende Länge", report);
             Equal(0, callbacks);
             Equal(1, AvaQuantityRunWindowHost.ShowCount);
             Check(ReferenceEquals(previous, AvaQuantityRunStorage.Load(f.Document)), "Rollback lost the last confirmed snapshot");
             Check(!f.Document.IsModifiable, "Rollback left the storage transaction open");
+        });
+        Test("recalculation never presents a run when exact readback returns the previous identity", f =>
+        {
+            f.Remember(f.Template());
+            Equal(Result.Succeeded, f.Execute());
+            var previous = AvaQuantityRunStorage.LastRun!;
+            AvaQuantityRunStorage.OnLoad = _ => previous;
+            var callbacks = 0;
+            Equal(Result.Failed, f.Recalculate(false, _ => callbacks++));
+            Equal(0, callbacks);
+            Contains("nicht zurückgelesen", f.Message);
         });
         Test("failed recalculation shows a concise cause and retains technical details as expandable content", f =>
         {
@@ -286,7 +313,7 @@ internal static class ExecuteTests
             f.Instance.VisibleInViews.Add(700);
             var hidden = new FamilyInstance { Id = new(430000), TypeId = f.Type.Id };
             f.Document.Elements.Add(hidden);
-            AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.Position, VisibleOnly: true));
+            AvaQuantityViewSettingsStorage.Settings = new() { VisibleOnly = true };
             f.Remember(f.Template()); f.ApproveAndSave();
             Equal(Result.Succeeded, f.Execute());
             var run = AvaQuantityRunStorage.LastRun!;
@@ -297,7 +324,7 @@ internal static class ExecuteTests
         });
         Test("last-run snapshot embeds all source LV positions for later complete X82 export", f =>
         {
-            AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.Position, ExportLvX82: true));
+
             f.Remember(f.Template()); f.ApproveAndSave();
             Equal(Result.Succeeded, f.Execute());
             var run = AvaQuantityRunStorage.LastRun!;
@@ -325,11 +352,13 @@ internal static class ExecuteTests
         Test("visible-only scope rejects a template active view without producing output", f =>
         {
             f.Data.Application.ActiveUIDocument!.ActiveView.IsTemplate = true;
-            AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.Position, VisibleOnly: true));
+            AvaQuantityViewSettingsStorage.Settings = new() { VisibleOnly = true };
             f.Remember(f.Template());
-            Equal(Result.Failed, f.Execute()); Contains("Ansichtsvorlage", f.Message); f.NoOutput();
-            Check(f.Message.Length < 200, "unexpected calculation error should stay concise");
-            Contains("Ansichtsvorlage", TaskDialog.ShownDialogs.Single().ExpandedContent);
+            Equal(Result.Failed, f.Execute()); Equal("", f.Message); f.NoOutput();
+            var dialog = TaskDialog.ShownDialogs.Single();
+            Check(dialog.MainContent.Length < 200, "Unexpected calculation error should stay concise");
+            Contains("Ansichtsvorlage", dialog.MainContent);
+            Contains("Ansichtsvorlage", dialog.ExpandedContent);
             Equal(0, TaskDialog.Confirmations.Count);
         });
         Test("actual Execute stores converted real model-parameter results in the project run", f =>
@@ -398,24 +427,24 @@ internal static class ExecuteTests
             Equal(1, BIMassist.Ava.Views.ParameterChoiceWindow.Shown);
             Equal(0, TaskDialog.Confirmations.Count); f.NoOutput();
         });
-        Test("grouping selection is persisted with its exact parameter label and value", f =>
+        Test("grouping parameter values keep their exact labels for selection in the main window", f =>
         {
             f.Instance.Parameters.Add(new("Teilbereich", SpecTypeId.String.Text, "Erdgeschoss Nord", StorageType.String));
-            AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.BuildingArea, new("Teilbereich", ParameterScope.Instance)));
+
             f.Remember(f.Template()); f.ApproveAndSave();
             Equal(Result.Succeeded, f.Execute());
             var record = AvaQuantityRunStorage.LastRun!.Records.Single();
-            Equal("Teilbereich (Instanz)", record.GroupingParameter);
-            Equal("Erdgeschoss Nord", record.GroupingValue);
+            Equal("", record.GroupingParameter);
+            Equal("Erdgeschoss Nord", record.GroupingValues["Teilbereich (Instanz)"]);
         });
-        Test("family and type grouping uses exact Revit family/type names", f =>
+        Test("family and type names stay available for grouping in the main window", f =>
         {
             f.Type.Family.Name = "Rohrfamilie"; f.Type.Name = "DN 20";
-            AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.FamilyAndType)); f.Remember(f.Template()); f.ApproveAndSave();
+            f.Remember(f.Template()); f.ApproveAndSave();
             Equal(Result.Succeeded, f.Execute());
             var record = AvaQuantityRunStorage.LastRun!.Records.Single();
-            Equal("Familie und Typ", record.GroupingParameter);
-            Equal("Rohrfamilie — DN 20", record.GroupingValue);
+            Equal("Rohrfamilie", record.FamilyName);
+            Equal("DN 20", record.TypeName);
         });
         Test("persisted run preserves the full 64-bit Revit ElementID for later X31 export", f =>
         {
@@ -423,20 +452,18 @@ internal static class ExecuteTests
             Equal(Result.Succeeded, f.Execute());
             Equal("4294967296", AvaQuantityRunStorage.LastRun!.Records.Single().RevitElementId);
         });
-        Test("cancelled grouping choice creates no confirmation or X31 file", f =>
-        {
-            AvaGroupingDialog.Choices.Enqueue(null); f.Remember(f.Template()); f.ApproveAndSave();
-            Equal(Result.Cancelled, f.Execute()); f.NoOutput(); Equal(0, TaskDialog.Confirmations.Count); Equal(0, CommonDialog.Shown.Count);
-        });
+
         Test("missing project fails before template or save dialogs", f =>
         {
             f.Data.Application.ActiveUIDocument = null;
-            Equal(Result.Failed, f.Execute()); Contains("Revit-Projekt", f.Message); f.NoOutput(); Equal(0, CommonDialog.Shown.Count);
+            Equal(Result.Failed, f.Execute()); Equal("", f.Message); f.NoOutput(); Equal(0, CommonDialog.Shown.Count);
+            Contains("Revit-Projekt", TaskDialog.ShownDialogs.Single().MainContent);
         });
-        Test("family document fails without file or dialogs", f =>
+        Test("family document fails with one diagnostic and no file picker", f =>
         {
             f.Document.IsFamilyDocument = true;
-            Equal(Result.Failed, f.Execute()); Contains("Familieneditor", f.Message); f.NoOutput(); Equal(0, CommonDialog.Shown.Count);
+            Equal(Result.Failed, f.Execute()); Equal("", f.Message); f.NoOutput(); Equal(0, CommonDialog.Shown.Count);
+            Contains("Familieneditor", TaskDialog.ShownDialogs.Single().MainContent);
         });
         Test("initial template selection can be cancelled", f =>
         {
@@ -482,19 +509,95 @@ internal static class ExecuteTests
             Check(!details.Contains("Element 429496: Element 429496"), "Element prefix is duplicated");
             Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);
         });
-        Test("one failed quantity blocks all valid sibling rows and never asks to save", f =>
+        foreach (var recalculate in new[] { false, true })
+        Test("one failed quantity leaves its valid sibling in the persisted partial run; recalculation=" + recalculate, f =>
         {
-            var template = f.Template(); template.Mappings[0].Positions.Add(new() { LvItemId = "FirstItem", Quantity = new()
-                { Source = new() { Kind = ParameterKind.LocalFamily, Name = "Missing", Spec = "LENGTH", Scope = ParameterScope.Instance }, Unit = "m" } });
-            f.Remember(template); f.ApproveAndSave();
-            Equal(Result.Failed, f.Execute()); Contains("Mengenermittlung abgebrochen", f.Message);
-            var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
-            Contains("Keine X31-Datei", details); Contains("Missing", details);
-            Contains("429496", details); f.NoOutput(); Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);
+            var template = f.Template();
+            AvaQuantityRun? presented = null;
+            if (recalculate)
+            {
+                f.Remember(template);
+                Equal(Result.Succeeded, f.Execute());
+                template.Mappings[0].Positions[0].Quantity!.ConstantValue = 7;
+            }
+            AddMissingQuantity(template, "Missing");
+            f.Remember(template);
+            var outcome = recalculate ? f.Recalculate(false, run => presented = run) : f.Execute();
+            Equal(Result.Succeeded, outcome);
+            Equal("", f.Message);
+            var run = AvaQuantityRunStorage.Load(f.Document)!;
+            Check(ReferenceEquals(run, recalculate ? presented : AvaQuantityRunWindowHost.LastRun), "Did not present the persisted partial snapshot");
+            Equal(recalculate ? 7m : 2m, run.Records.Single().Result);
+            Equal("429496", run.Records.Single().RevitElementId);
+            Contains("Teilergebnis", AvaQuantityRunCodec.Deserialize(AvaQuantityRunCodec.Serialize(run)).ScopeDescription);
+            var dialog = TaskDialog.ShownDialogs.Single();
+            Contains("Teilergebnis", dialog.MainInstruction);
+            Contains("1 gültige Mengenzeile", dialog.MainContent);
+            Contains("1 Fehler", dialog.MainContent);
+            Contains("Missing", dialog.ExpandedContent);
+            Contains("429496", dialog.ExpandedContent);
+            f.NoOutput(); Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);
+            Equal(recalculate ? 2 : 1, AvaQuantityRunStorage.SaveCount);
+        });
+        foreach (var saveReport in new[] { false, true })
+        Test("error report picker cancellation or confirmed full UTF-8 content; confirmed=" + saveReport, f =>
+        {
+            var template = f.Template();
+            for (var index = 1; index <= 22; index++) AddMissingQuantity(template, "Fehlende Länge " + index);
+            for (var index = 0; index < 101; index++) f.Document.Elements.Add(new FamilyInstance { Id = new(600000 + index) });
+            f.Remember(template);
+            var path = Path.Combine(f.Directory, "diagnostic.txt");
+            TaskDialog.CommandAnswers.Enqueue(TaskDialogResult.CommandLink1);
+            CommonDialog.SaveChoices.Enqueue(saveReport ? path : null);
+            Equal(Result.Succeeded, f.Execute());
+            var dialog = TaskDialog.ShownDialogs.Single();
+            Equal("Fehlerdetails speichern …", dialog.CommandLinks[TaskDialogCommandLinkId.CommandLink1]);
+            Contains("erste 15 von 22", dialog.ExpandedContent);
+            Contains("Fehlende Länge 15", dialog.ExpandedContent);
+            Check(!dialog.ExpandedContent.Contains("Fehlende Länge 16") && !dialog.ExpandedContent.Contains("600100"), "Dialog exceeded the detail cap");
+            var picker = CommonDialog.Shown.Single();
+            Equal(f.Data.Application.MainWindowHandle, picker.Owner);
+            Check(picker.Dialog is SaveFileDialog { DefaultExt: ".txt", AddExtension: true, CheckPathExists: true,
+                OverwritePrompt: false, CreateTestFile: false }, "Expected a non-creating text save picker");
+            Equal(saveReport, File.Exists(path));
+            if (!saveReport) return;
+            var report = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(path));
+            Contains("Teilergebnis", report);
+            Contains(f.TemplatePath, report);
+            Contains("Umfang: alle Modellelement-Instanzen", report);
+            Contains("Element 600100", report);
+            foreach (var index in Enumerable.Range(1, 22)) Contains($"Fehlende Länge {index} |", report);
+            Check(!report.Contains("weitere Fehler nicht angezeigt"), "The saved report must not include the display cap");
+        });
+        Test("an existing diagnostic target is never replaced", f =>
+        {
+            var template = f.Template(); AddMissingQuantity(template, "Fehlende Länge"); f.Remember(template);
+            var path = Path.Combine(f.Directory, "diagnostic.txt");
+            byte[] original = [0, 255, 7]; File.WriteAllBytes(path, original);
+            TaskDialog.CommandAnswers.Enqueue(TaskDialogResult.CommandLink1);
+            CommonDialog.SaveChoices.Enqueue(path);
+            Equal(Result.Succeeded, f.Execute());
+            Check(original.SequenceEqual(File.ReadAllBytes(path)), "The diagnostic overwrote an existing file");
+            Contains("neuen Dateinamen", TaskDialog.Notices.Single());
+            Equal(1, AvaQuantityRunStorage.SaveCount);
+        });
+        Test("fatal first run with a report uses only its own dialog and keeps Result.Failed", f =>
+        {
+            var template = f.Template(); template.Mappings.Clear(); f.Remember(template);
+            f.Message = "a stale host message";
+            var path = Path.Combine(f.Directory, "diagnostic.txt");
+            TaskDialog.CommandAnswers.Enqueue(TaskDialogResult.CommandLink1);
+            CommonDialog.SaveChoices.Enqueue(path);
+            Equal(Result.Failed, f.Execute());
+            Equal("", f.Message);
             Equal(0, AvaQuantityRunStorage.SaveCount);
+            Equal(0, AvaQuantityRunWindowHost.ShowCount);
+            Contains("Berechnung fehlgeschlagen", TaskDialog.ShownDialogs.Single().MainInstruction);
+            Contains("At least one mapping is required", File.ReadAllText(path, Encoding.UTF8));
+            Contains("System.IO.InvalidDataException", File.ReadAllText(path, Encoding.UTF8));
         });
         foreach (var defect in new[] { "spec", "storage" })
-        Test("actual Execute blocks a valueless wrong-" + defect + " identification even with valid sibling elements", f =>
+        Test("actual Execute omits a valueless wrong-" + defect + " identification but retains valid sibling elements", f =>
         {
             var template = f.Template();
             var badType = new FamilySymbol { Id = new(201) };
@@ -504,16 +607,17 @@ internal static class ExecuteTests
             f.Document.Elements.AddRange([badType, new FamilyInstance { Id = new(101), TypeId = badType.Id }]);
             f.Remember(template); f.ApproveAndSave();
             var outcome = f.Execute();
-            // The old bug exported the valid sibling. Check the actual file, not just a fabricated reader result.
-            f.NoOutput(); Equal(Result.Failed, outcome);
+            f.NoOutput(); Equal(Result.Succeeded, outcome);
+            Equal("429496", AvaQuantityRunStorage.LastRun!.Records.Single().RevitElementId);
             var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
             Contains("Identification", details);
+            Contains("Element 101", details);
             Contains(defect == "spec" ? "Parameterspezifikation" : "Zeichenfolge", details);
             Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);
         });
-        Test("fatal quantity failure reports complete scope counts in message and dialog without replacing a target", f =>
+        Test("partial result reports scope counts without writing quantities to any file", f =>
         {
-            AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.Position, VisibleOnly: true));
+            AvaQuantityViewSettingsStorage.Settings = new() { VisibleOnly = true };
             var template = f.Template();
             template.Mappings[0].Positions.Add(new() { LvItemId = "FirstItem", Quantity = new()
                 { Source = new() { Kind = ParameterKind.LocalFamily, Name = "Absent", Spec = "LENGTH", Scope = ParameterScope.Instance }, Unit = "m" } });
@@ -525,16 +629,18 @@ internal static class ExecuteTests
             foreach (var instance in f.Document.Elements.OfType<FamilyInstance>()) instance.VisibleInViews.Add(700);
             var original = new byte[] { 0, 255, 31, 128, 0 }; File.WriteAllBytes(f.Output, original);
             f.Remember(template); f.ApproveAndSave();
-            Equal(Result.Failed, f.Execute());
-            Check(original.SequenceEqual(File.ReadAllBytes(f.Output)), "Fatal result replaced existing output");
+            Equal(Result.Succeeded, f.Execute());
+            Equal("429496", AvaQuantityRunStorage.LastRun!.Records.Single().RevitElementId);
+            Check(original.SequenceEqual(File.ReadAllBytes(f.Output)), "Partial result replaced existing output");
             Equal(1, System.IO.Directory.GetFiles(f.Directory, "*.x31").Length);
             Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);
-            Contains("Mengenermittlung abgebrochen", f.Message); Check(f.Message.Length < 240, "failure message should stay concise");
-            var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
+            var dialog = TaskDialog.ShownDialogs.Single();
+            Contains("Teilergebnis", dialog.MainInstruction); Check(dialog.MainContent.Length < 240, "Partial summary should stay concise");
+            var details = dialog.ExpandedContent;
             Contains("Untersuchte Modellelemente: 3", details);
             Contains("Ohne vollständige BGK-/Typkennzeichnung: 1", details);
             Contains("Ohne passende BGK-/Typzuordnung: 1", details);
-            Contains("Ermittelte Mengenzeilen (nicht exportiert): 1", details);
+            Contains("Ermittelte Mengenzeilen: 1", details);
             Contains("1 Fehler", TaskDialog.ShownDialogs.Single().MainContent); Contains("Absent", details);
             Contains("Umfang: Revit-Ansichtssichtbarkeit in „Grundriss EG“", details);
             Contains("dauerhaft in Ansicht oder Kategorie sowie temporär ausgeblendete Elemente ausgeschlossen", details);
@@ -542,21 +648,22 @@ internal static class ExecuteTests
             Contains("Elemente außerhalb des Zuschneidebereichs können dennoch enthalten sein", details);
             Contains("keine pixelgenaue Sichtbarkeits- oder Verdeckungsprüfung", details);
         });
-        Test("fatal error detail limit keeps the dialog summary short and details expandable", f =>
+        Test("zero valid rows still report a concise failure with capped details and no native message", f =>
         {
             var template = f.Template();
-            for (var i = 1; i <= 22; i++)
-                template.Mappings[0].Positions.Add(new() { LvItemId = "FirstItem", Quantity = new()
-                    { Source = new() { Kind = ParameterKind.LocalFamily, Name = "Missing" + i, Spec = "LENGTH", Scope = ParameterScope.Instance }, Unit = "m" } });
+            template.Mappings[0].Positions.Clear();
+            for (var i = 1; i <= 22; i++) AddMissingQuantity(template, "Missing" + i);
             f.Remember(template); f.ApproveAndSave();
             Equal(Result.Failed, f.Execute()); f.NoOutput();
-            Contains("Mengenermittlung abgebrochen", f.Message); Check(f.Message.Length < 240, "failure message should stay concise");
+            Equal("", f.Message);
             var dialog = TaskDialog.ShownDialogs.Single();
+            Contains("Mengenermittlung abgebrochen", dialog.MainInstruction);
             Contains("22 Fehler", dialog.MainContent); Contains("Ursache:", dialog.MainContent);
             Check(dialog.MainContent.Length < 240, "failure summary should stay concise");
             Contains("erste 15 von 22", dialog.ExpandedContent); Contains("7 weitere Fehler", dialog.ExpandedContent);
             Contains("Missing15", dialog.ExpandedContent); Check(!dialog.ExpandedContent.Contains("Missing16"), "Error detail limit ignored");
-            Contains("Ermittelte Mengenzeilen (nicht exportiert): 1", dialog.ExpandedContent);
+            Contains("Ermittelte Mengenzeilen: 0", dialog.ExpandedContent);
+            Equal(0, AvaQuantityRunStorage.SaveCount);
             Equal(0, CommonDialog.Shown.Count);
         });
         Test("empty model returns no rows and no save dialog", f =>
@@ -573,7 +680,7 @@ internal static class ExecuteTests
         {
             f.Document.Elements.Remove(f.Instance);
             f.Document.Elements.Remove(f.Type);
-            AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.Position, VisibleOnly: true));
+            AvaQuantityViewSettingsStorage.Settings = new() { VisibleOnly = true };
             f.Remember(f.Template());
             Equal(Result.Cancelled, f.Execute());
             var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
@@ -639,7 +746,7 @@ internal static class ExecuteTests
         });
         Test("takeoff no longer opens any file writer before the unified run window", f =>
         {
-            AvaGroupingDialog.Choices.Enqueue(new(QuantityGroupingMode.Position, VisibleOnly: true));
+            AvaQuantityViewSettingsStorage.Settings = new() { VisibleOnly = true };
             f.Instance.VisibleInViews.Add(700);
             f.Remember(f.Template()); TaskDialog.Answers.Enqueue(TaskDialogResult.Yes);
             CommonDialog.SaveChoices.Enqueue(Path.Combine(f.Directory, "missing-directory", "takeoff.x31"));
@@ -703,6 +810,10 @@ internal static class ExecuteTests
         if (failed != 0) Environment.ExitCode = 1;
     }
 
+    private static void AddMissingQuantity(AvaTemplate template, string name) =>
+        template.Mappings[0].Positions.Add(new() { LvItemId = "FirstItem", Quantity = new()
+            { Source = new() { Kind = ParameterKind.LocalFamily, Name = name, Spec = "LENGTH", Scope = ParameterScope.Instance }, Unit = "m" } });
+
     private sealed class Fixture : IDisposable
     {
         public string Directory { get; } = Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "hermes", "cache", "scratch"), "bimassist-command-" + Guid.NewGuid().ToString("N"));
@@ -724,7 +835,8 @@ internal static class ExecuteTests
             previousChoiceSettings = Environment.GetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES");
             Environment.SetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS", Settings);
             Environment.SetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES", ChoiceSettings);
-            TaskDialog.Reset(); CommonDialog.Reset(); AvaGroupingDialog.Reset(); AvaQuantityRunStorage.Reset(); BIMassist.Ava.Views.ParameterChoiceWindow.Reset(); BIMassist.Ava.Views.AvaTakeoffOptionsWindow.Reset(); BIMassist.Ava.Views.LvX82ViewerWindow.Reset();
+            TaskDialog.Reset(); CommonDialog.Reset(); AvaQuantityRunStorage.Reset(); AvaQuantityViewSettingsStorage.Reset();
+            BIMassist.Ava.Views.ParameterChoiceWindow.Reset();
             System.Windows.Window.Created = System.Windows.Window.Closed = 0;
             Transaction.Reset();
             BIMassist.Ava.Revit.AvaQuantityRunWindowHost.Reset();

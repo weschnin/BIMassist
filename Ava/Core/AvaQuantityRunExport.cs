@@ -28,8 +28,10 @@ public static class AvaQuantityRunExport
     public static void SaveX82(string path, AvaQuantityRun run, AvaExportDestination? destination)
     {
         var template = Prepare(run);
-        AvaExportDestination.EnsureNotProtected(path, [run.ProjectPath, template.LvCatalog.Source.FileName]);
-        AvaExportDestination.EnsureNotSource(path, template.LvCatalog.Source);
+        var source = template.LvCatalog.Source;
+        AvaExportDestination.EnsureNotProtected(path,
+            new[] { run.ProjectPath, source.FileName }.Where(Path.IsPathFullyQualified));
+        AvaExportDestination.EnsureNotSource(path, source);
         (destination ?? AvaExportDestination.NewFile(path)).Save(path,
             temporary => X82QuantityWriter.Save(temporary, template, ToTakeoffRows(run)));
     }
