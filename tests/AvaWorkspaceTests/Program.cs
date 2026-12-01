@@ -117,6 +117,7 @@ internal static class Program
                 }
                 finally { window.Close(); }
             });
+            Test("template navigation uses the actual modal close guard before returning to takeoff", TestTakeoffNavigation);
             Test("actual editor auto-loads same last editing template on two reopens cleanly", () => {
                 string path = Template("reopen.json", "Automatically reopened");
                 string settings = Path.Combine(directory, "reopen-settings.json"); new AvaWorkspace(settings).Remember(path);
@@ -380,10 +381,12 @@ internal static class Program
                 var named = (Microsoft.Win32.SaveFileDialog)type!.GetMethod("SaveTemplate")!.Invoke(null, new object?[] { "Save", Path.Combine(directory, "current.json") })!;
                 Check(named.FileName == "current.json", "Save As default lost editing filename");
             });
-            Test("editor notice points to separate quantity ribbon command without claiming no X31 exists", () => {
+            Test("editor notice keeps calculation outside the file editor and names both navigation paths", () => {
                 var window = Window(new AvaWorkspace(Path.Combine(directory, "notice-settings.json")));
                 var text = string.Join(" ", ((DockPanel)window.Content).Children.OfType<TextBlock>().Select(b => b.Text));
-                Check(!text.Contains("kein X31") && text.Contains("Mengenermittlung") && text.Contains("separat"), "editor notice still denies separate quantity export"); window.Close();
+                Check(!text.Contains("kein X31") && text.Contains("Zur Mengenermittlung") && text.Contains("Ribbon"),
+                    "Editor notice must explain the button in Revit as well as direct ribbon access.");
+                window.Close();
             });
             Test("parameterless editor supports isolated default-workspace path without real user settings", () => {
                 var defaultPath = typeof(AvaWorkspace).GetProperty("DefaultSettingsPath", BindingFlags.Static | BindingFlags.NonPublic);
@@ -419,6 +422,58 @@ internal static class Program
         return output;
     }
     private static string Settings => Path.Combine(directory, "settings", "workspace.json");
+    private static void TestTakeoffNavigation()
+    {
+        var path = Template("navigate.json", "Remembered for navigation");
+        var workspace = new AvaWorkspace(Path.Combine(directory, "navigate-settings.json"));
+        workspace.Remember(path);
+        var window = new AvaTemplateWindow(workspace);
+        window.TakeoffNavigationEnabled = true;
+        var nav = (Button)window.FindName("OpenQuantityTakeoff");
+        var prompt = MessageBoxResult.Cancel;
+        var errors = 0;
+        Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => prompt));
+        Hook(window, "DraftPrompt", (Func<int, bool>)(_ => true));
+        Hook(window, "ErrorReporter", (Action<Exception>)(_ => errors++));
+        Exception? failure = null;
+        window.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            try
+            {
+                var name = (TextBox)window.FindName("ProfileName");
+                Check(nav.IsVisible && nav.IsEnabled && name.Text == "Remembered for navigation", "Hosted modal must load the remembered file and offer navigation.");
+                name.Text = "Saved via navigation";
+                void Click() => nav.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Click();
+                Check(window.IsVisible && !window.TakeoffNavigationRequested && name.Text == "Saved via navigation", "Cancel must preserve edits and not queue navigation.");
+                prompt = MessageBoxResult.Yes;
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Click();
+                    Check(window.IsVisible && !window.TakeoffNavigationRequested && errors == 1, "A failed save must leave the modal open without a navigation request.");
+                }
+                Click();
+            }
+            catch (Exception ex) { failure = ex; prompt = MessageBoxResult.No; window.Close(); }
+        }));
+        window.ShowDialog();
+        if (failure != null) throw failure;
+        Check(window.TakeoffNavigationRequested && TemplateJson.Load(path).Name == "Saved via navigation",
+            "Only a completed navigation close may return a request, after saving to the working file.");
+
+        var ordinary = new AvaTemplateWindow(workspace);
+        ordinary.TakeoffNavigationEnabled = true;
+        prompt = MessageBoxResult.Cancel;
+        Hook(ordinary, "PendingPrompt", (Func<MessageBoxResult>)(() => prompt));
+        ordinary.Show();
+        ((TextBox)ordinary.FindName("ProfileName")).Text = "Discard only";
+        ((Button)ordinary.FindName("OpenQuantityTakeoff")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        prompt = MessageBoxResult.No;
+        ordinary.Close();
+        Check(!ordinary.TakeoffNavigationRequested && TemplateJson.Load(path).Name == "Saved via navigation",
+            "An ordinary Close after a cancelled navigation may discard edits but must not reopen takeoff.");
+    }
+
     private static string Template(string file, string name)
     {
         string path = Path.Combine(directory, file); TemplateJson.Save(path, new AvaTemplate { Name = name, ReviewScope = "Alle Bauteile" }); return path;

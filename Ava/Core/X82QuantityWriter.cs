@@ -12,7 +12,7 @@ public static class X82QuantityWriter
 {
     private static readonly XNamespace Ns = "http://www.gaeb.de/GAEB_DA_XML/DA82/3.3";
 
-    public static string Serialize(AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows)
+    public static string Serialize(AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows, bool includeRebDetails = true)
     {
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(rows);
@@ -24,7 +24,8 @@ public static class X82QuantityWriter
         var document = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
         VerifyCatalogSnapshot(source, template.LvCatalog.Entries, bytes);
 
-        var catalog = template.LvCatalog.Entries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+        var supplementEntries = X31Writer.PlaceMeasuredSupplements(document, template, rows);
+        var catalog = template.LvCatalog.Entries.Concat(supplementEntries).ToDictionary(entry => entry.Id, StringComparer.Ordinal);
         var totals = new Dictionary<string, decimal>(StringComparer.Ordinal);
         foreach (var row in rows)
         {
@@ -65,6 +66,12 @@ public static class X82QuantityWriter
                 else predecessor.AddAfterSelf(quantity);
             }
             quantity.Value = formatted;
+            if (!includeRebDetails)
+            {
+                // The original extended amount no longer describes the measured quantity. Keep UP unchanged.
+                item.Element(Ns + "IT")?.Remove();
+                continue;
+            }
             var determination = item.Element(Ns + "QtyDeterm");
             if (determination == null)
             {
@@ -122,18 +129,30 @@ public static class X82QuantityWriter
             throw new InvalidDataException("Mindestens eine X82-Position fehlt im eingebetteten Quell-LV.");
         PruneUnrelatedMarkup(document.Root!, totals.Keys.ToHashSet(StringComparer.Ordinal));
         PruneEmptyContainers(document.Root!);
+        if (!includeRebDetails)
+        {
+            // An LV exchange carries cumulative Item/Qty. Transfer detailed REB rows separately as X31.
+            // The input LV's computed financial totals no longer describe the reduced LV and new quantities.
+            document.Descendants().Where(element => element.Name.Namespace == Ns
+                && element.Name.LocalName is "QtyDetermInfo" or "QtyDeterm" or "Totals").Remove();
+            foreach (var markup in document.Descendants(Ns + "MarkupItem"))
+            {
+                markup.Element(Ns + "ITMarkup")?.Remove();
+                markup.Element(Ns + "IT")?.Remove();
+            }
+        }
         SetExporterInfo(document.Root!);
         using var output = new MemoryStream();
         using (var writer = XmlWriter.Create(output, new XmlWriterSettings { Encoding = new UTF8Encoding(false, true), Indent = true, NewLineHandling = NewLineHandling.Entitize }))
             document.Save(writer);
         var result = new UTF8Encoding(false, true).GetString(output.ToArray());
-        ValidateSerializedResult(result, totals, catalog);
+        ValidateSerializedResult(result, totals, catalog, includeRebDetails);
         return result;
     }
 
-    public static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows)
+    public static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows, bool includeRebDetails = true)
     {
-        var content = Serialize(template, rows);
+        var content = Serialize(template, rows, includeRebDetails);
         var bytes = new UTF8Encoding(false, true).GetBytes(content);
         var fullPath = Path.GetFullPath(path);
         var temporary = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -172,6 +191,7 @@ public static class X82QuantityWriter
         foreach (var entry in entries)
         {
             if (!imported.TryGetValue(entry.Id, out var actual) || actual.BoqId != entry.BoqId || actual.Ordinal != entry.Ordinal
+                || !actual.NumberParts.SequenceEqual(entry.NumberParts, StringComparer.Ordinal)
                 || actual.Text != entry.Text || actual.Description != entry.Description || actual.Unit != entry.Unit)
                 throw new InvalidDataException("Die AVA-LV-Position „" + entry.Ordinal + "“ weicht vom unveränderten X82-Quellsnapshot ab.");
         }
@@ -232,7 +252,8 @@ public static class X82QuantityWriter
         }
     }
 
-    private static void ValidateSerializedResult(string content, IReadOnlyDictionary<string, decimal> totals, IReadOnlyDictionary<string, LvEntry> catalog)
+    private static void ValidateSerializedResult(string content, IReadOnlyDictionary<string, decimal> totals,
+        IReadOnlyDictionary<string, LvEntry> catalog, bool includeRebDetails)
     {
         using var stream = new MemoryStream(new UTF8Encoding(false, true).GetBytes(content));
         using var reader = XmlReader.Create(stream, SafeSettings());
@@ -249,11 +270,15 @@ public static class X82QuantityWriter
                 throw new InvalidDataException("Der X82-Export enthält eine unbekannte LV-Position.");
             if (!totals.TryGetValue(id, out var expected))
                 throw new InvalidDataException("Der X82-Export enthält eine nicht gemessene LV-Position.");
-            if (!decimal.TryParse(item.Element(Ns + "QtyDeterm")?.Element(Ns + "Qty")?.Value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var actual)
+            const NumberStyles quantityStyles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
+            if (!decimal.TryParse(item.Element(Ns + "Qty")?.Value, quantityStyles, CultureInfo.InvariantCulture, out var actual)
                 || actual != decimal.Round(expected, 3, MidpointRounding.AwayFromZero)
-                || !decimal.TryParse(item.Element(Ns + "Qty")?.Value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var positionQuantity)
-                || positionQuantity != actual || (item.Element(Ns + "QU")?.Value ?? "") != catalog[id].Unit)
+                || (item.Element(Ns + "QU")?.Value ?? "") != catalog[id].Unit)
                 throw new InvalidDataException("Der X82-Export enthält eine falsche Position oder Menge.");
+            if (!includeRebDetails) continue;
+            if (!decimal.TryParse(item.Element(Ns + "QtyDeterm")?.Element(Ns + "Qty")?.Value,
+                quantityStyles, CultureInfo.InvariantCulture, out var determinationQuantity) || determinationQuantity != actual)
+                throw new InvalidDataException("Die X82-Aufmaßmenge weicht von der Positionsmenge ab.");
             var lines = item.Element(Ns + "QtyDeterm")!.Elements(Ns + "QDetermItem")
                 .Select(line => (string?)line.Element(Ns + "QTakeoff")?.Attribute("Row")).ToArray();
             if (lines.Length == 0 || lines.Any(line => line is not { Length: 80 } || (line[12] != '*' && line.Substring(29, 2) != "91"))

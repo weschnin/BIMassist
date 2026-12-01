@@ -2,6 +2,10 @@ using BIMassist.Commands;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.Attributes;
 using System.Text.RegularExpressions;
+using BIMassist.Ava.Revit;
+using BIMassist.Ava.Views;
+using BIMassist.Views;
+using Autodesk.Revit.DB;
 
 var command = new AvaTemplateCommand();
 var app = new UIApplication();
@@ -15,9 +19,57 @@ BIMassist.Views.WpfOwner.ThrowOnShow = true;
 result = command.Execute(data, ref message, new Autodesk.Revit.DB.ElementSet());
 if (result != Result.Failed || !message.Contains("test window failure", StringComparison.Ordinal))
     throw new Exception("Window failure must return Failed with the real error, not false success.");
+WpfOwner.ThrowOnShow = false;
 var attribute = (TransactionAttribute?)Attribute.GetCustomAttribute(typeof(AvaTemplateCommand), typeof(TransactionAttribute));
-if (attribute?.Mode != TransactionMode.ReadOnly)
-    throw new Exception("The file-based AVA editor must not permit model transactions.");
+if (attribute?.Mode != TransactionMode.Manual)
+    throw new Exception("Returning to takeoff from the editor must permit the shared workflow to persist a first run.");
+if (WpfOwner.LastWindow!.TakeoffNavigationEnabled || AvaQuantityTakeoffCommand.OpenCalls != 0)
+    throw new Exception("File-only editor opening requires no active project and must not start a takeoff.");
+
+var source = new Document(1);
+app.ActiveUIDocument = new(source);
+WpfOwner.ShowEditor = window =>
+{
+    if (!window.TakeoffNavigationEnabled || AvaQuantityTakeoffCommand.OpenCalls != 0)
+        throw new Exception("The editor must offer return in a project without running takeoff during its modal lifetime.");
+    app.ActiveUIDocument = new(new Document(1)); // A separate wrapper, same document.
+    window.TakeoffNavigationRequested = true;
+};
+result = command.Execute(data, ref message, new ElementSet());
+if (result != Result.Succeeded || AvaQuantityTakeoffCommand.OpenCalls != 1)
+    throw new Exception("A successful modal navigation must open takeoff for the same document even when its wrapper changed.");
+
+var owner = new AvaQuantityRunWindow();
+owner.ShowEditor = window =>
+{
+    if (!ReferenceEquals(window.Owner, owner)) throw new Exception("Opened editor must be owned by the originating takeoff window.");
+    app.ActiveUIDocument = new(new Document(2));
+    window.TakeoffNavigationRequested = true;
+};
+result = AvaTemplateCommand.Open(app, owner);
+if (result != Result.Cancelled || AvaQuantityTakeoffCommand.OpenCalls != 1 || owner.Status?.Contains("nicht aktiv") != true)
+    throw new Exception("A different active document must not receive the pending navigation.");
+
+app.ActiveUIDocument = new(source);
+owner.ShowEditor = window =>
+{
+    source.IsValidObject = false;
+    app.ActiveUIDocument = new(new Document(1));
+    window.TakeoffNavigationRequested = true;
+};
+if (AvaTemplateCommand.Open(app, owner) != Result.Cancelled || AvaQuantityTakeoffCommand.OpenCalls != 1)
+    throw new Exception("A closed originating document must not be re-used.");
+
+owner.ShowEditor = window => { owner.IsVisible = false; window.TakeoffNavigationRequested = true; };
+if (AvaTemplateCommand.Open(app, owner) != Result.Cancelled || AvaQuantityTakeoffCommand.OpenCalls != 1)
+    throw new Exception("Closing the owner must invalidate pending return navigation.");
+owner.IsVisible = true;
+owner.ShowEditor = window => { AvaQuantityRunWindowHost.IsShuttingDown = true; window.TakeoffNavigationRequested = true; };
+if (AvaTemplateCommand.Open(app, owner) != Result.Cancelled || AvaQuantityTakeoffCommand.OpenCalls != 1)
+    throw new Exception("Returning from an editor during shutdown must not reopen takeoff.");
+owner.ShowEditor = _ => throw new Exception("Shutdown opened a modal editor.");
+if (AvaTemplateCommand.Open(app, owner) != Result.Cancelled)
+    throw new Exception("Shutdown must reject new editor openings.");
 
 string? root = AppContext.BaseDirectory;
 while (root != null && !File.Exists(Path.Combine(root, "App.cs"))) root = Directory.GetParent(root)?.FullName;
@@ -92,4 +144,4 @@ if (reviewCommand.IndexOf("app.Idling += OnIsolationTransactionIdling", StringCo
 if (reviewCommand.Contains("window?.ShowStatus(", StringComparison.Ordinal)
     || !reviewCommand.Contains("Revit hat die Isolation übernommen;", StringComparison.Ordinal))
     throw new Exception("A closing status window must not throw into Revit, and a cleanup error must not misreport a confirmed commit as failure.");
-Console.WriteLine("PASS AVA ribbon placement, icon-free BGK-Manager entry and read-only AVA template command wiring (test doubles, not Revit runtime)");
+Console.WriteLine("PASS AVA ribbon placement and template navigation: modal ownership, equal wrappers, document switch/close, owner close and shutdown (API doubles, not Revit runtime)");

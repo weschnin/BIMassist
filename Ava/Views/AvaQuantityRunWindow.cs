@@ -19,7 +19,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly ObservableCollection<RunRow> rows = [];
     private readonly ICollectionView rowsView;
     private readonly Action<IReadOnlyList<string>, bool> postSelection;
-    private readonly Action<bool, bool> postX31;
+    private readonly Action postX31;
     private readonly Action postX82;
     private readonly Action<GroupingParameterOption?> postGrouping;
     private readonly Action<bool> postRecalculate;
@@ -37,19 +37,18 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private readonly Action<AvaQuantityViewSettings>? postSettings;
     private readonly CheckBox visibleOnly;
-    private readonly ComboBox useRevitId;
     private readonly string? initialGrouping;
     private bool suppressSettings = true;
     private bool hasRun;
     private readonly List<(DependencyPropertyDescriptor Descriptor, DataGridColumn Column, EventHandler Handler)> columnObservers = [];
 
     internal AvaQuantityRunWindow(AvaQuantityRun run, IReadOnlyList<GroupingParameterOption> groupingOptions,
-        Action<IReadOnlyList<string>, bool> postSelection, Action<bool, bool> postX31, Action postX82,
+        Action<IReadOnlyList<string>, bool> postSelection, Action postX31, Action postX82,
         Action<GroupingParameterOption?> postGrouping, Action<bool> postRecalculate, bool actionsEnabled = true,
         bool selectionActionsEnabled = true, bool x31ExportEnabled = false, bool x82ExportEnabled = false,
         AvaQuantityViewSettings? settings = null, Action<AvaQuantityViewSettings>? postSettings = null,
         Action<bool>? postMissing = null, Action<AvaQuantityTable>? postExcel = null,
-        Action? openX31Viewer = null, Action? openX82Viewer = null)
+        Action? openX31Viewer = null, Action? openX82Viewer = null, Action? openTemplate = null)
     {
         this.actionsEnabled = actionsEnabled;
         this.postSettings = postSettings;
@@ -106,18 +105,16 @@ internal sealed class AvaQuantityRunWindow : Window
         };
         toolbar.Children.Add(groupingSelector);
 
-        useRevitId = new ComboBox { MinWidth = 220, MinHeight = 28, Margin = new Thickness(0, 0, 8, 0) };
-        useRevitId.Items.Add("X31-Bemerkung: BIMassistID");
-        useRevitId.Items.Add("X31-Bemerkung: Revit-ElementID");
-        useRevitId.SelectedIndex = 0;
         visibleOnly = new CheckBox { Content = "Nur sichtbare Elemente berücksichtigen", VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 10, 0), IsThreeState = false, IsChecked = run.VisibleOnly };
 
         var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true), 112);
         var selectButton = Button("Selektieren", () => ApplySelection(false), 100);
         var isolateButton = Button("Isolieren", () => ApplySelection(true), 100);
-        var x31Button = Button("X31 exportieren", () => this.postX31(useRevitId.SelectedIndex == 1, false), 120);
+        var x31Button = Button("X31 exportieren", this.postX31, 120);
+        x31Button.ToolTip = "Die X31-Bemerkung enthält die unveränderte Revit-ElementID (maximal neun Ziffern).";
         var x82Button = Button("X82 exportieren", this.postX82, 120);
+        x82Button.ToolTip = "Ermittelte LV-Positionen und Mengen als X82 ohne eingebettetes Aufmaß exportieren.";
         var selectMissing = Button("Fehlende selektieren", () => postMissing?.Invoke(false), 145);
         var isolateMissing = Button("Fehlende isolieren", () => postMissing?.Invoke(true), 140);
         selectMissing.ToolTip = missingExplanation;
@@ -133,8 +130,9 @@ internal sealed class AvaQuantityRunWindow : Window
         clearFiltersButton = Button("Filter zurücksetzen", ClearFilters, 120);
         clearFiltersButton.IsEnabled = false;
         toolbar.Children.Add(clearFiltersButton);
+        if (openTemplate != null)
+            toolbar.Children.Add(Button("AVA-Vorlage öffnen", openTemplate, 150));
         var exports = new WrapPanel { Margin = new Thickness(0, 0, 0, 8), VerticalAlignment = VerticalAlignment.Center };
-        exports.Children.Add(useRevitId);
         exports.Children.Add(x31Button);
         exports.Children.Add(x82Button);
         var excelButton = Button("Excel exportieren", () =>
@@ -253,7 +251,6 @@ internal sealed class AvaQuantityRunWindow : Window
         ((INotifyCollectionChanged)rowsView.SortDescriptions).CollectionChanged += (_, _) => SettingsChanged();
         visibleOnly.Checked += (_, _) => SettingsChanged();
         visibleOnly.Unchecked += (_, _) => SettingsChanged();
-        useRevitId.SelectionChanged += (_, _) => SettingsChanged();
         Closed += (_, _) =>
         {
             cellMenu.IsOpen = false;
@@ -318,8 +315,7 @@ internal sealed class AvaQuantityRunWindow : Window
         Sorts = rowsView.SortDescriptions.Select(sort => new AvaQuantitySortSetting(ColumnKey(sort.PropertyName),
             sort.Direction == ListSortDirection.Descending)).ToArray(),
         Grouping = SelectedGrouping(),
-        VisibleOnly = visibleOnly.IsChecked == true,
-        X31UseRevitElementId = useRevitId.SelectedIndex == 1
+        VisibleOnly = visibleOnly.IsChecked == true
     };
 
     internal AvaQuantityTable CaptureTable()
@@ -494,7 +490,6 @@ internal sealed class AvaQuantityRunWindow : Window
             column.SortDirection = direction;
         }
         visibleOnly.IsChecked = settings.VisibleOnly;
-        useRevitId.SelectedIndex = settings.X31UseRevitElementId ? 1 : 0;
         if (grid.ColumnHeaderStyle?.Setters.OfType<Setter>().FirstOrDefault(setter => setter.Property == ContextMenuService.ContextMenuProperty)?.Value is ContextMenu menu)
             foreach (var item in menu.Items.OfType<MenuItem>())
                 if (item.Tag is DataGridColumn column) item.IsChecked = column.Visibility == Visibility.Visible;

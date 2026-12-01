@@ -16,10 +16,11 @@ public static class AvaQuantityRunFactory
             throw new InvalidDataException("Ein Lauf ohne ermittelte Mengenzeilen kann nicht gespeichert werden.");
 
         var records = new List<AvaQuantityRecord>(takeoff.Rows.Count);
+        var lvById = template.EffectiveLvEntries.ToLookup(entry => entry.Id, StringComparer.Ordinal);
         for (var index = 0; index < takeoff.Rows.Count; index++)
         {
             var row = takeoff.Rows[index];
-            var lv = template.LvCatalog.Entries.SingleOrDefault(entry => entry.Id == row.LvItemId)
+            var lv = lvById[row.LvItemId].SingleOrDefault()
                 ?? throw new InvalidDataException($"LV-Position '{row.LvItemId}' fehlt beim Erstellen des Mengenermittlungslaufs.");
             var groupingValue = "";
             if (!string.IsNullOrWhiteSpace(groupingParameter)

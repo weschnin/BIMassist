@@ -44,7 +44,7 @@ internal static class FileViewerUiTests
         {
             "run" => (object)run, "groupingOptions" => Array.Empty<GroupingParameterOption>(),
             "postSelection" => (Action<IReadOnlyList<string>, bool>)((_, _) => modelCalls++),
-            "postX31" => (Action<bool, bool>)((_, _) => modelCalls++), "postX82" => (Action)(() => modelCalls++),
+            "postX31" or "postX82" => (Action)(() => modelCalls++),
             "postGrouping" => (Action<GroupingParameterOption?>)(_ => { }), "postRecalculate" => (Action<bool>)(_ => modelCalls++),
             "openX31Viewer" => (Action)(() => x31++), "openX82Viewer" => (Action)(() => x82++),
             _ => parameter.DefaultValue

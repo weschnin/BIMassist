@@ -6,6 +6,7 @@ internal static class Program
     private static void Main()
     {
         Test("settings round-trip exact presentation state and empty defaults", SettingsRoundTrip);
+        Test("legacy X31 identity preferences are ignored and not rewritten", LegacyX31PreferenceIgnored);
         Test("settings reject corrupt schemas, bounds, duplicate keys and nonfinite widths", SettingsValidation);
         DisplayTests.Run();
         XlsxTests.Run();
@@ -19,7 +20,7 @@ internal static class Program
         {
             Columns = [new("Result", 1, true, 125.5), new("RevitElementId", 0, false, 201)],
             Sorts = [new("Result", true), new("RevitElementId", false)],
-            Grouping = "Geschoss (Instanz): C:/literal is not a file path", VisibleOnly = true, X31UseRevitElementId = true
+            Grouping = "Geschoss (Instanz): C:/literal is not a file path", VisibleOnly = true
         };
         var restored = AvaQuantityViewSettingsCodec.Deserialize(AvaQuantityViewSettingsCodec.Serialize(expected));
         Equal(1, restored.SchemaVersion);
@@ -27,14 +28,24 @@ internal static class Program
         Equal(true, expected.Sorts.SequenceEqual(restored.Sorts));
         Equal(expected.Grouping, restored.Grouping);
         Equal(true, restored.VisibleOnly);
-        Equal(true, restored.X31UseRevitElementId);
+
         var defaults = AvaQuantityViewSettingsCodec.Deserialize("{}");
         Equal(1, defaults.SchemaVersion);
         Equal(0, defaults.Columns.Count);
         Equal(0, defaults.Sorts.Count);
         Equal("", defaults.Grouping);
         Equal(false, defaults.VisibleOnly);
-        Equal(false, defaults.X31UseRevitElementId);
+    }
+
+    private static void LegacyX31PreferenceIgnored()
+    {
+        foreach (var legacy in new[] { "false", "true" })
+        {
+            var restored = AvaQuantityViewSettingsCodec.Deserialize("{\"SchemaVersion\":1,\"VisibleOnly\":true,\"Grouping\":\"OZ\",\"X31UseRevitElementId\":" + legacy + "}");
+            Equal(true, restored.VisibleOnly);
+            Equal("OZ", restored.Grouping);
+            Equal(false, AvaQuantityViewSettingsCodec.Serialize(restored).Contains("X31UseRevitElementId", StringComparison.Ordinal));
+        }
     }
 
     private static void SettingsValidation()

@@ -31,6 +31,13 @@ public sealed class AvaTemplateWindow : Window
     private readonly W.Button bgkCollapseAll;
     private readonly W.Button lvExpandAll;
     private readonly W.Button lvCollapseAll;
+    private readonly W.Button takeoffNavigation;
+    private bool closingForTakeoff;
+    internal bool TakeoffNavigationEnabled
+    {
+        set => takeoffNavigation.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+    }
+    internal bool TakeoffNavigationRequested { get; private set; }
     private readonly W.TextBlock status = EditorUi.Text("");
     private readonly W.TreeView mappings = new() { Margin = new Thickness(6) };
 
@@ -54,6 +61,7 @@ public sealed class AvaTemplateWindow : Window
     internal Func<string?>? SavePathSelector { get; set; }
     internal Func<int, bool>? DraftPrompt { get; set; }
     internal Func<string, bool>? RemovalPrompt { get; set; }
+    internal Func<string, MessageBoxResult>? LvReplacementPrompt { get; set; }
     internal Func<MappingRule, MappingRule?>? DiagnosticMappingEditor { get; set; }
     internal Func<BgkEntry, BgkEntry?>? BgkEditPrompt { get; set; }
     internal Func<BgkEntry, string?, BgkEntry?>? BgkEditTargetPrompt { get; set; }
@@ -92,6 +100,18 @@ public sealed class AvaTemplateWindow : Window
         toolbar.Children.Add(EditorUi.Button("Speichern unter…", () => Save(true)));
         toolbar.Children.Add(EditorUi.Button("JSON importieren…", () => Open(true)));
         toolbar.Children.Add(EditorUi.Button("JSON exportieren…", Export));
+        takeoffNavigation = EditorUi.Button("Zur Mengenermittlung", () =>
+        {
+            if (closingForTakeoff || shuttingDown) return;
+            // Close uses the same Save/Discard/Cancel path as the title-bar close.
+            closingForTakeoff = true;
+            try { Close(); }
+            finally { closingForTakeoff = false; }
+        });
+        takeoffNavigation.Name = "OpenQuantityTakeoff";
+        RegisterName(takeoffNavigation.Name, takeoffNavigation);
+        TakeoffNavigationEnabled = false;
+        toolbar.Children.Add(takeoffNavigation);
         activeTemplatePath.Name = "TemplateFilePath"; RegisterName(activeTemplatePath.Name, activeTemplatePath);
         var templatePathBorder = new W.Border
         {
@@ -102,7 +122,7 @@ public sealed class AvaTemplateWindow : Window
             Child = activeTemplatePath
         };
         W.DockPanel.SetDock(templatePathBorder, W.Dock.Top); root.Children.Add(templatePathBorder);
-        var notice = EditorUi.Text("Dateibasierter Vorlageneditor · keine Modellprüfung und keine Revit-Schreibzugriffe. Mengenermittlung / Mengenexport erfolgt separat über den Ribbon-Befehl. Die Prüfliste wird aus der Vorlage abgeleitet; sie ist kein bereits ausgeführter Modellcheck.");
+        var notice = EditorUi.Text("Dateibasierter Vorlageneditor · keine Modellprüfung und keine Revit-Schreibzugriffe im Editor. In Revit öffnen Sie Berechnung und Export über „Zur Mengenermittlung“ oder direkt im Ribbon. Die Prüfliste wird aus der Vorlage abgeleitet; sie ist kein bereits ausgeführter Modellcheck.");
         W.DockPanel.SetDock(notice, W.Dock.Top); root.Children.Add(notice);
         workspaceWarning.Name = "WorkspaceWarning"; RegisterName(workspaceWarning.Name, workspaceWarning);
         workspaceWarning.Visibility = Visibility.Collapsed;
@@ -132,7 +152,11 @@ public sealed class AvaTemplateWindow : Window
         // ShutdownStarted is raised before HasShutdownStarted becomes true.
         EventHandler markShutdown = (_, _) => shuttingDown = true;
         Dispatcher.ShutdownStarted += markShutdown;
-        Closed += (_, _) => Dispatcher.ShutdownStarted -= markShutdown;
+        Closed += (_, _) =>
+        {
+            Dispatcher.ShutdownStarted -= markShutdown;
+            TakeoffNavigationRequested = closingForTakeoff && !shuttingDown && !Environment.HasShutdownStarted;
+        };
         Closing += (_, e) =>
         {
             // Normal modal-editor closes are cancellable; dispatcher/process teardown
@@ -188,6 +212,21 @@ public sealed class AvaTemplateWindow : Window
             buttons.Children.Add(EditorUi.Button("BGK / Typ entfernen…", RemoveSelectedBgk));
             buttons.Children.Add(EditorUi.Button("BGK-Manager-XML exportieren…", ExportBgkCatalog));
         }
+        else if (kind == "lv")
+        {
+            var actions = new W.WrapPanel(); W.DockPanel.SetDock(actions, W.Dock.Top); panel.Children.Add(actions);
+            void AddAction(string name, string label, Action action)
+            {
+                var button = EditorUi.Button(label, action); button.Name = name; button.IsEnabled = false;
+                RegisterName(name, button); actions.Children.Add(button);
+            }
+            AddAction("LvSupplementAdd", "LV-Ergänzung hinzufügen…", AddLvSupplement);
+            AddAction("LvSupplementEdit", "LV-Ergänzung bearbeiten…", () => { if (SelectedCatalogLv is { IsLvSupplement: true } node) EditLvSupplement(node.SourceId); });
+            AddAction("LvSupplementUp", "Ergänzung nach oben", () => MoveLvSupplement(-1));
+            AddAction("LvSupplementDown", "Ergänzung nach unten", () => MoveLvSupplement(1));
+            AddAction("LvSupplementRemove", "LV-Ergänzung löschen…", RemoveLvSupplement);
+            lvCatalogTree.SelectedItemChanged += (_, _) => { if (!refreshingLvCatalogTree) UpdateLvSupplementActions(); };
+        }
         sourceInfo.Margin = new Thickness(4);
         W.DockPanel.SetDock(sourceInfo, W.Dock.Top); panel.Children.Add(sourceInfo);
         var divider = new W.Separator { Margin = new Thickness(0, 2, 0, 2) };
@@ -223,7 +262,7 @@ public sealed class AvaTemplateWindow : Window
             }
             else
             {
-                var hierarchyHint = EditorUi.Text("StammLV: LV → Titel → Nummer / Leistung. Interne Schlüssel und GUIDs werden nicht als Anzeigespalte verwendet.");
+                var hierarchyHint = EditorUi.Text("Das Stamm-LV bleibt unverändert. Projekt-Ergänzungen sind fett markiert. Zum Hinzufügen einen geeigneten Titel oder eine Position als Einfügepunkt auswählen.");
                 W.DockPanel.SetDock(hierarchyHint, W.Dock.Top); panel.Children.Add(hierarchyHint); panel.Children.Add(tree);
             }
         }
@@ -235,7 +274,94 @@ public sealed class AvaTemplateWindow : Window
         }
         return panel;
     }
+    private CatalogTreeNode? SelectedCatalogLv => (lvCatalogTree.SelectedItem as W.TreeViewItem)?.Tag as CatalogTreeNode;
+
+    private void UpdateLvSupplementActions()
+    {
+        var selected = SelectedCatalogLv;
+        bool canAdd = selected?.CanAddLvSupplement == true && !selected.IsUnresolvedLvSupplement;
+        bool isPlacedSupplement = selected?.IsLvSupplement == true && !selected.IsUnresolvedLvSupplement;
+        void Enable(string name, bool enabled)
+        {
+            if (FindName(name) is W.Button button) button.IsEnabled = enabled;
+        }
+        Enable("LvSupplementAdd", canAdd);
+        Enable("LvSupplementEdit", selected?.IsLvSupplement == true);
+        Enable("LvSupplementRemove", isPlacedSupplement);
+        Enable("LvSupplementUp", isPlacedSupplement && editor.CanMoveLvSupplement(selected!.SourceId, -1));
+        Enable("LvSupplementDown", isPlacedSupplement && editor.CanMoveLvSupplement(selected!.SourceId, 1));
+    }
+
+    private IReadOnlyList<LvSupplementTitleChoice> LvSupplementTargets()
+    {
+        var choices = new List<LvSupplementTitleChoice>();
+        void Visit(IEnumerable<CatalogTreeNode> nodes)
+        {
+            foreach (var node in nodes)
+            {
+                if (node.CanAddLvSupplement && node.LvTitle is { } anchor
+                    && !choices.Any(choice => choice.Title.Key == anchor.Key))
+                    choices.Add(new(anchor, node.Label));
+                Visit(node.Children);
+            }
+        }
+        Visit(CatalogTreeModel.BuildLv(editor.Document, includeUnresolved: true));
+        return choices;
+    }
+
+    private void AddLvSupplement()
+    {
+        var selected = SelectedCatalogLv;
+        if (selected?.CanAddLvSupplement != true || selected.IsUnresolvedLvSupplement || selected.LvTitle is not { } anchor) return;
+        var selectedSupplement = selected.IsLvSupplement
+            ? editor.Document.LvSupplements?.SingleOrDefault(supplement => supplement.Id == selected.SourceId && !supplement.IsUnresolved)
+            : null;
+        if (selected.IsLvSupplement && selectedSupplement == null) return;
+        string afterSource = selectedSupplement?.AfterSourceItemId
+            ?? (selected.Key.StartsWith("item:", StringComparison.Ordinal) && !selected.IsLvSupplement ? selected.SourceId : "");
+        string? afterSupplement = selectedSupplement?.Id;
+        var supplement = new LvSupplement("BIMassistLV" + Guid.NewGuid().ToString("N"), anchor, afterSource, "", "", "", "");
+        OpenLvSupplementEditor(supplement, true, afterSupplement);
+    }
+
+    private void EditLvSupplement(string id)
+    {
+        var supplement = editor.Document.LvSupplements?.SingleOrDefault(item => item.Id == id);
+        if (supplement != null) OpenLvSupplementEditor(supplement, false);
+    }
+
+    private void OpenLvSupplementEditor(LvSupplement draft, bool create, string? afterSupplementId = null)
+    {
+        var dialog = new LvSupplementEditorWindow(draft, create, LvSupplementTargets(), value =>
+        {
+            if (create) editor.AddLvSupplement(value, afterSupplementId);
+            else editor.EditLvSupplement(value);
+            Refresh();
+        }) { Owner = this };
+        dialog.ShowDialog();
+    }
+
+    private void MoveLvSupplement(int offset)
+    {
+        if (SelectedCatalogLv is not { IsLvSupplement: true, IsUnresolvedLvSupplement: false } node) return;
+        editor.MoveLvSupplement(node.SourceId, offset);
+        Refresh();
+    }
+
+    private void RemoveLvSupplement()
+    {
+        if (SelectedCatalogLv is not { IsLvSupplement: true, IsUnresolvedLvSupplement: false } node) return;
+        var impact = editor.LvRemovalImpact([node.SourceId]);
+        string message = $"Projekt-Ergänzung und {impact.Positions} Leistungsposition(en) aus Zuordnungen entfernen?\nBetroffene Regeln: {impact.Rules}; Mengenregeln: {impact.QuantityRules}; dadurch leere Regeln: {impact.EmptiedRules}; Bedingungen entfallen: {impact.RemovedConditions}.";
+        bool confirmed = RemovalPrompt?.Invoke(message) == true || (RemovalPrompt == null
+            && MessageBox.Show(this, message, "LV-Ergänzung löschen", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes);
+        if (!confirmed) return;
+        editor.RemoveLvSupplement(node.SourceId, removeMappedPositions: true);
+        Refresh();
+    }
+
     private UIElement MappingTab()
+
     {
         var panel = new W.DockPanel { Margin = new Thickness(12) };
         var hint = EditorUi.Text("BGK → Typ → Zuordnung / Bedingungen → Leistungspositionen. Doppelklick bearbeitet den Eintrag. Entfernen blendet BGK oder Typen ohne Zuordnungen nur in dieser Ansicht aus.");
@@ -620,16 +746,52 @@ public sealed class AvaTemplateWindow : Window
         EditorUi.Guard(this, () =>
         {
             using var stream = File.OpenRead(dialog.FileName);
+            if (kind == "lv")
+            {
+                ReplaceLvCatalog(CatalogReaders.ReadX82(stream, dialog.FileName));
+                return;
+            }
             // Parse all input before changing editor state. Each setter validates references on a copy.
             Action replace = kind switch
             {
                 "bgk" => Prepared(CatalogReaders.ReadBgk(stream, dialog.FileName), editor.ReplaceBgk),
-                "lv" => Prepared(CatalogReaders.ReadX82(stream, dialog.FileName), editor.ReplaceLv),
                 _ => Prepared(CatalogReaders.ReadSharedParameters(stream, dialog.FileName), editor.ReplaceParameters)
             };
             if (System.Windows.MessageBox.Show(this, "Den entsprechenden Quellkatalog vollständig ersetzen? Bestehende Zuordnungen werden nicht automatisch geändert; ungültige Referenzen verhindern den Import. Die Quelldatei bleibt unverändert.", "Katalog importieren", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             replace(); Refresh();
         });
+    }
+
+    internal bool ReplaceLvCatalog(Catalog<LvEntry> catalog)
+    {
+        var supplements = editor.Document.LvSupplements;
+        if (supplements is not { Count: > 0 })
+        {
+            if (MessageBox.Show(this, "Den Stamm-LV-Katalog vollständig ersetzen? Bestehende Zuordnungen werden nicht automatisch geändert; ungültige Referenzen verhindern den Import. Die Quelldatei bleibt unverändert.",
+                "Stamm-LV ersetzen", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return false;
+            editor.ReplaceLv(catalog);
+            Refresh();
+            return true;
+        }
+
+        var impact = editor.LvRemovalImpact(supplements.Select(supplement => supplement.Id));
+        string prompt = "Den Stamm-LV-Katalog ersetzen?\n\n"
+            + $"Ja: {supplements.Count} projektbezogene Ergänzung(en) soweit wie möglich an den gleichen Titel-/Positionsstellen übernehmen; nicht eindeutig passende Ergänzungen bleiben im JSON erhalten und werden als ungeklärt markiert.\n"
+            + $"Nein: Ergänzungen und ihre Zuordnungen verwerfen ({impact.Positions} Position(en), {impact.QuantityRules} Mengenregel(n), {impact.EmptiedRules} dadurch leere Zuordnung(en), {impact.RemovedConditions} dadurch entfallende Bedingung(en)).\n"
+            + "Abbrechen: nichts ändern.\n\nDie Stamm-LV-Datei selbst wird nie geändert.";
+        var answer = LvReplacementPrompt?.Invoke(prompt)
+            ?? MessageBox.Show(this, prompt, "Stamm-LV ersetzen", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+        if (answer == MessageBoxResult.Cancel || answer == MessageBoxResult.None) return false;
+
+        int unresolved = editor.ReplaceLv(catalog, answer == MessageBoxResult.Yes
+            ? LvSupplementReplacement.Keep : LvSupplementReplacement.Discard);
+        Refresh();
+        if (answer == MessageBoxResult.Yes)
+            status.Text = unresolved == 0
+                ? "Stamm-LV ersetzt; alle Projekt-Ergänzungen wurden an ihren passenden Stellen übernommen."
+                : $"Stamm-LV ersetzt. {unresolved} Projekt-Ergänzung(en) bleiben im JSON erhalten, sind im neuen Stamm-LV aber nicht eindeutig zuordenbar und deshalb ungeklärt.";
+        else status.Text = "Stamm-LV ersetzt; Projekt-Ergänzungen und die in der Bestätigung genannten abhängigen Zuordnungen wurden entfernt.";
+        return true;
     }
     private void AddBgkEntry()
     {
@@ -740,7 +902,8 @@ public sealed class AvaTemplateWindow : Window
             var isBgk = kind == "bgk";
             var tree = isBgk ? bgkCatalogTree : lvCatalogTree;
             var expansion = isBgk ? bgkCatalogTreeExpansion : lvCatalogTreeExpansion;
-            var nodes = isBgk ? CatalogTreeModel.BuildBgk(editor.Document, filter) : CatalogTreeModel.BuildLv(editor.Document, filter);
+            string? selectedKey = (tree.SelectedItem as W.TreeViewItem)?.Tag is CatalogTreeNode selectedNode ? selectedNode.Key : null;
+            var nodes = isBgk ? CatalogTreeModel.BuildBgk(editor.Document, filter) : CatalogTreeModel.BuildLv(editor.Document, filter, includeUnresolved: true);
             if (isBgk) refreshingBgkCatalogTree = true; else refreshingLvCatalogTree = true;
             try
             {
@@ -750,7 +913,7 @@ public sealed class AvaTemplateWindow : Window
                     var item = new W.TreeViewItem
                     {
                         Tag = node,
-                        Header = new W.TextBlock { Text = node.Label, TextWrapping = TextWrapping.Wrap, MaxWidth = 1000, Margin = new Thickness(3, 4, 3, 4) },
+                        Header = new W.TextBlock { Text = node.Label, FontWeight = node.IsLvSupplement ? System.Windows.FontWeights.Bold : System.Windows.FontWeights.Normal, TextWrapping = TextWrapping.Wrap, MaxWidth = 1000, Margin = new Thickness(3, 4, 3, 4) },
                         IsExpanded = expansion.GetValueOrDefault(node.Key, true)
                     };
                     EditorUi.SelectTreeItemOnClick(item);
@@ -758,9 +921,9 @@ public sealed class AvaTemplateWindow : Window
                         item.MouseDoubleClick += (_, args) =>
                         {
                             if (args.Handled) return;
-                            var entry = editor.Document.LvCatalog.Entries.FirstOrDefault(candidate => candidate.Id == node.SourceId);
-                            if (entry == null) return;
-                            new LvPositionDetailsWindow(editor.Document.LvCatalog, entry) { Owner = this }.Show();
+                            if (node.IsLvSupplement) EditLvSupplement(node.SourceId);
+                            else if (editor.Document.LvCatalog.Entries.FirstOrDefault(candidate => candidate.Id == node.SourceId) is { } entry)
+                                new LvPositionDetailsWindow(editor.Document.LvCatalog, entry) { Owner = this }.Show();
                             args.Handled = true;
                         };
                     item.Expanded += (_, _) => { if (!(isBgk ? refreshingBgkCatalogTree : refreshingLvCatalogTree)) expansion[node.Key] = true; };
@@ -769,8 +932,26 @@ public sealed class AvaTemplateWindow : Window
                     return item;
                 }
                 foreach (var node in nodes) tree.Items.Add(Create(node));
+                if (selectedKey != null)
+                {
+                    W.TreeViewItem? FindRow(IEnumerable<object> rows)
+                    {
+                        foreach (var row in rows.OfType<W.TreeViewItem>())
+                        {
+                            if (row.Tag is CatalogTreeNode current && current.Key == selectedKey) return row;
+                            var child = FindRow(row.Items.Cast<object>());
+                            if (child != null) return child;
+                        }
+                        return null;
+                    }
+                    if (FindRow(tree.Items.Cast<object>()) is { } restored) restored.IsSelected = true;
+                }
             }
-            finally { if (isBgk) refreshingBgkCatalogTree = false; else refreshingLvCatalogTree = false; }
+            finally
+            {
+                if (isBgk) refreshingBgkCatalogTree = false;
+                else { refreshingLvCatalogTree = false; UpdateLvSupplementActions(); }
+            }
             return;
         }
         var rows = editor.Document.ParameterCatalog.Entries.Select(p => new CatalogRow(p.Guid.ToString(), p.Spec, p.Name, p.Group));

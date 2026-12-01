@@ -346,6 +346,9 @@
                     </DataTemplate>
                 </Button.ContentTemplate>
             </Button>
+            <Button Content="BGK-Daten löschen" Command="{Binding ClearSelectedBgk}"
+                    ToolTip="BGK-Typwerte der im Revit-Modell ausgewählten Elemente leeren. Betrifft alle Instanzen dieser Typen."
+                    Margin="8,3,0,0" Padding="8,2" MinHeight="26"/>
         </WrapPanel>
 
         <Border Grid.Column="0" Grid.ColumnSpan="5" Grid.Row="9" Margin="0,2,0,0" Background="#FFF3F3F3" BorderBrush="#FFDDDDDD" BorderThickness="1" Padding="6">

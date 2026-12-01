@@ -192,10 +192,10 @@ internal static class Program
                 "Position editor does not show details for the selected LV position");
             var positionLvRoot = (TreeViewItem)positionLvTree.Items[0];
             var positionLvTitle = positionLvRoot.Items.Cast<TreeViewItem>().First(x => ((TextBlock)x.Header).Text == "01 Baustelleneinrichtung");
-            Check(positionLvRoot.IsExpanded && positionLvTitle.IsExpanded
+            Check(!positionLvRoot.IsExpanded && !positionLvTitle.IsExpanded
                 && (positionLvTree.SelectedItem as TreeViewItem)?.Tag is CatalogTreeNode selectedLvNode && selectedLvNode.SourceId == "pieces"
                 && !positionLvRoot.Items.Cast<TreeViewItem>().Single(x => ((TextBlock)x.Header).Text == "02 Weitere Leistungen").IsExpanded,
-                "Editing an assigned LV position must open its collapsed hierarchy path and select the assigned position");
+                "Position editor must open collapsed while preserving the assigned LV position selection");
             Field<Button>(hierarchicalPosition, "lvCollapseAll").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(!positionLvTitle.IsExpanded, "Position editor LV collapse-all did not collapse titles");
             Field<Button>(hierarchicalPosition, "lvExpandAll").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

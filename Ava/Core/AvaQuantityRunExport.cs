@@ -5,22 +5,22 @@ namespace BIMassist.Ava.Core;
 /// <summary>Serializes only the measured records from the persisted last run.</summary>
 public static class AvaQuantityRunExport
 {
-    public static string SerializeX31(AvaQuantityRun run, bool useRevitElementId)
+    public static string SerializeX31(AvaQuantityRun run)
     {
         var template = Prepare(run);
-        return X31Writer.SerializeMeasured(template, run.Records, useRevitElementId);
+        return X31Writer.SerializeMeasured(template, run.Records);
     }
 
-    public static void SaveX31(string path, AvaQuantityRun run, bool useRevitElementId)
+    public static void SaveX31(string path, AvaQuantityRun run)
     {
         var template = Prepare(run);
-        X31Writer.SaveMeasured(path, template, run.Records, useRevitElementId);
+        X31Writer.SaveMeasured(path, template, run.Records);
     }
 
     public static string SerializeX82(AvaQuantityRun run)
     {
         var template = Prepare(run);
-        return X82QuantityWriter.Serialize(template, ToTakeoffRows(run));
+        return X82QuantityWriter.Serialize(template, ToTakeoffRows(run), includeRebDetails: false);
     }
 
     public static void SaveX82(string path, AvaQuantityRun run) => SaveX82(path, run, null);
@@ -33,7 +33,7 @@ public static class AvaQuantityRunExport
             new[] { run.ProjectPath, source.FileName }.Where(Path.IsPathFullyQualified));
         AvaExportDestination.EnsureNotSource(path, source);
         (destination ?? AvaExportDestination.NewFile(path)).Save(path,
-            temporary => X82QuantityWriter.Save(temporary, template, ToTakeoffRows(run)));
+            temporary => X82QuantityWriter.Save(temporary, template, ToTakeoffRows(run), includeRebDetails: false));
     }
 
     private static IReadOnlyList<QuantityTakeoffRow> ToTakeoffRows(AvaQuantityRun run) => run.Records

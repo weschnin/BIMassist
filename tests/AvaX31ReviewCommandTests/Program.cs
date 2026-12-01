@@ -163,19 +163,20 @@ internal static class Program
             Check(rowPlan?.ElementIds.SequenceEqual(["1"]) == true, "Existing row-select action changed.");
         }
         finally { window.Close(); }
+        QuantityRunWindowTests.OpensTemplateOnExplicitClick();
         var runRecord = new AvaQuantityRecord(Guid.NewGuid(), "B0000001", "Item1", "0010", "Menge", "m",
             "12", "Length", "Length=3", "Teilbereich (Instanz)", "Raum A", "Familie", "Typ", 3m);
         var savedRun = new AvaQuantityRun(AvaQuantityRunCodec.CurrentSchemaVersion, Guid.NewGuid(), DateTimeOffset.UtcNow,
             "Testprojekt", "", "alle Elemente", "{}", [runRecord]);
         IReadOnlyList<string>? requestedIds = null;
         bool? requestedIsolation = null;
-        bool? requestedRevitIdentity = null;
+        var requestedX31 = false;
         var requestedX82 = false;
         var runWindow = new AvaQuantityRunWindow(savedRun, [new GroupingParameterOption("Teilbereich", ParameterScope.Instance)], (ids, isolate) =>
         {
             requestedIds = ids;
             requestedIsolation = isolate;
-        }, (useRevitId, _) => requestedRevitIdentity = useRevitId, () => requestedX82 = true, _ => { }, _ => { },
+        }, () => requestedX31 = true, () => requestedX82 = true, _ => { }, _ => { },
             actionsEnabled: false, selectionActionsEnabled: true, x31ExportEnabled: true, x82ExportEnabled: true);
         try
         {
@@ -203,17 +204,18 @@ internal static class Program
             runButtons["Isolieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(requestedIds?.SequenceEqual(["12"]) == true && requestedIsolation == true,
                 "Isolate must be a separate action using the selected row's Revit IDs.");
-            var identity = runLayout.Children.OfType<WrapPanel>().SelectMany(panel => panel.Children.OfType<ComboBox>()).Single(combo => combo.Items.Count == 2);
-            identity.SelectedIndex = 1;
+            runWindow.Show();
+            runWindow.UpdateLayout();
+            Check(runLayout.Children.OfType<WrapPanel>().OrderBy(Grid.GetRow).ElementAt(1).Children.OfType<ComboBox>().Count() == 0,
+                "The X31 export toolbar must not offer an identity choice, even with default legacy settings.");
             runButtons["X31 exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(requestedRevitIdentity == true,
-                "X31 must offer the Revit ElementID identity choice and post it to the export callback.");
+            Check(requestedX31, "X31 must post through its independent callback without an identity argument.");
             runButtons["X82 exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(requestedX82, "X82 export must post through its independent callback.");
         }
         finally { runWindow.Close(); }
         bool? requestedVisibility = null;
-        var calculatingWindow = new AvaQuantityRunWindow(savedRun, [], (_, _) => { }, (_, _) => { }, () => { },
+        var calculatingWindow = new AvaQuantityRunWindow(savedRun, [], (_, _) => { }, () => { }, () => { },
             _ => { }, visible => requestedVisibility = visible);
         try
         {
@@ -240,7 +242,7 @@ internal static class Program
             GroupingValues = new Dictionary<string, string> { ["Teilbereich (Instanz)"] = "Raum A", ["Gewerk (Typ)"] = "Rohbau" }
         };
         var snapshotWindow = new AvaQuantityRunWindow(savedRun with { Records = [snapshotRecord] }, [], (_, _) => { },
-            (_, _) => { }, () => { }, _ => { }, _ => { });
+            () => { }, () => { }, _ => { }, _ => { });
         try
         {
             var layout = (Grid)snapshotWindow.Content;
@@ -288,16 +290,33 @@ internal static class Program
             "The saved-run window must route recalculation through ExternalEvent and refresh the same window.");
         Check(command.Contains("internal sealed class X31ReviewExternalEventHandler", StringComparison.Ordinal)
             && command.Contains("public AvaQuantityRunWindow? RunWindow", StringComparison.Ordinal)
-            && command.Contains("public void SetX31Request(bool useRevitElementId)", StringComparison.Ordinal)
+            && command.Contains("SetX31Request()", StringComparison.Ordinal)
             && command.Contains("public void SetX82Request()", StringComparison.Ordinal)
             && command.Contains("AvaQuantityRunExport.SaveX31(", StringComparison.Ordinal)
             && command.Contains("AvaQuantityRunExport.SaveX82(", StringComparison.Ordinal)
             && runHost.Contains("new AvaX31ReviewCommand.X31ReviewExternalEventHandler(", StringComparison.Ordinal)
             && runHost.Contains("ExternalEvent.Create(handler)", StringComparison.Ordinal)
             && runHost.Contains("handler.SetRequest(new X31SelectionPlan(elementIds, SelectionIncomplete: false), isolate)", StringComparison.Ordinal)
-            && runHost.Contains("handler.SetX31Request(useRevitElementId)", StringComparison.Ordinal)
+            && runHost.Contains("Post(handler.SetX31Request)", StringComparison.Ordinal)
             && runHost.Contains("Post(handler.SetX82Request)", StringComparison.Ordinal),
             "The persisted-run window must route Select/Isolate and measured GAEB exports through the checked ExternalEvent handler.");
+        var measuredX31 = command[command.IndexOf("private void ExportMeasuredX31", StringComparison.Ordinal)..
+            command.IndexOf("private void ExportMeasuredX82", StringComparison.Ordinal)];
+        Check(measuredX31.IndexOf("CreateExportPicker(", StringComparison.Ordinal) >
+                measuredX31.IndexOf("X31Writer.RevitIdForMeasuredRemark(record.RevitElementId)", StringComparison.Ordinal)
+            && measuredX31.Contains("X31Writer.RevitIdForMeasuredRemark(record.RevitElementId)", StringComparison.Ordinal)
+            && measuredX31.Contains("AvaQuantityRunExport.SaveX31(temporary, quantityRun)", StringComparison.Ordinal),
+            "The fixed numeric X31 path must preflight exact Revit IDs before creating the picker and save exclusively in Revit ID mode.");
+        var templateHost = File.ReadAllText(Path.Combine(root.FullName, "Commands", "AvaTemplateCommand.cs"));
+        var templateOpen = command.IndexOf("AvaTemplateCommand.Open(app, owner)", StringComparison.Ordinal);
+        var activeDocumentCheck = command.IndexOf("!sourceDocument.Equals(activeDocument)", StringComparison.Ordinal);
+        var returnToTakeoff = templateHost.IndexOf("AvaQuantityTakeoffCommand.Open(application)", StringComparison.Ordinal);
+        var modalClose = templateHost.IndexOf("if (!window.TakeoffNavigationRequested)", StringComparison.Ordinal);
+        var returnDocumentCheck = templateHost.IndexOf("!sourceDocument.Equals(activeDocument)", StringComparison.Ordinal);
+        Check(runHost.Contains("Post(handler.SetTemplateRequest)", StringComparison.Ordinal)
+            && activeDocumentCheck >= 0 && templateOpen > activeDocumentCheck
+            && modalClose >= 0 && returnDocumentCheck > modalClose && returnToTakeoff > returnDocumentCheck,
+            "Navigation must use the active-project-checked ExternalEvent, then wait for a successful modal close and revalidate the same document before routing back.");
         Check(command.IndexOf("X31ReviewViewCandidates.Find(document, uiDocument.ActiveView, includedIds)", StringComparison.Ordinal)
                 < command.IndexOf("if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)) return;", StringComparison.Ordinal),
             "Candidate snapshot must respect temporary hide/isolate before resetting the view mode.");

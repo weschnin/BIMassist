@@ -19,6 +19,121 @@ internal static class Program
         {
             Test("Reader API exists", () => Check(typeof(Program).Assembly.GetType("BIMassist.Ava.Core.CatalogReaders") != null, "CatalogReaders missing"));
             Test("Portable template API exists", () => Check(typeof(Program).Assembly.GetType("BIMassist.Ava.Core.TemplateJson") != null, "TemplateJson missing"));
+            Test("Project LV supplement Item width is validated before either export and add is atomic", () => {
+                var p = ValidTemplate();
+                p.LvCatalog = SupplementCatalog();
+                var supplement = new LvSupplement("ProjectWidth", new("b", "titleA", ["01"]), "id", "00015", "Zusatz", "St", "");
+                var editor = new TemplateEditor();
+                editor.ImportJson(TemplateJson.Serialize(p));
+                var before = TemplateJson.Serialize(editor.Document);
+                p.LvSupplements = [supplement];
+                var rows = new[] { new QuantityTakeoffRow(supplement.Id, 1, "St", "") };
+                Reject(() => X31Writer.Serialize(p, rows));
+                Reject(() => X82QuantityWriter.Serialize(p, rows, includeRebDetails: false));
+                Check(TemplateValidator.Validate(p).Any(d => d.Code == "LV_SUPPLEMENT_OZ" && d.Severity == DiagnosticSeverity.Error),
+                    "Validator accepted 00015 for a four-character numeric Item field rejected by both writers");
+                Reject(() => editor.AddLvSupplement(supplement));
+                Check(TemplateJson.Serialize(editor.Document) == before, "Rejected add changed the template");
+            });
+            Test("Project LV supplement OZ collisions use numeric semantics within each exact title", () => {
+                var p = ValidTemplate();
+                p.LvCatalog = SupplementCatalog();
+                var a = new LvSupplement("ProjectA", new("b", "titleA", ["01"]), "id", "010", "Zusatz A", "St", "");
+                var b = a with { Id = "ProjectB", Title = new("b", "titleB", ["02"]), AfterSourceItemId = "idB" };
+                p.LvSupplements = [a];
+                Check(TemplateValidator.Validate(p).Any(d => d.Code == "LV_SUPPLEMENT_OZ"), "Validator missed the collision between 010 and source Item 0010 in the same title");
+                p.LvSupplements = [a with { Number = "020", IsUnresolved = true }, b];
+                var editor = new TemplateEditor();
+                editor.ImportJson(TemplateJson.Serialize(p));
+                var before = TemplateJson.Serialize(editor.Document);
+                Check(editor.Document.EffectiveLvEntries.Any(e => e.Id == b.Id && e.Ordinal == "02.010")
+                    && editor.Document.EffectiveLvEntries.All(e => e.Id != a.Id), "Other title was blocked or unresolved addition became effective");
+                Reject(() => editor.AddLvSupplement(b with { Id = "ProjectC", Number = "0010", AfterSourceItemId = "" }));
+                Reject(() => editor.EditLvSupplement(b with { Number = "01" }));
+                Check(TemplateJson.Serialize(editor.Document) == before, "Rejected semantic collision changed the template");
+                editor.AddLvSupplement(a with { Id = "ProjectC", Number = "0020" });
+                editor.AddLvSupplement(b with { Id = "ProjectD", Number = "020" });
+                editor.EditLvSupplement(b with { Number = "0010" }); // Padding can change without colliding with itself.
+                Check(editor.Document.EffectiveLvEntries.Single(e => e.Id == b.Id).Ordinal == "02.0010", "Canonical key rewrote the entered OZ");
+            });
+            Test("Project LV supplement respects the original Item and optional Index types", () => {
+                var p = ValidTemplate();
+                p.LvCatalog = SupplementCatalog();
+                var addition = new LvSupplement("ProjectIndex", new("b", "titleA", ["01"]), "id", "0020.A", "Zusatz", "St", "");
+                p.LvSupplements = [addition];
+                Check(TemplateValidator.Validate(p).Any(d => d.Code == "LV_SUPPLEMENT_OZ"), "Index accepted without the original Index field");
+                p.LvSupplements = [addition with { Number = "A020" }];
+                Check(TemplateValidator.Validate(p).Any(d => d.Code == "LV_SUPPLEMENT_OZ"), "Letters accepted in numeric Item field");
+                p.LvCatalog = SupplementCatalog(SupplementBreakdown + "<BoQBkdn><Type>Index</Type><Length>1</Length><Num>Yes</Num></BoQBkdn>");
+                p.LvSupplements = [addition];
+                Check(TemplateValidator.Validate(p).Any(d => d.Code == "LV_SUPPLEMENT_OZ"), "Letters accepted in numeric Index field");
+                p.LvSupplements = [addition with { Number = "0010.0" }]; // Different from unindexed 0010.
+                TemplateEditor.EnsureValid(p);
+                var rows = new[] { new QuantityTakeoffRow(addition.Id, 1, "St", "") };
+                Check(X31Writer.Serialize(p, rows).Contains("RNoIndex=\"0\"", StringComparison.Ordinal)
+                    && X82QuantityWriter.Serialize(p, rows, includeRebDetails: false).Contains("RNoIndex=\"0\"", StringComparison.Ordinal), "Valid numeric index did not reach both exports");
+                p.LvCatalog = SupplementCatalog(SupplementBreakdown.Replace("<Length>4</Length><Num>Yes", "<Length>4</Length><Num>No", StringComparison.Ordinal)
+                    + "<BoQBkdn><Type>Index</Type><Length>1</Length><Num>No</Num></BoQBkdn>");
+                p.LvSupplements = [addition with { Number = "A_20.A" }, addition with { Id = "ProjectText", Number = "010" }];
+                TemplateEditor.EnsureValid(p); // Num=No treats source 0010 and addition 010 as distinct.
+                Check(X31Writer.Serialize(p, rows).Contains("RNoPart=\"A_20\" RNoIndex=\"A\"", StringComparison.Ordinal)
+                    && X82QuantityWriter.Serialize(p, rows, includeRebDetails: false).Contains("RNoPart=\"A_20\" RNoIndex=\"A\"", StringComparison.Ordinal), "Valid alphanumeric Item and Index did not reach both exports");
+            });
+            Test("Missing or invalid BoQ breakdown blocks placed supplements, not master-only templates", () => {
+                var p = ValidTemplate();
+                foreach (var catalog in new[] { SupplementCatalog(""), SupplementCatalog(SupplementBreakdown.Replace("<Length>4", "<Length>0", StringComparison.Ordinal)) })
+                {
+                    p.LvSupplements = null;
+                    p.LvCatalog = catalog;
+                    TemplateEditor.EnsureValid(p);
+                    p.LvSupplements = [new("ProjectBroken", new("b", "titleA", ["01"]), "id", "0020", "Zusatz", "St", "")];
+                    Check(TemplateValidator.Validate(p).Any(d => d.Code == "LV_SUPPLEMENT_BREAKDOWN"), "Unusable source breakdown must be diagnosed explicitly");
+                }
+                var legacy = ValidTemplate();
+                TemplateEditor.EnsureValid(legacy);
+                legacy.LvSupplements = [new("ProjectLegacy", new("b", "", ["09", "25"]), "id", "0020", "Zusatz", "St", "")];
+                Check(TemplateValidator.Validate(legacy).Any(d => d.Code == "LV_SUPPLEMENT_BREAKDOWN"), "No snapshot means no original Item/Index fields");
+            });
+            Test("Same-anchor LV replacement retains an incompatible supplement as unresolved and allows atomic reassignment", () => {
+                var p = ValidTemplate();
+                p.LvCatalog = SupplementCatalog(sourceNumber: "010");
+                var addition = new LvSupplement("ProjectRetained", new("b", "titleA", ["01"]), "id", "0020", "Zusatz", "St", "Langtext");
+                p.LvSupplements = [addition];
+                p.Mappings[0].Positions[0].LvItemId = addition.Id;
+                var mappings = JsonSerializer.Serialize(p.Mappings);
+                var editor = new TemplateEditor();
+                editor.ImportJson(TemplateJson.Serialize(p));
+                var replacement = SupplementCatalog(SupplementBreakdown.Replace("<Length>4", "<Length>3", StringComparison.Ordinal), "010");
+                Check(editor.ReplaceLv(replacement, LvSupplementReplacement.Keep) == 1, "A same-anchor supplement that no longer fits must be retained unresolved");
+                var retained = editor.Document.LvSupplements!.Single();
+                Check(retained.IsUnresolved && retained.Id == addition.Id && retained.Title.Key == addition.Title.Key
+                    && retained.AfterSourceItemId == "id" && retained.Number == addition.Number && retained.Unit == addition.Unit
+                    && retained.Text == addition.Text && retained.Description == addition.Description
+                    && JsonSerializer.Serialize(editor.Document.Mappings) == mappings, "Replacement changed retained supplement data, anchor or mapping");
+                Check(editor.Document.LvCatalog.Source == replacement.Source && editor.Document.EffectiveLvEntries.All(e => e.Id != addition.Id),
+                    "Replacement did not accept the new source or still exposes the incompatible supplement");
+                Check(TemplateValidator.Validate(editor.Document).Any(d => d.Code == "LV_SUPPLEMENT_MAPPING_UNRESOLVED"), "No unresolved mapping diagnostic");
+                var before = TemplateJson.Serialize(editor.Document);
+                var reassign = retained with { IsUnresolved = false, Title = new("b", "titleB", ["02"]), AfterSourceItemId = "" };
+                Reject(() => editor.EditLvSupplement(reassign)); // Still too wide.
+                Reject(() => editor.EditLvSupplement(reassign with { Number = "01" })); // Semantic collision with source 001.
+                Check(TemplateJson.Serialize(editor.Document) == before, "Rejected reassign changed the template");
+                editor.EditLvSupplement(reassign with { Number = "020" });
+                Check(editor.Document.EffectiveLvEntries.Single(e => e.Id == addition.Id) is { Ordinal: "02.020", Unit: "St" }
+                    && JsonSerializer.Serialize(editor.Document.Mappings) == mappings, "Successful explicit reassignment changed the mapping or unit");
+            });
+            Test("Replacement keeps semantic collisions unresolved without displacing an already placed supplement", () => {
+                var p = ValidTemplate();
+                p.LvCatalog = SupplementCatalog(SupplementBreakdown.Replace("<Length>4</Length><Num>Yes", "<Length>4</Length><Num>No", StringComparison.Ordinal));
+                var a = new LvSupplement("ProjectPending", new("b", "titleA", ["01"]), "id", "020", "Zusatz A", "St", "") { IsUnresolved = true };
+                var b = a with { Id = "ProjectPlaced", Number = "0020", IsUnresolved = false };
+                p.LvSupplements = [a, b];
+                var editor = new TemplateEditor();
+                editor.ImportJson(TemplateJson.Serialize(p));
+                Check(editor.ReplaceLv(SupplementCatalog(), LvSupplementReplacement.Keep) == 1
+                    && editor.Document.LvSupplements is [{ Id: "ProjectPending", IsUnresolved: true }, { Id: "ProjectPlaced", IsUnresolved: false }],
+                    "Replacement changing Item to numeric must not silently place a formerly unresolved duplicate ahead of a placed position");
+            });
             Test("JSON roundtrip preserves identity sources and keys", () => {
                 var p = new AvaTemplate { Name = "Prüfung", ReviewScope = "Alle Rohre, auch ohne BGK" };
                 p.Mappings.Add(new MappingRule { BgkKey = "09-25", TypeNumber = "0100", Positions = [new() { LvItemId = "id", Quantity = new() { Source = new() { Kind = ParameterKind.LocalFamily, Name = "AVA_Anzahl", Spec = "NUMBER", Scope = ParameterScope.Instance }, Unit = "St" } }] });
@@ -555,6 +670,19 @@ internal static class Program
     {
         using var stream = File.OpenRead(path);
         return CatalogReaders.ReadBgk(stream, path);
+    }
+    private const string SupplementBreakdown = "<BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn><BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn>";
+    private static Catalog<LvEntry> SupplementCatalog(string breakdown = SupplementBreakdown,
+        string sourceNumber = "0010")
+    {
+        using var source = new MemoryStream(Encoding.UTF8.GetBytes($"""
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><GAEBInfo><Version>3.3</Version><VersDate>2021-05</VersDate><Date>2026-01-01</Date></GAEBInfo><Award><DP>82</DP><BoQ ID="b">
+            <BoQInfo><Name>Stamm-LV</Name><LblBoQ>Stamm-LV</LblBoQ><Date>2026-01-01</Date><OutlCompl>AllTxt</OutlCompl>{breakdown}</BoQInfo><BoQBody>
+              <BoQCtgy ID="titleA" RNoPart="01"><LblTx><p><span>Titel A</span></p></LblTx><BoQBody><Itemlist><Item ID="id" RNoPart="{sourceNumber}"><QU>St</QU></Item></Itemlist></BoQBody></BoQCtgy>
+              <BoQCtgy ID="titleB" RNoPart="02"><LblTx><p><span>Titel B</span></p></LblTx><BoQBody><Itemlist><Item ID="idB" RNoPart="001"><QU>St</QU></Item></Itemlist></BoQBody></BoQCtgy>
+            </BoQBody></BoQ></Award></GAEB>
+            """));
+        return CatalogReaders.ReadX82(source, "master.x82");
     }
     private static void Check(bool value, string message) { if (!value) throw new Exception(message); }
     private static void Reject(Action action) { try { action(); } catch (InvalidDataException) { return; } throw new Exception("Expected InvalidDataException"); }

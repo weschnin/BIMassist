@@ -13,6 +13,8 @@ internal static class Program
     {
         try
         {
+            LvPickersOpenCollapsed();
+            Console.WriteLine("PASS both LV pickers open collapsed even with an existing position");
             AddedPositionOpensItsQuantityEditor();
             Console.WriteLine("PASS newly added LV position opens quantity editor without reselecting");
             PickerDisplaysSourceUnit();
@@ -22,6 +24,32 @@ internal static class Program
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+
+    private static void LvPickersOpenCollapsed()
+    {
+        var template = Fixture();
+        foreach (var existing in new[] { false, true })
+        {
+            var picker = new LvPositionPickerWindow(template, existing ? ["second"] : null);
+            var positionEditor = new PositionEditorWindow(template, existing ? new() { LvItemId = "second" } : null);
+            try
+            {
+                picker.ShowInTaskbar = positionEditor.ShowInTaskbar = false;
+                picker.Show(); positionEditor.Show();
+                var multiTree = ((DockPanel)picker.Content).Children.OfType<TreeView>().Single();
+                var singleTree = (TreeView)typeof(PositionEditorWindow).GetField("lvTree", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(positionEditor)!;
+                bool Collapsed(ItemsControl parent) => parent.Items.OfType<TreeViewItem>().All(item => !item.IsExpanded && Collapsed(item));
+                Check(Collapsed(multiTree) && Collapsed(singleTree), $"Picker expanded on opening (existing position: {existing})");
+                Check(!existing || (picker.SelectedPositionIds.SequenceEqual(["second"]) && positionEditor.BuildPosition().LvItemId == "second"),
+                    "Collapsed picker lost the existing selection");
+                Click(picker, "Alles aufklappen");
+                Check(((TreeViewItem)multiTree.Items[0]).IsExpanded, "Explicit expand must still open the picker tree");
+                Click(picker, "Alles zuklappen");
+                Check(Collapsed(multiTree), "Explicit collapse must close the picker tree");
+            }
+            finally { positionEditor.Close(); picker.Close(); }
+        }
     }
 
     private static AvaTemplate Fixture()

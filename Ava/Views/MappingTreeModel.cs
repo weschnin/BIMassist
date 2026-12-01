@@ -10,6 +10,7 @@ internal sealed class MappingTreeNode(string key, string kind, string label, Map
     public string Label { get; } = label;
     public MappingRule? Rule { get; } = rule;
     public MappingPosition? Position { get; } = position;
+    public bool IsLvSupplement { get; init; }
     public List<MappingTreeNode> Children { get; } = [];
 }
 
@@ -17,7 +18,8 @@ internal static class MappingTreeModel
 {
     public static List<MappingTreeNode> Build(AvaTemplate template)
     {
-        var lvById = template.LvCatalog.Entries.ToDictionary(l => l.Id, StringComparer.Ordinal);
+        var lvById = template.EffectiveLvEntries.ToDictionary(l => l.Id, StringComparer.Ordinal);
+        var supplements = (template.LvSupplements ?? []).ToDictionary(s => s.Id, StringComparer.Ordinal);
         var entries = template.BgkCatalog.Entries.Where(entry => entry.Key != "///")
             .ToDictionary(entry => entry.Key, StringComparer.Ordinal);
         var nodes = entries.Values.ToDictionary(bgk => bgk.Key, bgk =>
@@ -35,8 +37,12 @@ internal static class MappingTreeModel
                     foreach (var position in rule.Positions)
                     {
                         lvById.TryGetValue(position.LvItemId, out var item);
+                        var supplement = supplements.GetValueOrDefault(position.LvItemId);
+                        var label = item != null ? LvPositionDisplay.Heading(item)
+                            : supplement == null ? position.LvItemId : LvPositionDisplay.Heading(supplement.ToEntry());
+                        if (supplement != null) label += supplement.IsUnresolved ? " — Projekt-Ergänzung (nicht eingeordnet)" : " — Projekt-Ergänzung";
                         ruleNode.Children.Add(new("position:" + rule.Id + ":" + position.Id, "Position",
-                            (item?.Ordinal ?? position.LvItemId) + " " + item?.Text + "\nMenge: " + (position.Quantity?.ToString() ?? "noch offen"), rule, position));
+                            label + "\nMenge: " + (position.Quantity?.ToString() ?? "noch offen"), rule, position) { IsLvSupplement = supplement != null });
                     }
                 }
             }

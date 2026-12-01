@@ -10,27 +10,36 @@ public enum StorageType { String, Integer }
 public sealed record ForgeTypeId(string Name);
 public static class SpecTypeId { public static class String { public static ForgeTypeId Text = new("text"); } }
 public sealed class Definition { public ForgeTypeId DataType = SpecTypeId.String.Text; public ForgeTypeId GetDataType() => DataType; }
-public sealed record ElementId(long Value);
+public sealed record ElementId(long Value) { public static ElementId InvalidElementId { get; } = new(-1); }
 public sealed class Parameter
 {
-    public bool IsReadOnly, HasValue = true, IgnoreSet, ReturnFalse;
+    public bool IsReadOnly, HasValue = true, IgnoreSet, ReturnFalse, StoreEmptyAsNull;
     public StorageType StorageType = StorageType.String;
     public Definition Definition = new();
     public string? Value = "old";
     public int SetCount;
     public string? AsString() => Value;
-    public bool Set(string value) { SetCount++; if (!IgnoreSet) Value = value; return !ReturnFalse; }
+    public bool Set(string value) { SetCount++; if (!IgnoreSet) Value = StoreEmptyAsNull && value.Length == 0 ? null : value; return !ReturnFalse; }
 }
 public sealed class Family { public string Name = "Family"; }
-public class ElementType
+public class Element
+{
+    public ElementId Id = new(1), TypeId = ElementId.InvalidElementId;
+    public bool IsValidObject = true;
+    public string UniqueId = Guid.NewGuid().ToString();
+    public Category? Category = new();
+    public ElementId GetTypeId() { ApiContext.Require(); return TypeId; }
+}
+public class RevitLinkInstance : Element { }
+public class ElementType : Element
 {
     public string FamilyName = "Systemfamilie";
     public string Name = "Type";
-    public ElementId Id = new(1);
-    public Category? Category = new();
+
     public Parameter? Bgk = new();
     public Parameter Other = new() { Value = null };
     public Parameter Description = new() { Value = null };
+    public string Unrelated = "untouched";
     public Parameter? get_Parameter(BuiltInParameter id)
     {
         ApiContext.Require();
@@ -48,22 +57,26 @@ public sealed class Document
     public bool IsFamilyDocument, IsReadOnly, IsModifiable;
     public readonly List<FamilySymbol> Symbols = [];
     public readonly List<ElementType> SystemTypes = [];
+    public readonly List<Element> Instances = [];
     public IEnumerable<ElementType> Types => Symbols.Cast<ElementType>().Concat(SystemTypes);
     public TransactionStatus CommitResult = TransactionStatus.Committed, StartResult = TransactionStatus.Started;
     public bool CorruptAfterCommit, ThrowRollback, ThrowDispose, ForcedModal;
     public Transaction? LastTransaction;
     public override bool Equals(object? obj) => obj is Document other && ReferenceEquals(Identity, other.Identity);
     public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Identity);
-    public object? GetElement(ElementId id) { ApiContext.Require(); return Types.SingleOrDefault(s => s.Id == id); }
+    public Element? GetElement(ElementId id) { ApiContext.Require(); return Types.Cast<Element>().Concat(Instances).SingleOrDefault(s => s.Id == id); }
 }
 public sealed class ElementSet { }
-public sealed class FilteredElementCollector(Document document) : IEnumerable<ElementType>
+public sealed class FilteredElementCollector : IEnumerable<Element>, IDisposable
 {
-    private IEnumerable<ElementType> types = document.Types;
-    public FilteredElementCollector OfClass(Type type) { types = types.Where(t => type.IsInstanceOfType(t)); return this; }
-    public FilteredElementCollector WhereElementIsElementType() => this;
-    public IEnumerator<ElementType> GetEnumerator() => types.GetEnumerator();
+    private IEnumerable<Element> elements;
+    public FilteredElementCollector(Document document) { ApiContext.Require(); elements = document.Types.Cast<Element>().Concat(document.Instances); }
+    public FilteredElementCollector OfClass(Type type) { elements = elements.Where(t => type.IsInstanceOfType(t)); return this; }
+    public FilteredElementCollector WhereElementIsElementType() => OfClass(typeof(ElementType));
+    public FilteredElementCollector WhereElementIsNotElementType() { elements = elements.Where(e => e is not ElementType); return this; }
+    public IEnumerator<Element> GetEnumerator() => elements.GetEnumerator();
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    public void Dispose() { }
 }
 public static class ModelPathUtils { public static string ConvertModelPathToUserVisiblePath(object path) => path.ToString()!; }
 public sealed class FailureHandlingOptions

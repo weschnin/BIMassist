@@ -10,28 +10,30 @@ internal sealed class LvPositionPickerWindow : Window
 {
     private readonly AvaTemplate template;
     private readonly IReadOnlyDictionary<string, LvEntry> entriesById;
+    private readonly IReadOnlyList<LvEntry> effectiveEntries;
     private readonly List<CatalogTreeNode> completeTree;
     private readonly Dictionary<string, CatalogTreeNode> nodesByKey = new(StringComparer.Ordinal);
     private readonly HashSet<string> selectedIds = new(StringComparer.Ordinal);
-    private readonly HashSet<string> collapsedNodeKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<string> expandedNodeKeys = new(StringComparer.Ordinal);
     private readonly W.TreeView tree = new() { Margin = new Thickness(4) };
     private readonly W.TextBox search = EditorUi.Input();
     private readonly W.TextBlock selectionCount = EditorUi.Text("0 Positionen ausgewählt");
     private bool updatingChecks;
 
     internal Func<int, bool>? TitleSelectionPrompt { get; set; }
-    internal IReadOnlyList<string> SelectedPositionIds => template.LvCatalog.Entries
+    internal IReadOnlyList<string> SelectedPositionIds => effectiveEntries
         .Where(item => selectedIds.Contains(item.Id)).Select(item => item.Id).ToArray();
 
     internal LvPositionPickerWindow(AvaTemplate template, IEnumerable<string>? initiallySelected = null)
     {
         this.template = template;
-        entriesById = template.LvCatalog.Entries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+        effectiveEntries = template.EffectiveLvEntries;
+        entriesById = effectiveEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
         completeTree = CatalogTreeModel.BuildLv(template);
         Index(completeTree);
         if (initiallySelected != null)
             foreach (var id in initiallySelected)
-                if (template.LvCatalog.Entries.Any(item => item.Id == id)) selectedIds.Add(id);
+                if (entriesById.ContainsKey(id)) selectedIds.Add(id);
 
         Title = "Leistungspositionen auswählen";
         Width = 1000; Height = 760; MinWidth = 700; MinHeight = 500;
@@ -106,7 +108,7 @@ internal sealed class LvPositionPickerWindow : Window
 
     private W.TreeViewItem CreateItem(CatalogTreeNode node)
     {
-        var item = new W.TreeViewItem { Tag = node, IsExpanded = !collapsedNodeKeys.Contains(node.Key) };
+        var item = new W.TreeViewItem { Tag = node, IsExpanded = expandedNodeKeys.Contains(node.Key) };
         if (node.Key.StartsWith("item:", StringComparison.Ordinal))
             item.MouseDoubleClick += (_, args) =>
             {
@@ -116,8 +118,8 @@ internal sealed class LvPositionPickerWindow : Window
                 args.Handled = true;
             };
         EditorUi.SelectTreeItemOnClick(item);
-        item.Collapsed += (_, _) => collapsedNodeKeys.Add(node.Key);
-        item.Expanded += (_, _) => collapsedNodeKeys.Remove(node.Key);
+        item.Collapsed += (_, e) => { if (ReferenceEquals(e.OriginalSource, item)) expandedNodeKeys.Remove(node.Key); };
+        item.Expanded += (_, e) => { if (ReferenceEquals(e.OriginalSource, item)) expandedNodeKeys.Add(node.Key); };
         var header = new W.StackPanel { Orientation = W.Orientation.Horizontal };
         bool selectable = node.Key.StartsWith("item:", StringComparison.Ordinal)
             || node.Key.StartsWith("category:", StringComparison.Ordinal)
@@ -129,7 +131,7 @@ internal sealed class LvPositionPickerWindow : Window
             check.Click += (_, _) => OnCheckChanged(check, check.IsChecked != false);
             header.Children.Add(check);
         }
-        header.Children.Add(new W.TextBlock { Text = node.Label,
+        header.Children.Add(new W.TextBlock { Text = node.Label, FontWeight = node.IsLvSupplement ? FontWeights.Bold : FontWeights.Normal,
             TextWrapping = TextWrapping.Wrap, MaxWidth = 850,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 4, 2, 4) });
         item.Header = header;

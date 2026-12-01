@@ -20,6 +20,12 @@ internal static class Program
             Directory.CreateDirectory(scratch);
             Environment.SetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS", Path.Combine(scratch, "workspace.json"));
             Environment.SetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES", Path.Combine(scratch, "parameter-choices.json"));
+            ManageProjectSupplementsThroughCatalog();
+            Console.WriteLine("PASS catalog adds, edits, moves and explicitly removes only project supplements");
+            MasterReplacementPromptsPreserveDiscardOrCancelSupplements();
+            Console.WriteLine("PASS master-LV replacement explicitly preserves, discards or cancels project supplements with mapping impact");
+            ReassignUnresolvedSupplementThroughCatalog();
+            Console.WriteLine("PASS explicit title selection reassigns a retained supplement without changing its mapping");
             TopLevelAddUsesPositionEditor();
             Console.WriteLine("PASS Zuordnungen add/edit share PositionEditorWindow, quantities, cancel and repeated actions");
             PositionDetailsUsePlainHeadingAndFullText();
@@ -43,6 +49,266 @@ internal static class Program
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
 
+    private static void ManageProjectSupplementsThroughCatalog()
+    {
+        var fixture = SnapshotFixture();
+        const string xml = """
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><BoQ ID="boq"><BoQInfo>
+            <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+            <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody>
+            <BoQCtgy ID="title1" RNoPart="01"><BoQBody><Itemlist><Item ID="second" RNoPart="0010"><QU>St</QU></Item><Item ID="third" RNoPart="0030"><QU>St</QU></Item></Itemlist></BoQBody></BoQCtgy>
+            </BoQBody></BoQ></GAEB>
+            """;
+        using var source = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml));
+        fixture.LvCatalog = CatalogReaders.ReadX82(source, "source.x82");
+        var window = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No, ShowInTaskbar = false, Left = -10000, Top = -10000 };
+        var editor = Field<TemplateEditor>(window, "editor");
+        editor.ImportJson(TemplateJson.Serialize(fixture));
+        var refresh = typeof(AvaTemplateWindow).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        refresh.Invoke(window, null); window.Show();
+        try
+        {
+            var tree = (TreeView)window.FindName("LvCatalogTree");
+            var add = (Button?)window.FindName("LvSupplementAdd");
+            var remove = (Button?)window.FindName("LvSupplementRemove");
+            Check(add != null && remove != null, "Missing dedicated project supplement actions in the catalog");
+            var before = TemplateJson.Copy(editor.Document.LvCatalog);
+            Row(tree, "item:second").IsSelected = true;
+            Check(add!.IsEnabled && !remove!.IsEnabled, "Source row must be addable after, never removable");
+            var beforeSubmission = TemplateJson.Serialize(editor.Document);
+            // Escape hatch for a regression in the test driver itself, not a way to pass this check.
+            var rescue = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            rescue.Tick += (_, _) =>
+            {
+                rescue.Stop();
+                window.OwnedWindows.OfType<LvSupplementEditorWindow>().SingleOrDefault()?.Close();
+            };
+            bool reportedRejection = false;
+            try
+            {
+                rescue.Start();
+                DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "00015", "Ungültige Nummer");
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("kept the supplement editor open"))
+            {
+                reportedRejection = true;
+            }
+            finally { rescue.Stop(); }
+            Check(reportedRejection && !window.OwnedWindows.OfType<LvSupplementEditorWindow>().Any(),
+                "A rejected submission must report failure and close the modal without the rescue timer");
+            Check(TemplateJson.Serialize(editor.Document) == beforeSubmission, "Rejected submission should not change the template");
+
+            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0020", "Zusatz A");
+            var after = editor.Document.EffectiveLvEntries.Single(item => item.Text == "Zusatz A");
+            Check(string.Join(",", editor.Document.EffectiveLvEntries.Select(p => p.Ordinal)) == "01.0010,01.0020,01.0030", "New supplement did not follow the exact source position");
+            Row(tree, "category:title1").IsSelected = true;
+            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0005", "Zusatz B");
+            Check(editor.Document.EffectiveLvEntries[0].Text == "Zusatz B", "Direct title insertion did not precede the source positions");
+            var addition = Row(tree, "item:" + after.Id);
+            Check(addition.Header is TextBlock { FontWeight: var weight, Text: var label } && weight == FontWeights.Bold && label.Contains("Projekt-Ergänzung"),
+                "Project supplement was not marked distinctly in the actual catalog tree");
+            DriveEditor(() => addition.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent }), "0025", "Zusatz geändert");
+            Check(editor.Document.EffectiveLvEntries.Single(item => item.Id == after.Id).Description == "Langtext\n\nAbsatz 2", "Double-click edit lost stable identity or plain long text");
+            Row(tree, "item:" + after.Id).IsSelected = true;
+            Click(window, "Ergänzung nach unten");
+            Check(editor.Document.EffectiveLvEntries.Last().Id == after.Id, "Move down could not move the supplement past the next source position");
+            Click(window, "Ergänzung nach oben");
+            Check(editor.Document.EffectiveLvEntries[2].Id == after.Id, "Move up did not restore the supplement placement");
+            var mapping = TemplateJson.Copy(editor.Document.Mappings.Single());
+            mapping.Positions.Add(new() { LvItemId = after.Id }); editor.UpsertMapping(mapping);
+            string question = "";
+            window.RemovalPrompt = prompt => { question = prompt; return false; };
+            Click(window, "LV-Ergänzung löschen…");
+            Check(question.Contains("1 Leistungsposition") && editor.Document.Mappings.Single().Positions.Count == 2, "Cancellation did not disclose/preserve the exact mapping impact");
+            window.RemovalPrompt = _ => true;
+            Click(window, "LV-Ergänzung löschen…");
+            Check(editor.Document.Mappings.Single().Positions.Single().LvItemId == "second" && editor.Document.EffectiveLvEntries.All(entry => entry.Id != after.Id),
+                "Confirmed deletion did not remove exactly the supplement and its mapped position");
+            Check(editor.Document.LvCatalog.Source == before.Source && editor.Document.LvCatalog.Entries.Select(item => item.Id).SequenceEqual(before.Entries.Select(item => item.Id)) && window.IsVisible,
+                "Supplement editing altered the source catalog or closed the parent");
+
+            Row(tree, "item:second").IsSelected = true;
+            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0020", "Anker-Ergänzung");
+            var anchorSupplement = editor.Document.EffectiveLvEntries.Single(item => item.Text == "Anker-Ergänzung");
+            Row(tree, "item:" + anchorSupplement.Id).IsSelected = true;
+            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0025", "Ergänzung danach");
+            var followingSupplement = editor.Document.LvSupplements?.SingleOrDefault(item => item.Text == "Ergänzung danach");
+            Check(followingSupplement != null, "Adding a supplement after another supplement was rejected");
+            var effectiveEntries = editor.Document.EffectiveLvEntries;
+            int anchorIndex = Array.FindIndex(effectiveEntries.ToArray(), item => item.Id == anchorSupplement.Id);
+            Check(followingSupplement!.AfterSourceItemId == "second"
+                && anchorIndex >= 0 && anchorIndex + 1 < effectiveEntries.Count
+                && effectiveEntries[anchorIndex + 1].Id == followingSupplement.Id,
+                "Adding after a project supplement must preserve its source-item anchor and position order");
+
+            void DriveEditor(Action action, string number, string text) => Program.DriveEditor(window, action, child =>
+            {
+                ((TextBox)child.FindName("LvSupplementNumber")).Text = number;
+                ((TextBox)child.FindName("LvSupplementText")).Text = text;
+                ((TextBox)child.FindName("LvSupplementUnit")).Text = "St";
+                ((TextBox)child.FindName("LvSupplementDescription")).Text = "Langtext\n\nAbsatz 2";
+            });
+        }
+        finally { window.Close(); }
+    }
+
+    private static void DriveEditor(Window parent, Action open, Action<LvSupplementEditorWindow> prepare)
+    {
+        Exception? failure = null; bool opened = false;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+        timer.Tick += (_, _) =>
+        {
+            var child = parent.OwnedWindows.OfType<Window>().FirstOrDefault();
+            if (child == null) return;
+            timer.Stop(); opened = true;
+            try
+            {
+                Check(child is LvSupplementEditorWindow, "Expected a separate modal supplement editor");
+                prepare((LvSupplementEditorWindow)child);
+                Click(child, "Ergänzung übernehmen");
+                if (child.IsVisible)
+                    throw new InvalidOperationException("Acceptance kept the supplement editor open");
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+                if (child.IsVisible) child.Close();
+            }
+        };
+        try { timer.Start(); open(); }
+        finally { timer.Stop(); }
+        if (failure != null) throw failure;
+        Check(opened, "Expected a separate modal supplement editor");
+    }
+
+    private static void MasterReplacementPromptsPreserveDiscardOrCancelSupplements()
+    {
+        const string supplementId = "BIMassistLV00000000000000000000000000000000";
+        var source = SnapshotFixture(forSupplements: true);
+        var anchor = new LvTitleAnchor("boq", "", []);
+        source.LvSupplements = [new(supplementId, anchor, "second", "0020", "Projektzusatz", "m²", "Zusatz-Langtext")];
+        var mapping = TemplateJson.Copy(source.Mappings.Single());
+        mapping.Positions = [new() { LvItemId = supplementId }]; source.Mappings[0] = mapping;
+        var replacementXml = """
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><BoQ ID="boq"><BoQInfo><Name>Ersatz</Name>
+            <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody><Itemlist>
+            <Item ID="replacement-second" RNoPart="02"><QU>m²</QU><Description><OutlineText><p>Second</p></OutlineText></Description></Item>
+            </Itemlist></BoQBody></BoQ></GAEB>
+            """;
+        Catalog<LvEntry> Replacement(string boqId)
+        {
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(replacementXml.Replace("ID=\"boq\"", "ID=\"" + boqId + "\"", StringComparison.Ordinal)));
+            return CatalogReaders.ReadX82(stream, "replacement.x82");
+        }
+
+        foreach (var answer in new[] { MessageBoxResult.Yes, MessageBoxResult.No, MessageBoxResult.Cancel })
+        {
+            var window = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No };
+            var editor = Field<TemplateEditor>(window, "editor");
+            editor.ImportJson(TemplateJson.Serialize(source));
+            var before = TemplateJson.Serialize(editor.Document);
+            string? prompt = null;
+            window.LvReplacementPrompt = text => { prompt = text; return answer; };
+            bool replaced = window.ReplaceLvCatalog(Replacement(answer == MessageBoxResult.Yes ? "boq" : "new-boq"));
+            Check(prompt?.Contains("Ergänzung") == true && prompt.Contains("Mengenregel") && prompt.Contains("Abbrechen"),
+                "Replacement prompt must explain supplement choices and dependent mapping impact");
+            if (answer == MessageBoxResult.Cancel)
+            {
+                Check(!replaced && TemplateJson.Serialize(editor.Document) == before, "Cancel changed the current source catalog or project supplement");
+            }
+            else if (answer == MessageBoxResult.Yes)
+            {
+                Check(replaced && editor.Document.LvSupplements?.Single() is { IsUnresolved: false }
+                    && editor.Document.LvSupplements.Single().AfterSourceItemId == "replacement-second"
+                    && editor.Document.EffectiveLvEntries.Any(entry => entry.Id == supplementId)
+                    && editor.Document.Mappings.Single().Positions.Any(position => position.LvItemId == supplementId),
+                    "Exact title/item anchors should retain the project supplement and mapping");
+                Check(TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document)).LvSupplements?.Single().Id == supplementId,
+                    "Portable JSON must preserve project-addition identity after a master replacement");
+            }
+            else
+            {
+                Check(replaced && editor.Document.LvSupplements == null
+                    && editor.Document.Mappings.SelectMany(rule => rule.Positions).All(position => position.LvItemId != supplementId)
+                    && editor.Document.EffectiveLvEntries.All(entry => entry.Id != supplementId),
+                    "Choosing discard must remove only supplemental catalog data and dependent mapped position");
+            }
+            if (answer != MessageBoxResult.Cancel)
+                Check(editor.Document.LvCatalog.Source.FileName == "replacement.x82", "Replacement source should be the imported catalog");
+            window.Close();
+        }
+    }
+
+    private static void ReassignUnresolvedSupplementThroughCatalog()
+    {
+        const string supplementId = "BIMassistLV00000000000000000000000000000001";
+        var source = SnapshotFixture(forSupplements: true);
+        var oldTitle = new LvTitleAnchor("boq", "", []);
+        source.LvSupplements = [new(supplementId, oldTitle, "second", "20", "Projektzusatz", "m²", "Zusatz-Langtext")];
+        var position = source.Mappings.Single().Positions.Single();
+        position.LvItemId = supplementId;
+        position.Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 2, Unit = "m²" };
+        var mapping = System.Text.Json.JsonSerializer.Serialize(source.Mappings.Single());
+        const string replacementXml = """
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><BoQ ID="new-boq"><BoQInfo>
+            <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+            <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody>
+            <BoQCtgy ID="other-title" RNoPart="04"><BoQBody><Itemlist><Item ID="other-item" RNoPart="10"><QU>m²</QU></Item></Itemlist></BoQBody></BoQCtgy>
+            <BoQCtgy ID="new-title" RNoPart="07"><BoQBody><Itemlist><Item ID="new-item" RNoPart="10"><QU>m²</QU></Item></Itemlist></BoQBody></BoQCtgy>
+            </BoQBody></BoQ></GAEB>
+            """;
+        using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(replacementXml));
+        var replacement = CatalogReaders.ReadX82(stream, "replacement.x82");
+        var window = new AvaTemplateWindow
+        {
+            PendingPrompt = () => MessageBoxResult.No, LvReplacementPrompt = _ => MessageBoxResult.Yes,
+            ShowInTaskbar = false, Left = -10000, Top = -10000
+        };
+        var editor = Field<TemplateEditor>(window, "editor");
+        try
+        {
+            editor.ImportJson(TemplateJson.Serialize(source));
+            Check(window.ReplaceLvCatalog(replacement), "Expected the replacement catalog to be accepted");
+            var retained = editor.Document.LvSupplements!.Single();
+            Check(retained.IsUnresolved && retained.Id == supplementId && retained.Title.Key == oldTitle.Key
+                && retained.AfterSourceItemId == "second" && editor.Document.EffectiveLvEntries.All(entry => entry.Id != supplementId),
+                "Keep must retain the old placement as unresolved, not infer a replacement anchor");
+            var unresolved = TemplateJson.Serialize(editor.Document);
+            var tree = (TreeView)window.FindName("LvCatalogTree");
+            var tabs = ((DockPanel)window.Content).Children.OfType<TabControl>().Single();
+            tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(tab => tab.Content is DockPanel panel && panel.Children.Contains(tree));
+            window.Show();
+            Row(tree, "unresolved:" + supplementId).IsSelected = true;
+            var edit = (Button)window.FindName("LvSupplementEdit");
+            Check(edit.IsEnabled, "Selecting an unresolved supplement must enable editing for explicit reassignment");
+            ComboBox TargetPicker(LvSupplementEditorWindow child) => ((DockPanel)child.Content).Children.OfType<StackPanel>()
+                .Single().Children.OfType<ComboBox>().Single();
+            void Edit() => edit.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+            DriveEditor(window, Edit, child => Check(TargetPicker(child).SelectedItem == null, "The editor must not preselect a new title"));
+            Check(TemplateJson.Serialize(editor.Document) == unresolved, "Accepting without choosing a title should preserve the unresolved draft and mapping");
+
+            DriveEditor(window, Edit, child =>
+            {
+                var targets = TargetPicker(child);
+                targets.SelectedItem = targets.Items.OfType<LvSupplementTitleChoice>().Single(choice =>
+                    choice.Title.BoqId == "new-boq" && choice.Title.CategoryId == "new-title");
+            });
+            var reassigned = editor.Document.LvSupplements!.Single();
+            Check(!reassigned.IsUnresolved && reassigned.Id == supplementId && reassigned.Title.CategoryId == "new-title"
+                && reassigned.AfterSourceItemId == "", "Reassignment must use only the selected title and preserve the supplement ID");
+            var effective = editor.Document.EffectiveLvEntries.Single(entry => entry.Id == supplementId);
+            Check(effective.BoqId == "new-boq" && effective.Ordinal == "07.20" && effective.Text == retained.Text
+                && effective.Unit == retained.Unit && effective.Description == retained.Description,
+                "Effective LV must contain the same supplement under the chosen title");
+            Check(Row(Row(tree, "category:new-title"), "item:" + supplementId).Tag is CatalogTreeNode { IsUnresolvedLvSupplement: false },
+                "Catalog must show the reassigned supplement under its new title");
+            Check(System.Text.Json.JsonSerializer.Serialize(editor.Document.Mappings.Single()) == mapping,
+                "Reassignment changed the rule, mapped position ID, supplement reference, or quantity");
+        }
+        finally { window.Close(); }
+    }
+
     private static AvaTemplate Fixture()
     {
         var t = new AvaTemplate { ReviewScope = "LV UI regression" };
@@ -55,10 +321,11 @@ internal static class Program
         return t;
     }
 
-    private static AvaTemplate SnapshotFixture(string detail = "<p>Source long text</p>")
+    private static AvaTemplate SnapshotFixture(string detail = "<p>Source long text</p>", bool forSupplements = false)
     {
         var t = Fixture();
-        var xml = "<GAEB xmlns=\"http://www.gaeb.de/GAEB_DA_XML/DA82/3.3\"><BoQ ID=\"boq\"><BoQInfo><Name>LV</Name></BoQInfo><BoQBody><Itemlist><Item ID=\"second\" RNoPart=\"02\"><QU>m²</QU><Description><OutlineText><p>Second</p></OutlineText><DetailTxt>" + detail + "</DetailTxt></Description></Item></Itemlist></BoQBody></BoQ></GAEB>";
+        var breakdown = forSupplements ? "<BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn>" : "";
+        var xml = "<GAEB xmlns=\"http://www.gaeb.de/GAEB_DA_XML/DA82/3.3\"><BoQ ID=\"boq\"><BoQInfo><Name>LV</Name>" + breakdown + "</BoQInfo><BoQBody><Itemlist><Item ID=\"second\" RNoPart=\"02\"><QU>m²</QU><Description><OutlineText><p>Second</p></OutlineText><DetailTxt>" + detail + "</DetailTxt></Description></Item></Itemlist></BoQBody></BoQ></GAEB>";
         using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml));
         t.LvCatalog = CatalogReaders.ReadX82(stream, "source.x82");
         t.Mappings[0].Positions[0].LvItemId = "second";

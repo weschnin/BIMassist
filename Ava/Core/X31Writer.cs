@@ -30,12 +30,12 @@ public static class X31Writer
         if (rows.Count > 9999 * 260) throw new InvalidDataException("REB-Zeilenadressraum überschritten.");
         rows = rows.ToArray();
         var source = LoadSnapshot(template.LvCatalog.Source, out var imported);
-        var entries = template.LvCatalog.Entries.ToArray();
+        var sourceEntries = template.LvCatalog.Entries;
         var knownItems = new HashSet<string>(StringComparer.Ordinal);
         var entriesById = new Dictionary<string, LvEntry>(StringComparer.Ordinal);
         var originals = imported.Entries.ToDictionary(x => x.Id, StringComparer.Ordinal);
-        if (entries.Length != originals.Count) throw new InvalidDataException("LV-Katalog und X82-Snapshot haben unterschiedliche Positionen; bitte das LV erneut importieren.");
-        foreach (var entry in entries)
+        if (sourceEntries.Count != originals.Count) throw new InvalidDataException("LV-Katalog und X82-Snapshot haben unterschiedliche Positionen; bitte das LV erneut importieren.");
+        foreach (var entry in sourceEntries)
         {
             if (entry == null || string.IsNullOrWhiteSpace(entry.Id) || !knownItems.Add(entry.Id) ||
                 !originals.TryGetValue(entry.Id, out var original) || entry.NumberParts == null ||
@@ -45,6 +45,14 @@ public static class X31Writer
                 throw new InvalidDataException("LV-Katalog stimmt nicht mit dem unveränderten X82-Snapshot überein.");
             entriesById.Add(entry.Id, entry);
         }
+        var supplementEntries = PlaceMeasuredSupplements(source, template, rows);
+        foreach (var entry in supplementEntries)
+        {
+            knownItems.Add(entry.Id);
+            entriesById.Add(entry.Id, entry);
+        }
+        IReadOnlyList<LvEntry> entries = supplementEntries.Count == 0 ? sourceEntries
+            : source.Descendants(SourceNs + "Item").Select(item => entriesById[RequiredAttribute(item, "ID")]).ToArray();
         foreach (var row in rows)
         {
             if (row == null || string.IsNullOrWhiteSpace(row.LvItemId) || !knownItems.Contains(row.LvItemId))
@@ -135,15 +143,15 @@ public static class X31Writer
     }
 
     /// <summary>Writes plain measured results only; formula, grouping and review metadata stay in the project run.</summary>
-    public static string SerializeMeasured(AvaTemplate template, IReadOnlyList<AvaQuantityRecord> records, bool useRevitElementId)
+    public static string SerializeMeasured(AvaTemplate template, IReadOnlyList<AvaQuantityRecord> records)
     {
-        return Serialize(template, CreateMeasuredRows(records, useRevitElementId));
+        return Serialize(template, CreateMeasuredRows(records));
     }
 
-    public static void SaveMeasured(string path, AvaTemplate template, IReadOnlyList<AvaQuantityRecord> records,
-        bool useRevitElementId) => Save(path, template, CreateMeasuredRows(records, useRevitElementId));
+    public static void SaveMeasured(string path, AvaTemplate template, IReadOnlyList<AvaQuantityRecord> records) =>
+        Save(path, template, CreateMeasuredRows(records));
 
-    private static QuantityTakeoffRow[] CreateMeasuredRows(IReadOnlyList<AvaQuantityRecord> records, bool useRevitElementId)
+    private static QuantityTakeoffRow[] CreateMeasuredRows(IReadOnlyList<AvaQuantityRecord> records)
     {
         if (records == null) throw new InvalidDataException("Mengenermittlungsdatensätze fehlen.");
         return records.Select(record =>
@@ -151,7 +159,7 @@ public static class X31Writer
             if (record == null) throw new InvalidDataException("Ein Mengenermittlungsdatensatz ist leer.");
             return new QuantityTakeoffRow(record.LvItemId, record.Result, record.Unit, "")
             {
-                RemarkIdentity = useRevitElementId ? RevitIdForMeasuredRemark(record.RevitElementId) : record.BimassistId
+                RemarkIdentity = RevitIdForMeasuredRemark(record.RevitElementId)
             };
         }).ToArray();
     }
@@ -160,10 +168,10 @@ public static class X31Writer
     {
         if (string.IsNullOrEmpty(id) || !id.All(char.IsAsciiDigit)
             || !long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var numeric) || numeric <= 0)
-            throw new InvalidDataException($"Ungültige Revit-ElementID '{id}'. Für den X31-Export bitte BIMassistID wählen.");
+            throw new InvalidDataException($"Ungültige Revit-ElementID '{id}'. X31 wurde nicht erstellt.");
         if (id.Length > RemarkWidth)
             throw new InvalidDataException($"Revit-ElementID '{id}' passt nicht in die {RemarkWidth}-stellige X31-Bemerkung. "
-                + "Keine Kürzung und keine Kommentarzeile: Bitte BIMassistID für den Export wählen.");
+                + "X31 wurde nicht erstellt; die Element-ID wird nicht gekürzt.");
         return id;
     }
 
@@ -194,30 +202,73 @@ public static class X31Writer
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
+    // Both output formats use the same insertion plan derived from the verified original snapshot.
+    // Callers first verify that the original catalog matches the original bytes, before adding any Item.
+    internal static IReadOnlyList<LvEntry> PlaceMeasuredSupplements(XDocument source, AvaTemplate template,
+        IReadOnlyList<QuantityTakeoffRow> rows)
+    {
+        if (template.LvSupplements is not { Count: > 0 } supplements) return [];
+        var measuredIds = rows.Where(row => row != null).Select(row => row.LvItemId).ToHashSet(StringComparer.Ordinal);
+        var selected = supplements.Where(supplement => measuredIds.Contains(supplement.Id)).ToArray();
+        if (selected.Length == 0) return [];
+        var layout = LvSourceLayout.From(template.LvCatalog);
+        var elements = source.Descendants().Where(element => element.Name == SourceNs + "BoQ"
+            || element.Name == SourceNs + "BoQCtgy" || element.Name == SourceNs + "Item")
+            .ToLookup(element => (string?)element.Attribute("ID"), StringComparer.Ordinal);
+        var usedIds = source.Descendants().Attributes("ID").Select(attribute => attribute.Value).ToHashSet(StringComparer.Ordinal);
+        var inserted = new List<LvEntry>(selected.Length);
+        foreach (var group in selected.GroupBy(supplement => supplement.Title.Key))
+        {
+            var title = group.First().Title;
+            var section = elements[title.CategoryId.Length == 0 ? title.BoqId : title.CategoryId].SingleOrDefault();
+            var body = section?.Element(SourceNs + "BoQBody");
+            if (body == null || body.Elements(SourceNs + "BoQCtgy").Any())
+                throw new InvalidDataException("Der Ziel-Titel für LV-Ergänzungen fehlt oder enthält weitere Titel.");
+            var list = body.Element(SourceNs + "Itemlist");
+            if (list == null)
+            {
+                list = new XElement(SourceNs + "Itemlist", body.Nodes());
+                body.ReplaceNodes(list);
+            }
+            foreach (var groupAtAnchor in group.GroupBy(supplement => supplement.AfterSourceItemId, StringComparer.Ordinal))
+            {
+                var previous = groupAtAnchor.Key.Length == 0 ? null : elements[groupAtAnchor.Key].SingleOrDefault();
+                foreach (var supplement in groupAtAnchor)
+                {
+                    if (supplement.IsUnresolved || !layout.CanPlace(supplement))
+                        throw new InvalidDataException("LV-Ergänzung ist nicht eindeutig im Stamm-LV eingeordnet: " + supplement.ToEntry().Ordinal);
+                    if (TemplateValidator.SupplementInputError(supplement) is { } problem) throw new InvalidDataException(problem);
+                    if (!usedIds.Add(supplement.Id)) throw new InvalidDataException("Doppelte LV-Ergänzungs-ID: " + supplement.Id);
+                    var parts = supplement.Number.Split('.');
+                    var item = new XElement(SourceNs + "Item", new XAttribute("ID", supplement.Id), new XAttribute("RNoPart", parts[0]));
+                    if (parts.Length == 2) item.SetAttributeValue("RNoIndex", parts[1]);
+                    item.Add(new XElement(SourceNs + "QU", supplement.Unit));
+                    XElement Paragraph(string text) => new(SourceNs + "p", new XElement(SourceNs + "span", text));
+                    var outline = new XElement(SourceNs + "OutlineText", new XElement(SourceNs + "OutlTxt",
+                        new XElement(SourceNs + "TextOutlTxt", Paragraph(supplement.Text))));
+                    var description = supplement.Description.Length == 0 ? outline : new XElement(SourceNs + "CompleteText",
+                        new XElement(SourceNs + "DetailTxt", new XElement(SourceNs + "Text",
+                            supplement.Description.ReplaceLineEndings("\n").Split('\n').Select(Paragraph))), outline);
+                    item.Add(new XElement(SourceNs + "Description", description));
+                    if (previous != null) previous.AddAfterSelf(item);
+                    else if (list.Elements(SourceNs + "Item").FirstOrDefault() is { } first) first.AddBeforeSelf(item);
+                    else list.Add(item);
+                    previous = item;
+                    inserted.Add(supplement.ToEntry());
+                }
+            }
+        }
+        ValidateHierarchy(source);
+        return inserted;
+    }
+
     private static XElement ValidateHierarchy(XDocument source)
     {
         var boqs = source.Descendants(SourceNs + "BoQ").ToArray();
         if (boqs.Length != 1) throw new InvalidDataException("DA31 unterstützt genau ein Quell-LV pro Export; mehrere BoQs nicht zusammenfassen.");
         var boq = boqs[0];
-        var info = RequiredElement(boq, "BoQInfo");
-        _ = RequiredElement(boq, "BoQBody");
-        var breakdown = info.Elements(SourceNs + "BoQBkdn").ToArray();
-        if (breakdown.Length is < 1 or > 7) throw new InvalidDataException("Originale BoQBkdn fehlt oder ist ungültig; bitte das LV erneut importieren.");
-        var fields = new List<(string Type, int Length, bool Numeric)>();
-        foreach (var field in breakdown)
-        {
-            if (field.Descendants().Any(x => x.Name.Namespace != SourceNs)) throw new InvalidDataException("Fremder Namensraum in BoQBkdn.");
-            var type = RequiredElement(field, "Type").Value;
-            var num = RequiredElement(field, "Num").Value;
-            if (!int.TryParse(RequiredElement(field, "Length").Value, NumberStyles.None, CultureInfo.InvariantCulture, out int length) || length is < 1 or > 14 || num is not ("Yes" or "No"))
-                throw new InvalidDataException("Ungültige originale BoQBkdn-Länge oder Num.");
-            fields.Add((type, length, num == "Yes"));
-        }
-        int itemIndex = fields.FindIndex(x => x.Type == "Item");
-        if (itemIndex < 0 || fields.Count(x => x.Type == "Item") != 1 ||
-            fields.Take(itemIndex).Where((x, i) => x.Type != "BoQLevel" && !(i == 0 && x.Type == "Lot")).Any() ||
-            fields.Skip(itemIndex + 1).Any(x => x.Type != "Index" || x.Length != 1) || fields.Count > itemIndex + 2)
-            throw new InvalidDataException("Ungültige Reihenfolge der originalen BoQBkdn.");
+        _ = LvBoqBreakdown.RequiredElement(boq, "BoQBody");
+        var breakdown = LvBoqBreakdown.Read(boq);
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var node in source.Descendants().Where(x => x.Name.Namespace == SourceNs))
         {
@@ -240,41 +291,25 @@ public static class X31Writer
                 var lists = node.Elements(SourceNs + "Itemlist").ToArray();
                 if (lists.Length > 1 || (lists.Length > 0 && categories.Length > 0)) throw new InvalidDataException("Mehrdeutiger LV-Hauptteil.");
                 var depth = node.Ancestors(SourceNs + "BoQCtgy").Count();
-                if (categories.Length > 0 && depth >= itemIndex) throw new InvalidDataException("LV-Bereich tiefer als originale BoQBkdn.");
-                if (categories.Length > 0) UniqueParts(categories, fields[depth]);
+                if (categories.Length > 0 && depth >= breakdown.ItemDepth) throw new InvalidDataException("LV-Bereich tiefer als originale BoQBkdn.");
+                if (categories.Length > 0) UniqueParts(categories, breakdown.Fields[depth]);
             }
-            if (name == "Itemlist") UniqueParts(node.Elements(SourceNs + "Item"), fields[itemIndex], fields.Count > itemIndex + 1 ? fields[itemIndex + 1] : null);
+            if (name == "Itemlist") UniqueParts(LvBoqBreakdown.NumberedPositions(node), breakdown.Fields[breakdown.ItemDepth], breakdown.Index);
             if (name == "BoQCtgy" && node.Elements(SourceNs + "BoQBody").Count() > 1) throw new InvalidDataException("Mehrere Hauptteile eines LV-Bereichs.");
         }
         return boq;
     }
-    private static void UniqueParts(IEnumerable<XElement> nodes, (string Type, int Length, bool Numeric) field, (string Type, int Length, bool Numeric)? index = null)
+    private static void UniqueParts(IEnumerable<XElement> nodes, LvBoqBreakdown.Field field, LvBoqBreakdown.Field? index = null)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var node in nodes)
         {
             var part = RequiredAttribute(node, "RNoPart");
-            var canonical = CheckPart(part, field);
-            var suffix = (string?)node.Attribute("RNoIndex");
-            if (suffix != null)
-            {
-                if (index == null) throw new InvalidDataException("RNoIndex ohne originale Index-Gliederung.");
-                canonical += "." + CheckPart(suffix, index.Value);
-            }
+            var canonical = LvBoqBreakdown.CanonicalNumber(part, field, (string?)node.Attribute("RNoIndex"), index);
             if (!keys.Add(canonical)) throw new InvalidDataException("Doppelte semantische Teil-OZ: " + part);
         }
     }
-    private static string CheckPart(string part, (string Type, int Length, bool Numeric) field)
-    {
-        if (part.Length > field.Length || part.Any(c => field.Numeric ? c is < '0' or > '9' : !(c is >= '0' and <= '9' or >= 'A' and <= 'Z' or >= 'a' and <= 'z' or '_')))
-            throw new InvalidDataException("Teil-OZ passt nicht zur originalen BoQBkdn: " + part);
-        return field.Numeric ? part.TrimStart('0') : part;
-    }
-    private static XElement RequiredElement(XElement parent, string name)
-    {
-        var matches = parent.Elements(SourceNs + name).ToArray();
-        return matches.Length == 1 ? matches[0] : throw new InvalidDataException("Fehlendes oder doppeltes " + name + " im X82-Snapshot.");
-    }
+
     private static string RequiredAttribute(XElement element, string name) =>
         (string?)element.Attribute(name) is { Length: > 0 } value && value == value.Trim() ? value : throw new InvalidDataException("Fehlendes oder ungültiges " + name + ".");
 

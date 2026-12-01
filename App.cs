@@ -1,6 +1,7 @@
 ﻿using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Events;
 using BIMassist.Commands;
+using BIMassist.Ava.Revit;
 using BIMassist.Ava.Views;
 using BIMassist.Core;
 using BIMassist.Helpers;
@@ -351,6 +352,12 @@ namespace BIMassist
                 DisposeMetadataViewModel();
             }
             catch { }
+
+            try
+            {
+                AvaQuantityRunWindowHost.CloseForShutdown();
+            }
+            catch { } // The general window sweep must still run if the AVA close fails.
 
             try
             {

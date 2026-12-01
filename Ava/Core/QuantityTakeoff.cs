@@ -45,6 +45,7 @@ public static class QuantityTakeoff
     {
         TemplateEditor.EnsureValid(template);
         if (template.Mappings.Count == 0) throw new InvalidDataException("At least one mapping is required for takeoff.");
+        var lvById = template.EffectiveLvEntries.ToDictionary(lv => lv.Id, StringComparer.Ordinal);
         var rows = new List<TakeoffLine>();
         var errors = new List<TakeoffIssue>();
         var skipped = new List<TakeoffSkip>();
@@ -155,7 +156,7 @@ public static class QuantityTakeoff
                     }
                     catch (Exception ex) when (ex is InvalidDataException or OverflowException)
                     {
-                        Issue(new(element.Id, $"Element {element.Id}; {RuleContext(template, rule)}; Condition {condition}:\n{ex.Message}"));
+                        Issue(new(element.Id, $"Element {element.Id}; {RuleContext(lvById, rule)}; Condition {condition}:\n{ex.Message}"));
                         matches.Add(false);
                         conditionFailed = true;
                     }
@@ -163,7 +164,7 @@ public static class QuantityTakeoff
                 bool applies = !conditionFailed && MatchesConditionExpression(rule.Conditions, matches);
                 if (!applies)
                 {
-                    if (!conditionFailed) conditionReasons.Add($"{RuleContext(template, rule)}: " + string.Join("; ", failedConditions.Take(4)));
+                    if (!conditionFailed) conditionReasons.Add($"{RuleContext(lvById, rule)}: " + string.Join("; ", failedConditions.Take(4)));
                     continue;
                 }
                 // Matching rules and sibling positions are intentionally independent and additive.
@@ -171,13 +172,14 @@ public static class QuantityTakeoff
                 {
                     try
                     {
-                        var lv = template.LvCatalog.Entries.Single(item => item.Id == position.LvItemId);
+                        if (!lvById.TryGetValue(position.LvItemId, out var lv))
+                            throw new InvalidDataException("Die zugeordnete LV-Ergänzung ist nicht eingeordnet.");
                         rows.Add(CalculateLine(element.Id, element.SourceIdentity, rule.Id, position, lv.Unit, Read,
                             element.ElementUniqueId, element.FamilyName, element.TypeName));
                     }
                     catch (Exception ex) when (ex is InvalidDataException or OverflowException)
                     {
-                        Issue(new(element.Id, $"Element {element.Id}; {RuleContext(template, rule, position)}; Position {position.Id}:\n{ex.Message}"));
+                        Issue(new(element.Id, $"Element {element.Id}; {RuleContext(lvById, rule, position)}; Position {position.Id}:\n{ex.Message}"));
                     }
                 }
             }
@@ -207,11 +209,11 @@ public static class QuantityTakeoff
         return anyGroup | currentAndGroup;
     }
 
-    private static string RuleContext(AvaTemplate template, MappingRule rule, MappingPosition? position = null)
+    private static string RuleContext(IReadOnlyDictionary<string, LvEntry> lvById, MappingRule rule, MappingPosition? position = null)
     {
         var ids = (position == null ? rule.Positions : new[] { position }.AsEnumerable())
             .Select(p => p.LvItemId).Distinct(StringComparer.Ordinal).ToList();
-        var ordinals = ids.Take(6).Select(id => template.LvCatalog.Entries.Single(lv => lv.Id == id).Ordinal);
+        var ordinals = ids.Take(6).Select(id => lvById.TryGetValue(id, out var lv) ? lv.Ordinal : "nicht eingeordnet (" + id + ")");
         return $"BGK {rule.BgkKey} / Typ {rule.TypeNumber}; LV {string.Join(", ", ordinals)}"
             + (ids.Count > 6 ? $" (+{ids.Count - 6} weitere)" : "") + $"; Rule {rule.Id}";
     }

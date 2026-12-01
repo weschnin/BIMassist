@@ -14,12 +14,20 @@ internal static class AvaQuantityRunWindowHost
 {
     private static AvaQuantityRunWindow? currentWindow;
     private static AvaX31ReviewCommand.X31ReviewExternalEventHandler? currentHandler;
+    internal static bool IsShuttingDown { get; private set; }
+
+    internal static void CloseForShutdown()
+    {
+        IsShuttingDown = true;
+        currentWindow?.Close();
+    }
 
     public static void Show(UIApplication application, Document document, AvaQuantityRun run)
     {
         ArgumentNullException.ThrowIfNull(application);
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(run);
+        if (IsShuttingDown) return;
         if (currentWindow != null && currentHandler?.IsForDocument(document) == true)
         {
             currentHandler.UpdateRun(run);
@@ -42,7 +50,7 @@ internal static class AvaQuantityRunWindowHost
             var settings = AvaQuantityViewSettingsStorage.Load(document);
             settingsSession = new AvaQuantityViewSettingsSession(document, message =>
             {
-                if (message == AvaQuantityViewSettingsSession.SavedMessage) return;
+                if (IsShuttingDown || message == AvaQuantityViewSettingsSession.SavedMessage) return;
                 if (window?.IsVisible == true) window.ShowStatus(message);
                 else System.Windows.MessageBox.Show(message, "AVA – Fenster-Einstellungen",
                     System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
@@ -50,24 +58,27 @@ internal static class AvaQuantityRunWindowHost
             window = new AvaQuantityRunWindow(run, [],
                 (elementIds, isolate) => Post(() =>
                     handler.SetRequest(new X31SelectionPlan(elementIds, SelectionIncomplete: false), isolate)),
-                (useRevitElementId, _) => Post(() => handler.SetX31Request(useRevitElementId)),
+                () => Post(handler.SetX31Request),
                 () => Post(handler.SetX82Request), _ => { }, visibleOnly => Post(() => handler.SetRecalculateRequest(visibleOnly)),
                 actionsEnabled: true,
                 selectionActionsEnabled: true, x31ExportEnabled: true, x82ExportEnabled: true,
                 settings: settings, postSettings: state =>
                 {
+                    if (IsShuttingDown) return;
                     try { settingsSession.Queue(state); }
                     catch (Exception ex) { window?.ShowStatus("Fenster-Einstellungen konnten nicht vorgemerkt werden: " + ex.Message); }
                 },
                 postMissing: isolate => Post(() => handler.SetMissingRequest(isolate)),
                 postExcel: table => Post(() => handler.SetExcelRequest(table)),
                 openX31Viewer: () => fileViewers?.OpenX31(),
-                openX82Viewer: () => fileViewers?.OpenX82());
+                openX82Viewer: () => fileViewers?.OpenX82(),
+                openTemplate: () => Post(handler.SetTemplateRequest));
             fileViewers = new AvaFileViewerSession(window, window.ShowStatus,
                 templateSnapshot: () => window.CurrentRun.TemplateJson);
             handler.RunWindow = window;
             void Post(Action setRequest)
             {
+                if (IsShuttingDown || handler.RunWindow == null) return;
                 var queued = false;
                 try
                 {

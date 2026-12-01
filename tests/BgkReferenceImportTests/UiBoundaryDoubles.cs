@@ -11,7 +11,16 @@ namespace Autodesk.Revit.UI
     public enum ExternalEventRequest { Accepted, Pending, Denied, TimedOut }
     public interface IExternalCommand { Result Execute(ExternalCommandData data, ref string message, ElementSet elements); }
     public sealed class ExternalCommandData { public UIApplication Application = new(); }
-    public sealed class UIDocument(Document document) { public Document Document => document; }
+    public sealed class UIDocument(Document document)
+    {
+        public Document Document => document;
+        public UiSelection Selection { get; } = new();
+    }
+    public sealed class UiSelection
+    {
+        public ElementId[] Ids = [];
+        public ICollection<ElementId> GetElementIds() { ApiContext.Require(); return Ids; }
+    }
     public sealed class Application { public List<Document> Documents = []; }
     public sealed class UIApplication
     {

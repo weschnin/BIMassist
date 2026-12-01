@@ -79,6 +79,11 @@ public sealed class Parameter(string name, ForgeTypeId spec, object? value, Stor
 {
     private ElementId id = new(10);
     private bool hasValue = value != null;
+    private object? currentValue = value;
+    public bool IsReadOnly { get; set; }
+    public int SetCalls { get; private set; }
+    public bool RejectSet { get; set; }
+    public Document? Document { get; set; }
     public Exception? IdentityError { get; init; }
     public Exception? ValueStateError { get; init; }
     public Exception? ReadError { get; init; }
@@ -97,9 +102,23 @@ public sealed class Parameter(string name, ForgeTypeId spec, object? value, Stor
     public bool IsShared => guid != Guid.Empty;
     public Guid GUID => guid;
     public StorageType StorageType { get; } = storage;
-    public string? AsString() => ReadError is { } error ? throw error : (string?)value;
-    public int AsInteger() => (int)value!;
-    public double AsDouble() => ReadError is { } error ? throw error : (double)value!;
+    public string? AsString() => ReadError is { } error ? throw error : (string?)currentValue;
+    public int AsInteger() => currentValue is int number ? number : 0;
+    public double AsDouble() => ReadError is { } error ? throw error : currentValue is double number ? number : 0d;
+    public bool Set(int number) => SetValue(number);
+    public bool Set(double number) => SetValue(number);
+    public void ReplaceValue(object? newValue) { currentValue = newValue; hasValue = newValue != null; }
+    private bool SetValue(object number)
+    {
+        SetCalls++;
+        if (Document is not { IsModifiable: true } || IsReadOnly) throw new InvalidOperationException("Parameter is not writable.");
+        if (RejectSet) return false;
+        var priorValue = currentValue;
+        var priorHasValue = hasValue;
+        Document.RegisterRollback?.Invoke(() => { currentValue = priorValue; hasValue = priorHasValue; });
+        ReplaceValue(number);
+        return true;
+    }
 }
 public sealed record ElementId(long Value);
 public sealed record ModelPath(string UserVisiblePath);
@@ -109,6 +128,7 @@ public static class ModelPathUtils
 }
 public class Element
 {
+    public Document Document { get; set; } = null!;
     public ElementId Id { get; set; } = new(1);
     public string UniqueId { get; set; } = "test-unique-id";
     public string Name { get; set; } = "TestType";
@@ -119,7 +139,12 @@ public class Element
     public HashSet<long> HiddenInViews { get; } = [];
     public List<Parameter> Parameters { get; } = [];
     public Dictionary<BuiltInParameter, Parameter> BuiltIns { get; } = [];
-    public Parameter? get_Parameter(Guid guid) => Parameters.SingleOrDefault(p => p.IsShared && p.GUID == guid);
+    public Parameter? get_Parameter(Guid guid)
+    {
+        var parameter = Parameters.SingleOrDefault(p => p.IsShared && p.GUID == guid);
+        if (parameter != null) parameter.Document = Document;
+        return parameter;
+    }
     public Parameter? get_Parameter(BuiltInParameter id) => BuiltIns.GetValueOrDefault(id);
     public IList<Parameter> GetParameters(string name) => Parameters.Concat(BuiltIns.Values).Where(p => p.Definition.Name == name).ToList();
     public ElementId GetTypeId() => TypeId;
@@ -143,12 +168,17 @@ public sealed class Document
     public string PathName { get; set; } = "";
     public string Title { get; set; } = "Unsaved project";
     public bool IsFamilyDocument { get; set; }
+    public bool IsValidObject { get; set; } = true;
+    public bool IsLinked { get; set; }
+    public bool IsReadOnly { get; set; }
     public bool IsModifiable { get; set; }
+    public Action<Action>? RegisterRollback { get; set; }
     public Units ProjectUnits { get; } = new();
     public Units GetUnits() => ProjectUnits;
     public int CollectionPasses { get; set; }
     public List<Element> Elements { get; } = [];
-    public Element? GetElement(ElementId id) => Elements.SingleOrDefault(e => e.Id == id);
+    public Element? GetElement(ElementId id) => Elements.Where(e => e.Id == id).Select(Attach).SingleOrDefault();
+    internal Element Attach(Element element) { element.Document ??= this; return element; }
 }
 public sealed class View : Element
 {
@@ -176,7 +206,8 @@ public sealed class FilteredElementCollector : IEnumerable<Element>, IDisposable
     public IEnumerator<Element> GetEnumerator()
     {
         document.CollectionPasses++;
-        return document.Elements.Where(e => e is not ElementType && (viewId == null || e.VisibleInViews.Contains(viewId.Value))).GetEnumerator();
+        return document.Elements.Where(e => e is not ElementType && (viewId == null || e.VisibleInViews.Contains(viewId.Value)))
+            .Select(document.Attach).GetEnumerator();
     }
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     public void Dispose() { }

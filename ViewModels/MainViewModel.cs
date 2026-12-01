@@ -85,6 +85,7 @@ namespace BIMassist
         private ExternalEvent _textEvent;
         private Bgk3DTextExternalEventHandler _textHandler;
         private BgkReferenceImportSession _referenceImport;
+        private readonly BgkClearSelectionSession _clearBgk;
         private int _selectedTypCount;
         public int SelectedTypCount
         {
@@ -375,6 +376,7 @@ namespace BIMassist
         public ICommand SendValues { get; }
         public ICommand Generate3DText { get; }
         public ICommand ImportBgkFromReference { get; }
+        public ICommand ClearSelectedBgk { get; }
 
         public ICommand LoadOwnDataFromConfiguredPathCommand { get; }
         public ICommand CloseSettingsWindow { get; }
@@ -402,10 +404,15 @@ namespace BIMassist
             _assignHandler = new BgkAssignExternalEventHandler();
             _assignHandler.Report = message => ShowStatus(message, 30000);
             _assignEvent = ExternalEvent.Create(_assignHandler);
+            _clearBgk = new BgkClearSelectionSession(uiapp, message => ShowStatus(message, 30000));
             _selectionApp = uiapp;
             _selectionApp.SelectionChanged += OnRevitSelectionChanged;
-            if (doc != null && !doc.IsFamilyDocument)
-                _projectSelection.Update(doc, uidoc.Selection.GetElementIds(), false);
+            if (uidoc != null && doc != null && !doc.IsFamilyDocument)
+            {
+                var ids = uidoc.Selection.GetElementIds();
+                _clearBgk.CaptureSelection(doc, ids);
+                _projectSelection.Update(doc, ids, false);
+            }
             _textHandler = new Bgk3DTextExternalEventHandler { Report = message => ShowStatus(message, 30000) };
             _textEvent = ExternalEvent.Create(_textHandler);
             _referenceImport = new BgkReferenceImportSession(uiapp, message => ShowStatus(message, 30000));
@@ -460,10 +467,12 @@ namespace BIMassist
             SendValues = new RelayCommands<Typmarkierung>(SendValuesExecute);
             Generate3DText = new RelayCommands<IList>(Generate3DTextExecute);
             ImportBgkFromReference = new RelayCommand(() => _referenceImport.Queue(doc));
+            ClearSelectedBgk = new RelayCommand(_clearBgk.Queue);
         }
 
         public void DisposeEvents()
         {
+            _clearBgk.Close();
             _referenceImport.Close();
             if (_selectionApp != null)
             {
@@ -484,10 +493,12 @@ namespace BIMassist
             Document selectedDocument = e.GetDocument();
             if (selectedDocument == null || selectedDocument.IsFamilyDocument)
             {
+                _clearBgk.CaptureSelection(null, []);
                 _projectSelection.Clear();
                 return;
             }
             ElementId[] selectedIds = e.GetSelectedElements().ToArray();
+            _clearBgk.CaptureSelection(selectedDocument, selectedIds);
             if (selectedIds.Length > 0)
             {
                 _projectSelection.Update(selectedDocument, selectedIds, false);
@@ -595,11 +606,18 @@ namespace BIMassist
             uiapp = currentApp;
             uidoc = uiapp.ActiveUIDocument;
             doc = uidoc?.Document;
-            if (doc == null || doc.IsFamilyDocument)
+            if (uidoc == null || doc == null || doc.IsFamilyDocument)
+            {
+                _clearBgk.CaptureSelection(null, []);
                 _projectSelection.Clear();
+            }
             else
-                _projectSelection.Update(doc, uidoc.Selection.GetElementIds(),
+            {
+                var ids = uidoc.Selection.GetElementIds();
+                _clearBgk.CaptureSelection(doc, ids);
+                _projectSelection.Update(doc, ids,
                     BGKManagerPaneProvider.BGKManagerCtrlInstance?.IsKeyboardFocusWithin == true);
+            }
             _suspendChangeTracking = true;
             try
             {

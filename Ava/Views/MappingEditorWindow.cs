@@ -182,7 +182,7 @@ internal sealed class MappingEditorWindow : Window
     }
     internal int AddPositions(IEnumerable<string> lvItemIds)
     {
-        var knownIds = template.LvCatalog.Entries.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+        var knownIds = template.EffectiveLvEntries.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         var existingIds = draft.Positions.Select(position => position.LvItemId).ToHashSet(StringComparer.Ordinal);
         int added = 0;
         foreach (var id in lvItemIds.Distinct(StringComparer.Ordinal))
@@ -200,9 +200,10 @@ internal sealed class MappingEditorWindow : Window
         if (dialog.ShowDialog() != true) return;
         var existingIds = draft.Positions.Select(position => position.LvItemId).ToHashSet(StringComparer.Ordinal);
         if (AddPositions(dialog.SelectedPositionIds) == 0) return;
+        var lvById = template.EffectiveLvEntries.ToDictionary(item => item.Id, StringComparer.Ordinal);
         foreach (var added in draft.Positions.Where(position => !existingIds.Contains(position.LvItemId)).ToArray())
         {
-            var lv = template.LvCatalog.Entries.Single(item => item.Id == added.LvItemId);
+            var lv = lvById[added.LvItemId];
             // The default exists only in the editor until accepted; cancelling keeps this position unquantified.
             var initial = new MappingPosition { Id = added.Id, LvItemId = added.LvItemId,
                 Quantity = new QuantitySource { Kind = QuantityKind.Constant, Source = null, ConstantValue = 1, Unit = lv.Unit } };
@@ -213,10 +214,18 @@ internal sealed class MappingEditorWindow : Window
         }
     }
     internal void RemovePosition(Guid id) { draft.Positions.RemoveAll(p => p.Id == id); RefreshPositions(); }
-    private void RefreshPositions() => positions.ItemsSource = draft.Positions.Select(p => {
-        var lv = template.LvCatalog.Entries.FirstOrDefault(l => l.Id == p.LvItemId);
-        return new PositionRow(p, lv?.Ordinal ?? p.LvItemId, lv?.Text ?? "", p.Quantity?.ToString() ?? "Menge noch offen");
-    }).ToList();
+    private void RefreshPositions()
+    {
+        var lvById = template.EffectiveLvEntries.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        var supplements = (template.LvSupplements ?? []).ToDictionary(s => s.Id, StringComparer.Ordinal);
+        positions.ItemsSource = draft.Positions.Select(p => {
+            var lv = lvById.GetValueOrDefault(p.LvItemId);
+            var supplement = supplements.GetValueOrDefault(p.LvItemId);
+            string text = lv?.Text ?? supplement?.Text ?? "";
+            if (supplement != null) text += supplement.IsUnresolved ? " — Projekt-Ergänzung (nicht eingeordnet)" : " — Projekt-Ergänzung";
+            return new PositionRow(p, lv?.Ordinal ?? supplement?.ToEntry().Ordinal ?? p.LvItemId, text, p.Quantity?.ToString() ?? "Menge noch offen");
+        }).ToList();
+    }
     internal MappingRule BuildRule()
     {
         if (string.IsNullOrWhiteSpace(selectedBgkKey) || string.IsNullOrWhiteSpace(selectedTypeNumber))

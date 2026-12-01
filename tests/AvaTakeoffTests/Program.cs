@@ -6,6 +6,39 @@ internal static class Program
     private static void Main()
     {
         BgkReferenceTransferTests.Run();
+        Test("portable LV supplements feed exact mapping, takeoff and run snapshots without changing the imported catalog", () =>
+        {
+            var template = Template();
+            using var source = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("""
+                <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><BoQ ID="boq"><BoQInfo>
+                  <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+                  <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody>
+                  <BoQCtgy ID="title1" RNoPart="01"><BoQBody><Itemlist><Item ID="lv1" RNoPart="0010"><QU>St</QU></Item><Item ID="lv2" RNoPart="0030"><QU>St</QU></Item></Itemlist></BoQBody></BoQCtgy>
+                </BoQBody></BoQ></GAEB>
+                """));
+            template.LvCatalog = CatalogReaders.ReadX82(source, "master.x82");
+            var legacyJson = TemplateJson.Serialize(template);
+            Equal(legacyJson, TemplateJson.Serialize(TemplateJson.Deserialize(legacyJson)));
+            var payload = System.Text.Json.Nodes.JsonNode.Parse(legacyJson)!.AsObject();
+            const string id = "BIMassistLV0123456789abcdef0123456789abcdef";
+            payload["LvSupplements"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                [{"Id":"BIMassistLV0123456789abcdef0123456789abcdef","Title":{"BoqId":"boq","CategoryId":"title1","NumberParts":["01"]},"AfterSourceItemId":"lv1","Number":"0020","Text":"Zusatz","Unit":"St","Description":"A\n\nB"}]
+                """);
+            payload["Mappings"]![0]!["Positions"]![0]!["LvItemId"] = id;
+            var editor = new TemplateEditor();
+            editor.ImportJson(payload.ToJsonString());
+            var loaded = editor.Document;
+            Equal(template.LvCatalog.Source, loaded.LvCatalog.Source);
+            Equal("lv1,lv2", string.Join(",", loaded.LvCatalog.Entries.Select(item => item.Id)));
+            var takeoff = QuantityTakeoff.Calculate(loaded, [Element("42", loaded)]);
+            Equal(id, takeoff.Rows.Single().LvItemId);
+            Equal(2m, takeoff.Rows.Single().Value);
+            var run = AvaQuantityRunFactory.Create(loaded, takeoff, "Projekt", "", "Gesamtes Modell", Guid.NewGuid(), DateTimeOffset.UnixEpoch);
+            Equal("01.0020", run.Records.Single().Ordinal);
+            Equal("Zusatz", run.Records.Single().Kurztext);
+            Contains("LvSupplements", TemplateJson.Serialize(TemplateJson.Deserialize(run.TemplateJson)));
+            Reject<InvalidDataException>(() => editor.ReplaceLv(template.LvCatalog));
+        });
         Test("factory captures immutable independent per-element grouping snapshots and legacy JSON", GroupingSnapshotTests.FactoryCopiesIndependentSnapshots);
         Test("codec validates grouping dictionaries, labels and values without rejecting empty values", GroupingSnapshotTests.CodecRejectsInvalidSnapshots);
         Test("measured run JSON round-trips every stored field and rejects unsupported schemas", () =>

@@ -66,6 +66,30 @@ public static class TemplateValidator
         Unique(template.LvCatalog.Entries.Select(l => l.BoqId + "\0" + l.Ordinal), "LV-OZ");
         foreach (var lv in template.LvCatalog.Entries)
             if (lv.NumberParts.Count == 0 || lv.NumberParts.Any(string.IsNullOrWhiteSpace) || string.Join(".", lv.NumberParts) != lv.Ordinal || string.IsNullOrWhiteSpace(lv.BoqId)) Error("LV_SNAPSHOT", lv.Id, "OZ-Teile oder BoQ-ID sind ungültig.");
+        var supplements = template.LvSupplements ?? [];
+        var layout = supplements.Count == 0 ? null : LvSourceLayout.From(template.LvCatalog);
+        var masterIds = template.LvCatalog.Entries.Select(l => l.Id).ToHashSet(StringComparer.Ordinal);
+        var placed = new HashSet<(string Title, string Number)>();
+        var unresolvedIds = new HashSet<string>(StringComparer.Ordinal);
+        Unique(template.LvCatalog.Entries.Select(l => l.Id).Concat(supplements.Select(s => s.Id)), "LV-Positionsschlüssel");
+        foreach (var supplement in supplements)
+        {
+            var lv = supplement.ToEntry();
+            var path = "LV-Ergänzung " + lv.Ordinal;
+            var problem = SupplementInputError(supplement);
+            if (problem != null) Error("LV_SUPPLEMENT", path, problem);
+            if (supplement.IsUnresolved)
+            {
+                unresolvedIds.Add(supplement.Id);
+                Warn("LV_SUPPLEMENT_UNRESOLVED", path, "Nicht eingeordnet. Daten und Zuordnungen bleiben erhalten; diese Ergänzung wird nicht gemessen oder exportiert.");
+            }
+            else if (!masterIds.Contains(supplement.Id) && layout!.XmlIds.Contains(supplement.Id))
+                Error("LV_SUPPLEMENT", path, "Projekt-ID kollidiert mit einer ID in der LV-Quelle.");
+            else if (problem == null && layout!.CheckPlacement(supplement, placed) is { } placementError)
+                Error(placementError.Code, path, placementError.Message);
+        }
+        var lvById = LvSourceLayout.EffectiveEntries(template.LvCatalog, template.LvSupplements, layout)
+            .ToLookup(l => l.Id, StringComparer.Ordinal);
         Unique(template.ParameterCatalog.Entries.Select(p => p.Guid.ToString()), "Parameterkatalog");
         foreach (var p in template.ParameterCatalog.Entries) if (p.Guid == Guid.Empty || string.IsNullOrWhiteSpace(p.Name) || string.IsNullOrWhiteSpace(p.Spec)) Error("PARAMETER_DEFINITION", "Parameterkatalog", "Unvollständige Definition.");
         Unique(template.Mappings.Select(m => m.Id.ToString()), "Regeln");
@@ -109,8 +133,10 @@ public static class TemplateValidator
             {
                 path = groupPath + " / Position " + position.Id;
                 if (position.Id == Guid.Empty) Error("POSITION_ID", path, "Positions-ID fehlt.");
-                var lv = template.LvCatalog.Entries.FirstOrDefault(l => l.Id == position.LvItemId);
-                if (lv == null) Error("LV_REFERENCE", path, "LV-ID nicht im Katalog: " + position.LvItemId);
+                var lv = lvById[position.LvItemId].FirstOrDefault();
+                if (lv == null && unresolvedIds.Contains(position.LvItemId))
+                    Warn("LV_SUPPLEMENT_MAPPING_UNRESOLVED", path, "Zuordnung verweist auf eine nicht eingeordnete LV-Ergänzung; vor der Mengenermittlung einordnen oder Zuordnung ändern.");
+                else if (lv == null) Error("LV_REFERENCE", path, "LV-ID nicht im Katalog: " + position.LvItemId);
                 else path += " / OZ " + lv.Ordinal + " — " + lv.Text;
                 if (position.Quantity is { } quantity)
                 {
@@ -188,6 +214,29 @@ public static class TemplateValidator
         if (template.Mappings.Count == 0) Warn("NO_MAPPINGS", "Profil", "Noch keine Zuordnungen.");
         return result;
     }
+
+    internal static string? SupplementInputError(LvSupplement supplement)
+    {
+        static bool ValidPart(string value, int maxLength) => value.Length > 0 && value.Length <= maxLength
+            && value.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_');
+        var parts = supplement.Number.Split('.');
+        if (parts.Length is < 1 or > 2 || !ValidPart(parts[0], 14) || parts.Length == 2 && !ValidPart(parts[1], 1))
+            return "Für die Teil-OZ sind 1–14 Buchstaben, Ziffern oder Unterstriche zulässig; optional folgt ein Punkt mit einem einstelligen Index.";
+        if (string.IsNullOrWhiteSpace(supplement.Title.BoqId) || supplement.Title.NumberParts.Any(p => !ValidPart(p, 14)))
+            return "Die LV-Titelkennung oder der Titel-OZ-Pfad ist ungültig.";
+        if (string.IsNullOrWhiteSpace(supplement.Text) || supplement.Text.Any(char.IsControl))
+            return "Ein einzeiliger Kurztext ist erforderlich.";
+        if (string.IsNullOrWhiteSpace(supplement.Unit) || supplement.Unit.Length > 4 || supplement.Unit.Any(char.IsWhiteSpace))
+            return "Eine Einheit mit höchstens vier Zeichen ohne Leerzeichen ist erforderlich.";
+        try
+        {
+            System.Xml.XmlConvert.VerifyNCName(supplement.Id);
+            foreach (var value in new[] { supplement.Title.BoqId, supplement.Title.CategoryId, supplement.AfterSourceItemId,
+                supplement.Text, supplement.Unit, supplement.Description }) System.Xml.XmlConvert.VerifyXmlChars(value);
+        }
+        catch (System.Xml.XmlException) { return "Die Ergänzung enthält eine ungültige ID oder für GAEB-XML unzulässige Zeichen."; }
+        return null;
+    }
 }
 
 public sealed record ChecklistEntry(string Kind, string AppliesTo, string Requirement);
@@ -203,6 +252,7 @@ public static class ChecklistBuilder
             new("Lesbarkeit", "Alle erforderlichen Parameter", "GUID bzw. eindeutigen Namen, Spezifikation und Instanz-/Typ-Geltung prüfen. Formelgesteuert / schreibgeschützt ist zum Lesen zulässig; Definition im TXT beweist keine Modellbindung."),
             new("Abdeckung", "Alle identifizierten Elemente im Prüfumfang", "Fehlende Zuordnung und mehrere passende Regeln getrennt prüfen. Keine automatische Zuordnung aus ähnlichen Nummern; keine Priorität oder implizite Else-Regel.")
         };
+        var lvById = template.EffectiveLvEntries.ToLookup(l => l.Id, StringComparer.Ordinal);
         foreach (var rule in template.Mappings)
         {
             var groupContext = $"{rule.BgkKey} / {rule.TypeNumber} (Gruppe {rule.Id})";
@@ -213,7 +263,7 @@ public static class ChecklistBuilder
                     + ". UND bindet stärker als ODER. Fehlender / ungültiger Eingang = Fehler (nicht auswertbar), auch wenn ein anderer Zweig zutrifft."));
             foreach (var position in rule.Positions)
             {
-                var lv = template.LvCatalog.Entries.FirstOrDefault(l => l.Id == position.LvItemId);
+                var lv = lvById[position.LvItemId].FirstOrDefault();
                 var context = $"{groupContext} → {lv?.Ordinal ?? position.LvItemId} (Position {position.Id})";
                 checks.Add(new("Zuordnung", context, "LV-ID, OZ und Einheit gegen Snapshot prüfen: " + position.LvItemId + " | " + lv?.Unit));
                 var requirement = position.Quantity switch

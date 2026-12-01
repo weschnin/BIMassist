@@ -8,52 +8,94 @@ namespace Autodesk.Revit.Attributes
 namespace Autodesk.Revit.DB
 {
     public sealed class ElementSet { }
-    public enum TransactionStatus { Started, Committed, RolledBack }
+    public enum TransactionStatus { Uninitialized, Started, Committed, RolledBack, Pending }
+    public enum FailureProcessingResult { Continue, ProceedWithRollBack }
+    public interface IFailuresPreprocessor { FailureProcessingResult PreprocessFailures(FailuresAccessor accessor); }
+    public sealed class FailureMessageAccessor(string description) { public string GetDescriptionText() => description; }
+    public sealed class FailuresAccessor(IList<FailureMessageAccessor> failures) { public IList<FailureMessageAccessor> GetFailureMessages() => failures; }
     public sealed class FailureHandlingOptions
     {
         public bool ForcedModalHandling { get; private set; }
+        public IFailuresPreprocessor? Preprocessor { get; private set; }
         public FailureHandlingOptions SetForcedModalHandling(bool value) { ForcedModalHandling = value; return this; }
+        public FailureHandlingOptions SetFailuresPreprocessor(IFailuresPreprocessor value) { Preprocessor = value; return this; }
+        public FailureHandlingOptions SetClearAfterRollback(bool value) => this;
     }
     public sealed class Transaction(Autodesk.Revit.DB.Document document, string name) : IDisposable
     {
         public static int StartCount { get; private set; }
         public static bool LastCommitForcedModal { get; private set; }
         public static TransactionStatus NextCommitStatus { get; set; } = TransactionStatus.Committed;
+        public static Func<Transaction, TransactionStatus>? CommitOutcome { get; set; }
+        public static Action<Transaction>? AfterCommit { get; set; }
+        public static Action<Transaction>? AfterStart { get; set; }
+        public static string? NextFailureMessage { get; set; }
+        public static int PendingDisposeAttempts { get; private set; }
+        public static int DisposeCount { get; private set; }
         internal static Transaction? Current { get; private set; }
+        private TransactionStatus status;
         private FailureHandlingOptions options = new();
         private Action? rollback;
         public string Name { get; } = name;
         public FailureHandlingOptions GetFailureHandlingOptions() => options;
         public void SetFailureHandlingOptions(FailureHandlingOptions value) { options = value; }
         internal void OnRollback(Action restore) { rollback += restore; }
+        public TransactionStatus GetStatus() => status;
         public TransactionStatus Start()
         {
             if (document.IsModifiable) throw new InvalidOperationException("Nested storage transaction");
             StartCount++;
             document.IsModifiable = true;
+            document.RegisterRollback = OnRollback;
             Current = this;
-            return TransactionStatus.Started;
+            status = TransactionStatus.Started;
+            AfterStart?.Invoke(this);
+            return status;
         }
         public TransactionStatus Commit()
         {
             LastCommitForcedModal = options.ForcedModalHandling;
-            var status = NextCommitStatus;
+            status = CommitOutcome?.Invoke(this) ?? NextCommitStatus;
+            if (NextFailureMessage is { } failure && options.Preprocessor != null)
+            {
+                NextFailureMessage = null;
+                if (options.Preprocessor.PreprocessFailures(new([new(failure)])) == FailureProcessingResult.ProceedWithRollBack)
+                    status = TransactionStatus.RolledBack;
+            }
+            if (status is not (TransactionStatus.Pending or TransactionStatus.Started)) Complete(status);
+            return status;
+        }
+        public void Complete(TransactionStatus terminalStatus)
+        {
+            status = terminalStatus;
             if (status != TransactionStatus.Committed) rollback?.Invoke();
             rollback = null;
             document.IsModifiable = false;
+            document.RegisterRollback = null;
             Current = null;
+            if (status == TransactionStatus.Committed) AfterCommit?.Invoke(this);
+        }
+        public TransactionStatus RollBack()
+        {
+            if (status != TransactionStatus.Started) throw new InvalidOperationException("Cannot roll back transaction at " + status);
+            Complete(TransactionStatus.RolledBack);
             return status;
         }
         public void Dispose()
         {
-            rollback?.Invoke();
-            rollback = null;
-            document.IsModifiable = false;
-            Current = null;
+            if (status == TransactionStatus.Pending) { PendingDisposeAttempts++; throw new InvalidOperationException("Pending disposed"); }
+            if (status == TransactionStatus.Started) throw new InvalidOperationException("Started disposed without explicit rollback");
+            DisposeCount++;
         }
-        public static void Reset() { StartCount = 0; LastCommitForcedModal = false; NextCommitStatus = TransactionStatus.Committed; Current = null; }
+        public static void Reset()
+        {
+            StartCount = PendingDisposeAttempts = DisposeCount = 0;
+            LastCommitForcedModal = false; NextCommitStatus = TransactionStatus.Committed;
+            Current = null; CommitOutcome = null; AfterCommit = null; AfterStart = null; NextFailureMessage = null;
+        }
     }
 }
+namespace Autodesk.Revit.UI.Events { public sealed class IdlingEventArgs : EventArgs { } }
 namespace Autodesk.Revit.UI
 {
     public enum Result { Succeeded, Cancelled, Failed }
@@ -62,7 +104,14 @@ namespace Autodesk.Revit.UI
     public enum TaskDialogResult { Yes, No, Cancel, Ok, CommandLink1 }
     public enum ItemSelectionDialogResult { Confirmed, Canceled }
     public sealed class UIDocument(Autodesk.Revit.DB.Document document) { public Autodesk.Revit.DB.Document Document { get; } = document; public Autodesk.Revit.DB.View ActiveView { get; set; } = new(); }
-    public sealed class UIApplication { public UIDocument? ActiveUIDocument { get; set; } public IntPtr MainWindowHandle { get; set; } = new(1234); }
+    public sealed class UIApplication
+    {
+        public UIDocument? ActiveUIDocument { get; set; }
+        public IntPtr MainWindowHandle { get; set; } = new(1234);
+        public event EventHandler<Events.IdlingEventArgs>? Idling;
+        public int IdlingSubscriberCount => Idling?.GetInvocationList().Length ?? 0;
+        public void RaiseIdling() => Idling?.Invoke(this, new());
+    }
     public sealed class ExternalCommandData { public UIApplication Application { get; set; } = new(); }
     public interface IExternalCommand { Result Execute(ExternalCommandData data, ref string message, Autodesk.Revit.DB.ElementSet elements); }
     public sealed class TaskDialog(string title)
@@ -139,6 +188,7 @@ namespace BIMassist.Ava.Views
         { _ = parameterName; _ = candidates; }
         public bool? ShowDialog()
         {
+            if (Autodesk.Revit.DB.Transaction.Current != null) throw new InvalidOperationException("Parameter choice during transaction");
             Shown++;
             SelectedIdentity = NextIdentity;
             RememberSelection = RememberNext;

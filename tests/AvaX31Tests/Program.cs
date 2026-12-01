@@ -12,6 +12,14 @@ internal static class Program
     static int passed, failed;
     static readonly XNamespace SourceNs = "http://www.gaeb.de/GAEB_DA_XML/DA82/3.3";
     static readonly XNamespace Ns = "http://www.gaeb.de/GAEB_DA_XML/DA31/3.3";
+    const string Da82SchemaFile = "GAEB_DA_XML_82_3.3_2021-05.xsd";
+    static readonly Lazy<XmlSchemaSet> Da82Schemas = new(() =>
+    {
+        var schemas = new XmlSchemaSet { XmlResolver = new XmlUrlResolver() };
+        schemas.Add(SourceNs.NamespaceName, Path.Combine(AppContext.BaseDirectory, "Fixtures", "Official", Da82SchemaFile));
+        schemas.Compile();
+        return schemas;
+    });
     static readonly string Fixture = """
       <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><GAEBInfo><Version>3.3</Version><VersDate>2021-05</VersDate><Date>2026-01-01</Date></GAEBInfo><Award><DP>82</DP><BoQ ID="OriginalBoQ">
       <BoQInfo><Name>Source only</Name><LblBoQ>Original source catalog</LblBoQ><Date>2026-01-01</Date><OutlCompl>AllTxt</OutlCompl>
@@ -41,6 +49,11 @@ internal static class Program
             Equal(freshHash, embeddedHash); Equal(embeddedHash, fixtureHash);
             Require(fixtureBytes.SequenceEqual(decoded.ToArray()), "Official fixture changed vendor bytes: " + file);
             Console.WriteLine(file + " SHA256 " + fixtureHash + "; fixture/embedded/fresh exact byte match");
+        });
+        Test("official DA82 schema fixture matches the pinned vendor SHA256", () =>
+        {
+            var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Official", Da82SchemaFile));
+            Equal("6FCF94F41AEAC0A060D29251CA085E29AA659B1C6B2D4872A76788CC7512C52B", Convert.ToHexString(SHA256.HashData(bytes)));
         });
         Test("X82 exact bytes survive portable template JSON; optional metadata leaves legacy readable", () =>
         {
@@ -246,8 +259,6 @@ internal static class Program
         if (Environment.GetEnvironmentVariable("BIMASSIST_AVA_X82_REPRO_FILE") is { Length: > 0 } historicalFile)
             Test("historical X82 with totals but no takeoff lines yields a schema-valid measured export", () =>
             {
-                Require(!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BIMASSIST_AVA_X82_SCHEMA")),
-                    "The historical-file acceptance requires the official DA82 XSD path");
                 var originalBytes = File.ReadAllBytes(historicalFile);
                 var original = XDocument.Load(new MemoryStream(originalBytes));
                 var originalItems = original.Descendants(SourceNs + "Item").ToArray();
@@ -388,29 +399,13 @@ internal static class Program
                 "An unmeasured position or unrelated branch text survived in measured-only output.");
             Require(measuredItem.Element(ns + "QtyDeterm") != null, "Measured position has no calculated quantity.");
             Equal(before, TemplateJson.Serialize(template));
-            if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BIMASSIST_AVA_X82_SCHEMA")))
-            {
-                var schemas = new XmlSchemaSet { XmlResolver = new XmlUrlResolver() };
-                using var schemaReader = XmlReader.Create(Environment.GetEnvironmentVariable("BIMASSIST_AVA_X82_SCHEMA")!,
-                    new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = new XmlUrlResolver() });
-                schemas.Add(null, schemaReader);
-                var issues = new List<string>();
-                result.Validate(schemas, (_, args) => issues.Add(args.Message), true);
-                Require(issues.Count == 0, string.Join(Environment.NewLine, issues));
-            }
+            ValidateX82(result);
         });
-        Test("Measured-only X82 quantity output validates against the official DA82 schema when supplied", () =>
+        Test("Measured-only X82 quantity output validates against the pinned official DA82 schema", () =>
         {
-            var schemaPath = Environment.GetEnvironmentVariable("BIMASSIST_AVA_X82_SCHEMA");
-            if (string.IsNullOrWhiteSpace(schemaPath)) return;
-            var schemas = new XmlSchemaSet { XmlResolver = new XmlUrlResolver() };
-            using (var schemaReader = XmlReader.Create(schemaPath, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = new XmlUrlResolver() }))
-                schemas.Add(null, schemaReader);
             var template = Read(Fixture);
             var output = X82QuantityWriter.Serialize(template, [new("FirstItem", 5m, "m2", "", "101")]);
-            var issues = new List<string>();
-            XDocument.Parse(output).Validate(schemas, (_, args) => issues.Add(args.Message), true);
-            Require(issues.Count == 0, string.Join(Environment.NewLine, issues));
+            ValidateX82(XDocument.Parse(output));
         });
         Test("production X31 output validates directly against the official GAEB schema without vendor extensions", () =>
         {
@@ -432,29 +427,28 @@ internal static class Program
             Equal(80, numeric.Length); Equal("12,345=", numeric.Substring(31, 38).Trim());
             Require(!xml.Contains("999") && !xml.Contains("do not copy me") && !xml.Contains("Available"), "Exemplar values or certificate leaked");
         });
-        Test("unified X31 export uses the chosen identity and emits no grouping or formula data", () =>
+        Test("unified X31 export uses only Revit IDs and emits no grouping or formula data", () =>
         {
+            Require(typeof(X31Writer).GetMethod(nameof(X31Writer.SerializeMeasured))!.GetParameters().Length == 2,
+                "The measured writer must not offer a choice of ID types");
             var record = new AvaQuantityRecord(Guid.NewGuid(), "B0000001", "FirstItem", "01.0010",
                 "Erste Position", "m2", "1234567890123", "[Länge] × [Breite]", "2,0 × 3,5", "Bauteil", "Wand",
                 "BeispielFamilie", "BeispielTyp", 7m);
             var template = Read(Fixture);
-            var bimassistXml = XDocument.Parse(X31Writer.SerializeMeasured(template, [record], useRevitElementId: false));
-            var bimassistRows = bimassistXml.Descendants(Ns + "QTakeoff").Select(element => (string)element.Attribute("Row")!).ToArray();
-            Equal(1, bimassistRows.Length);
-            Equal("B0000001", bimassistRows[0].Substring(13, 9).Trim());
-            Require(!bimassistXml.ToString().Contains("[Länge]", StringComparison.Ordinal)
-                && !bimassistXml.ToString().Contains("Bauteil", StringComparison.Ordinal)
-                && !bimassistXml.ToString().Contains("Wand", StringComparison.Ordinal),
-                "Formula or grouping values leaked into the plain X31 export.");
 
             try
             {
-                _ = X31Writer.SerializeMeasured(template, [record], useRevitElementId: true);
+                _ = X31Writer.SerializeMeasured(template, [record]);
                 throw new Exception("A 13-digit ElementID must be rejected rather than exported via comment or truncated.");
             }
-            catch (InvalidDataException ex) { Require(ex.Message.Contains("BIMassistID", StringComparison.Ordinal), "Missing identity alternative."); }
-            var revitExport = X31Writer.SerializeMeasured(template, [record with { RevitElementId = "123456789" }], useRevitElementId: true);
+            catch (InvalidDataException ex) { Require(!ex.Message.Contains("BIMassistID", StringComparison.Ordinal), "Error offers a removed identity option."); }
+            var revitExport = X31Writer.SerializeMeasured(template, [record with { RevitElementId = "123456789" }]);
             Validate(revitExport);
+            Require(!revitExport.Contains("[Länge]", StringComparison.Ordinal)
+                && !revitExport.Contains("Bauteil", StringComparison.Ordinal)
+                && !revitExport.Contains("Wand", StringComparison.Ordinal)
+                && !revitExport.Contains("B0000001", StringComparison.Ordinal),
+                "Formula, grouping or BIMassist ID leaked into the plain X31 export.");
             var revitRow = XDocument.Parse(revitExport).Descendants(Ns + "QTakeoff").Single().Attribute("Row")!.Value;
             Equal(80, revitRow.Length);
             Require(revitRow[12] != '*', "Measured X31 must never emit a comment row.");
@@ -469,10 +463,10 @@ internal static class Program
                 "Erste Position", "m2", "42", "A*B", "2*3", "Gruppe", "Wand", "Familie", "Typ", 6m);
             var run = new AvaQuantityRun(AvaQuantityRunCodec.CurrentSchemaVersion, Guid.NewGuid(), DateTimeOffset.UtcNow,
                 "Testprojekt", "", "alle Elemente", TemplateJson.Serialize(template), [record]);
-            var xml = XDocument.Parse(AvaQuantityRunExport.SerializeX31(run, useRevitElementId: false));
+            var xml = XDocument.Parse(AvaQuantityRunExport.SerializeX31(run));
             var rows = xml.Descendants(Ns + "QTakeoff").Select(element => (string)element.Attribute("Row")!).ToArray();
             Equal(1, rows.Length);
-            Equal("B0000001", rows[0].Substring(13, 9).Trim());
+            Equal("42", rows[0].Substring(13, 9).Trim());
             Require(!xml.ToString().Contains("A*B", StringComparison.Ordinal)
                 && !xml.ToString().Contains("2*3", StringComparison.Ordinal)
                 && !xml.ToString().Contains("Gruppe", StringComparison.Ordinal)
@@ -483,7 +477,7 @@ internal static class Program
             Require(rows[0].Substring(31, 38).Trim().StartsWith("6=", StringComparison.Ordinal),
                 "The measured result was not serialized as its numeric calculation.");
             var path = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS"))!, "persisted-run.x31");
-            AvaQuantityRunExport.SaveX31(path, run, useRevitElementId: false);
+            AvaQuantityRunExport.SaveX31(path, run);
             Validate(File.ReadAllText(path));
         });
         ExportDestinationTests.Run(Test);
@@ -602,9 +596,58 @@ internal static class Program
                 Equal(1, Directory.GetFiles(directory).Length);
             });
         });
-        Test("persisted run X82 keeps only measured source positions and saves only to a new path", () =>
+        Test("supplement OZ cannot reuse a numeric-equivalent markup position in the same title", () =>
         {
-            var template = Read(Fixture);
+            var template = Read(Fixture.Replace("</Itemlist>",
+                "<MarkupItem ID=\"SourceMarkup\" RNoPart=\"0090\"><RefRNo IDRef=\"FirstItem\"/><MarkupType>IdentAsMark</MarkupType>"
+                + "<Markup>5</Markup><Description><CompleteText><DetailTxt><Text><p><span>Zuschlag</span></p></Text></DetailTxt></CompleteText></Description></MarkupItem></Itemlist>"));
+            var editor = new TemplateEditor();
+            editor.ImportJson(TemplateJson.Serialize(template));
+            var addition = new LvSupplement("ProjectMarkupCollision", new("OriginalBoQ", "OriginalCategory", ["01"]),
+                "FirstItem", "090", "Projektzusatz", "m2", "");
+            var before = TemplateJson.Serialize(editor.Document);
+            template.LvSupplements = [addition];
+            Require(TemplateValidator.Validate(template).Any(d => d.Code == "LV_SUPPLEMENT_OZ" && d.Severity == DiagnosticSeverity.Error),
+                "The editor accepted a supplement with the numeric-equivalent OZ of a markup position.");
+            Reject(() => editor.AddLvSupplement(addition));
+            Equal(before, TemplateJson.Serialize(editor.Document));
+            QuantityTakeoffRow[] rows = [new("FirstItem", 2m, "m2", "", "101"), new(addition.Id, 1m, "m2", "", "102")];
+            Reject(() => X31Writer.Serialize(template, rows));
+            Reject(() => X82QuantityWriter.Serialize(template, rows, includeRebDetails: false));
+
+            editor.AddLvSupplement(addition with { Number = "0091" });
+            ValidateX82(XDocument.Parse(X82QuantityWriter.Serialize(editor.Document, rows, includeRebDetails: false)));
+        });
+        Test("plain X82 removes computed markup amounts but keeps the rate and surviving reference", () =>
+        {
+            const string markup = "<MarkupItem ID=\"SourceMarkup\" RNoPart=\"0090\"><RefRNo IDRef=\"FirstItem\"/><MarkupType>IdentAsMark</MarkupType>"
+                + "<MarkupSubQty><RefItem IDRef=\"SecondItem\"/><SubQty>2</SubQty></MarkupSubQty>"
+                + "<ITMarkup>999.00</ITMarkup><Markup>5.00</Markup><DiscountPcnt>2.00</DiscountPcnt><IT>48.95</IT>"
+                + "<Description><CompleteText><DetailTxt><Text><p><span>Zuschlag</span></p></Text></DetailTxt></CompleteText></Description></MarkupItem>";
+            var template = Read(Fixture.Replace("</Itemlist>", markup + "</Itemlist>"));
+            var before = TemplateJson.Serialize(template);
+            QuantityTakeoffRow[] rows = [new("FirstItem", 3.5m, "m2", "", "101")];
+            var output = XDocument.Parse(X82QuantityWriter.Serialize(template, rows, includeRebDetails: false));
+            ValidateX82(output);
+            var retained = output.Descendants(SourceNs + "MarkupItem").Single();
+            Equal("SourceMarkup", (string?)retained.Attribute("ID"));
+            Equal("0090", (string?)retained.Attribute("RNoPart"));
+            Equal("FirstItem", (string?)retained.Element(SourceNs + "RefRNo")?.Attribute("IDRef"));
+            Require(!retained.Elements(SourceNs + "MarkupSubQty").Any(), "Reference to the removed item survived.");
+            Require(retained.Element(SourceNs + "ITMarkup") == null && retained.Element(SourceNs + "IT") == null,
+                "Plain X82 retained a stale markup amount.");
+            Equal("5.00", (string?)retained.Element(SourceNs + "Markup"));
+            Equal("2.00", (string?)retained.Element(SourceNs + "DiscountPcnt"));
+            var legacy = XDocument.Parse(X82QuantityWriter.Serialize(template, rows));
+            Equal("999.00", (string?)legacy.Descendants(SourceNs + "MarkupItem").Single().Element(SourceNs + "ITMarkup"));
+            Equal(before, TemplateJson.Serialize(template));
+        });
+        Test("persisted run X82 uses plain DA82 quantities without embedded REB or stale financial totals", () =>
+        {
+            var template = Read(Fixture
+                .Replace("</BoQInfo>", "<Totals><Total>999.00</Total><VAT>19.00</VAT><TotalGross>1188.81</TotalGross></Totals></BoQInfo>")
+                .Replace("</BoQBody></BoQCtgy>", "</BoQBody><Totals><Total>999.00</Total></Totals></BoQCtgy>")
+                .Replace("<QU>m2</QU>", "<QU>m2</QU><UP>14.00</UP><IT>999.00</IT>"));
             var record = new AvaQuantityRecord(Guid.NewGuid(), "B0000001", "FirstItem", "01.0010",
                 "Erste Position", "m2", "42", "Konstante 5 m2", "5 m2", "", "", "", "", 5m);
             var run = new AvaQuantityRun(AvaQuantityRunCodec.CurrentSchemaVersion, Guid.NewGuid(), DateTimeOffset.UtcNow,
@@ -616,16 +659,20 @@ internal static class Program
                 FormulaWithValues = "B=2 m; H=2.5 m => 5 m2" }] };
             var formulaXml = XDocument.Parse(AvaQuantityRunExport.SerializeX82(formulaRun));
             Equal("5", (string?)formulaXml.Descendants(SourceNs + "Item").Single(item => (string?)item.Attribute("ID") == "FirstItem")
-                .Element(SourceNs + "QtyDeterm")?.Element(SourceNs + "Qty"));
+                .Element(SourceNs + "Qty"));
             ValidateX82(formulaXml);
             var items = xml.Descendants(SourceNs + "Item").ToArray();
             Equal(1, items.Length);
             Equal("5.001", (string?)items.Single(item => (string?)item.Attribute("ID") == "FirstItem").Element(SourceNs + "Qty"));
-            Equal("5.001", (string?)items.Single(item => (string?)item.Attribute("ID") == "FirstItem")
-                .Element(SourceNs + "QtyDeterm")?.Element(SourceNs + "Qty"));
+            Equal("14.00", (string?)items.Single().Element(SourceNs + "UP"));
+            Require(items.Single().Element(SourceNs + "IT") == null, "Plain X82 retained the original item total after changing its quantity.");
+            Equal("m2", (string?)items.Single().Element(SourceNs + "QU"));
             Require(items.All(item => (string?)item.Attribute("ID") != "SecondItem"), "An unmeasured source position was exported.");
-            Equal(5.001m, items.Single().Descendants(SourceNs + "QTakeoff")
-                .Select(line => X31Writer.EvaluateReb91(((string)line.Attribute("Row")!).Substring(31, 38).TrimEnd())).Sum());
+            foreach (var tag in new[] { "QtyDetermInfo", "QtyDeterm", "QTakeoff", "Totals" })
+                Require(!xml.Descendants(SourceNs + tag).Any(), "Plain X82 retained " + tag);
+            var source = XDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(template.LvCatalog.Source.X82SnapshotBase64!)));
+            Require(source.Descendants(SourceNs + "Totals").Any(), "Original catalog totals disappeared");
+            Equal("999.00", (string?)source.Descendants(SourceNs + "Item").Single(item => (string?)item.Attribute("ID") == "FirstItem").Element(SourceNs + "IT"));
             Equal(TemplateJson.Serialize(template), run.TemplateJson);
 
             WithDirectory(directory =>
@@ -639,6 +686,58 @@ internal static class Program
                 Require(collisionRejected, "An existing X82 destination must be rejected.");
                 Require(saved.SequenceEqual(File.ReadAllBytes(path)), "A collision overwrote the existing X82 file.");
             });
+        });
+        Test("Both measured exports retain project LV supplements at their exact source title without modifying the master", () =>
+        {
+            var template = Read(Fixture);
+            var title = new LvTitleAnchor("OriginalBoQ", "OriginalCategory", ["01"]);
+            template.LvSupplements = [
+                new("BIMassist_PosA", title, "FirstItem", "0015", "Zusätzliche Fläche", "m2", "Absatz <A>\n\nAbsatz B"),
+                new("BIMassist_PosB", title, "FirstItem", "0018", "Zweite Ergänzung", "m2", "")];
+            var record = new AvaQuantityRecord(Guid.NewGuid(), "B0000001", "BIMassist_PosA", "01.0015",
+                "Zusätzliche Fläche", "m2", "42", "", "", "", "", "", "", 6.25m);
+            var savedTemplate = TemplateJson.Serialize(template);
+            var run = new AvaQuantityRun(AvaQuantityRunCodec.CurrentSchemaVersion, Guid.NewGuid(), DateTimeOffset.UtcNow,
+                "Projekt", "", "alle Elemente", savedTemplate, [record,
+                    record with { LvItemId = "FirstItem", Ordinal = "01.0010", RecordId = Guid.NewGuid(), BimassistId = "B0000002", Result = 2m }]);
+            var x82 = XDocument.Parse(AvaQuantityRunExport.SerializeX82(run)); ValidateX82(x82);
+            var item = x82.Descendants(SourceNs + "Item").Single(el => (string?)el.Attribute("ID") == "BIMassist_PosA");
+            Equal("FirstItem", (string?)item.ElementsBeforeSelf(SourceNs + "Item").Single().Attribute("ID"));
+            Equal("OriginalCategory", (string?)item.Ancestors(SourceNs + "BoQCtgy").Single().Attribute("ID"));
+            Equal("0015", (string?)item.Attribute("RNoPart"));
+            Equal("6.25", (string?)item.Element(SourceNs + "Qty"));
+            Equal("m2", (string?)item.Element(SourceNs + "QU"));
+            Equal("Zusätzliche Fläche", (string?)item.Descendants(SourceNs + "TextOutlTxt").Single());
+            Equal("Absatz <A>Absatz B", (string?)item.Descendants(SourceNs + "DetailTxt").Single());
+            Require(!x82.Descendants(SourceNs + "Item").Any(el => (string?)el.Attribute("ID") == "BIMassist_PosB"), "Unmeasured supplement leaked into the LV exchange");
+            var x31 = AvaQuantityRunExport.SerializeX31(run); Validate(x31);
+            var approach = XDocument.Parse(x31).Descendants(Ns + "Item").Single(el => (string?)el.Attribute("ID") == "BIMassist_PosA")
+                .Descendants(Ns + "QTakeoff").Single().Attribute("Row")!.Value;
+            Equal("42", approach.Substring(13, 9).Trim());
+            Equal("6,25=", approach.Substring(31, 38).Trim());
+            Equal(2, template.LvCatalog.Entries.Count);
+            Equal(savedTemplate, TemplateJson.Serialize(template));
+        });
+        Test("A project position in an empty LV title gets a schema-valid list; duplicate or unresolved targets are rejected", () =>
+        {
+            var source = Fixture.Replace("</BoQCtgy></BoQBody>", """
+                </BoQCtgy><BoQCtgy ID="EmptyCategory" RNoPart="02"><LblTx><p><span>Leer</span></p></LblTx><BoQBody/></BoQCtgy></BoQBody>
+                """);
+            var template = Read(source);
+            var supplement = new LvSupplement("BIMassist_Empty", new("OriginalBoQ", "EmptyCategory", ["02"]),
+                "", "0010", "Im bisher leeren Titel", "m2", "");
+            var rows = new[] { new QuantityTakeoffRow(supplement.Id, 1m, "m2", "") };
+            template.LvSupplements = [supplement];
+            var x82 = XDocument.Parse(X82QuantityWriter.Serialize(template, rows, includeRebDetails: false)); ValidateX82(x82);
+            Equal("EmptyCategory", (string?)x82.Descendants(SourceNs + "Item").Single()
+                .Ancestors(SourceNs + "BoQCtgy").Single().Attribute("ID"));
+            Validate(X31Writer.Serialize(template, rows));
+            template.LvSupplements = [supplement with { Title = new("OriginalBoQ", "OriginalCategory", ["01"]) }];
+            Reject(() => X82QuantityWriter.Serialize(template, rows, includeRebDetails: false));
+            Reject(() => X31Writer.Serialize(template, rows));
+            template.LvSupplements = [supplement with { IsUnresolved = true }];
+            Reject(() => X82QuantityWriter.Serialize(template, rows, includeRebDetails: false));
+            Reject(() => X31Writer.Serialize(template, rows));
         });
         Test("Serialize fails closed on official-schema-invalid output structure", () =>
         {
@@ -697,12 +796,12 @@ internal static class Program
                 .Where(x => x.Substring(29, 2) == "91").Select(x => x.Substring(31, 38).TrimEnd()).ToArray();
             Equal(row.CalculationApproach + "=", string.Concat(calculation));
             Equal("sqrt(V/L)*L", (string?)item.Descendants(XName.Get("Explanation", "BVBS")).Single().Attribute("Formula"));
-            ValidateX82(output);
+            ValidateX82(output, legacyBvbsExplanation: true);
             WithDirectory(directory =>
             {
                 var path = Path.Combine(directory, "formula-saved.x82");
                 X82QuantityWriter.Save(path, Read(Fixture), [row]);
-                ValidateX82(XDocument.Load(path));
+                ValidateX82(XDocument.Load(path), legacyBvbsExplanation: true);
             });
         });
         Test("REB91 rejects unsupported grammar and unrepresentable literal precision instead of silently changing it", () =>
@@ -1227,17 +1326,15 @@ internal static class Program
         document.Validate(schemas, (_, e) => errors.Add(e.Message));
         Require(errors.Count == 0, string.Join("\n", errors));
     }
-    static void ValidateX82(XDocument document)
+    static void ValidateX82(XDocument document, bool legacyBvbsExplanation = false)
     {
-        var schemaPath = Environment.GetEnvironmentVariable("BIMASSIST_AVA_X82_SCHEMA");
-        if (string.IsNullOrWhiteSpace(schemaPath)) return;
-        var schemas = new XmlSchemaSet { XmlResolver = new XmlUrlResolver() };
-        schemas.Add(SourceNs.NamespaceName, schemaPath);
-        schemas.Compile();
         var errors = new List<string>();
-        document = new XDocument(document);
-        document.Descendants(XName.Get("Explanation", "BVBS")).Remove();
-        document.Validate(schemas, (_, e) => errors.Add(e.Message), true);
+        if (legacyBvbsExplanation)
+        {
+            document = new XDocument(document);
+            document.Descendants(XName.Get("Explanation", "BVBS")).Remove();
+        }
+        document.Validate(Da82Schemas.Value, (_, e) => errors.Add(e.Message));
         Require(errors.Count == 0, string.Join("\n", errors));
     }
     static AvaTemplate WithSnapshot(AvaTemplate t, string xml)

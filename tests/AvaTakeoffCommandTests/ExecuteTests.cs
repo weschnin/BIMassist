@@ -22,6 +22,186 @@ internal static class ExecuteTests
 
     public static void Run()
     {
+        Test("a genuinely unset shared length is committed before the actual takeoff reads zero", f =>
+        {
+            var guid = Guid.NewGuid();
+            var parameter = new Parameter("Shared length", SpecTypeId.Length, null, StorageType.Double, guid);
+            f.Instance.Parameters.Add(parameter);
+            var template = f.Template();
+            template.ParameterCatalog.Entries.Add(new(guid, "Shared length", "LENGTH", "Test"));
+            template.Mappings[0].Positions[0].Quantity = new()
+            {
+                Source = new() { Kind = ParameterKind.SharedGuid, SharedGuid = guid, Name = "Shared length", Spec = "LENGTH", Scope = ParameterScope.Instance },
+                Unit = "m"
+            };
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            Equal(true, parameter.HasValue);
+            Equal(0d, parameter.AsDouble());
+            Equal(2, Transaction.StartCount); // Parameter commit, then verified run storage.
+            Equal(0m, AvaQuantityRunStorage.LastRun!.Records.Single().Result);
+        });
+        Test("a false shared YesNo condition commits without touching its unvisited quantity or saving an empty run", f =>
+        {
+            var template = f.Template();
+            var (condition, flag) = AddShared(template, f.Instance, "Include", "YESNO", SpecTypeId.Boolean.YesNo, StorageType.Integer);
+            var (quantity, unvisited) = AddShared(template, f.Instance, "Unvisited", "LENGTH", SpecTypeId.Length, StorageType.Double);
+            template.Mappings[0].Conditions.Add(new() { Source = condition, Operand = OperandKind.Boolean, Boolean = true });
+            template.Mappings[0].Positions[0].Quantity = new() { Source = quantity, Unit = "m" };
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            Equal(true, flag.HasValue);
+            Equal(0, flag.AsInteger());
+            Equal(1, flag.SetCalls);
+            Equal(0, unvisited.SetCalls);
+            Equal(1, Transaction.StartCount);
+            Equal(0, AvaQuantityRunStorage.SaveCount);
+            Contains("keine Bedingung erfüllt", TaskDialog.ShownDialogs.Single().ExpandedContent);
+        });
+        Test("a shared integer formula input is set once per type, before parameter-choice UI and across instances", f =>
+        {
+            var template = f.Template();
+            var (count, uninitialized) = AddShared(template, f.Type, "NumberCount", "INTEGER", SpecTypeId.Int.Integer, StorageType.Integer);
+            var distance = new ParameterSource { Kind = ParameterKind.ByName, Name = "Distance", Spec = "LENGTH", Scope = ParameterScope.Type };
+            f.Type.Parameters.Add(new("Distance", SpecTypeId.Length, 5d, StorageType.Double) { Id = new(101) });
+            f.Type.Parameters.Add(new("Distance", SpecTypeId.Length, 10d, StorageType.Double) { Id = new(102) });
+            f.Document.Elements.Add(new FamilyInstance { Id = new(430000), TypeId = f.Type.Id });
+            template.Mappings[0].Positions[0].Quantity = new() { Kind = QuantityKind.Formula, Source = null, Expression = "N*L", Unit = "m",
+                Variables = [new() { Name = "N", Source = count, Unit = "1" }, new() { Name = "L", Source = distance, Unit = "m" }] };
+            f.Remember(template);
+            BIMassist.Ava.Views.ParameterChoiceWindow.NextIdentity = "Id:101";
+            BIMassist.Ava.Views.ParameterChoiceWindow.RememberNext = true;
+            Equal(Result.Succeeded, f.Recalculate(false, _ => { }));
+            Equal(1, BIMassist.Ava.Views.ParameterChoiceWindow.Shown);
+            Equal(true, uninitialized.HasValue);
+            Equal(0, uninitialized.AsInteger());
+            Equal(1, uninitialized.SetCalls);
+            Equal(2, Transaction.StartCount);
+            Equal(2, AvaQuantityRunStorage.LastRun!.Records.Count);
+            Check(AvaQuantityRunStorage.LastRun.Records.All(row => row.Result == 0m), "Every instance must use the committed type value");
+        });
+        Test("only a uniquely resolved exact same-name shared parameter may write", f =>
+        {
+            var template = f.Template();
+            var (_, exact) = AddShared(template, f.Instance, "Exact", "LENGTH", SpecTypeId.Length, StorageType.Double);
+            var (_, wrongSpec) = AddShared(template, f.Instance, "Exact", "AREA", SpecTypeId.Area, StorageType.Double);
+            AddDirect(template, new() { Kind = ParameterKind.ByName, Name = "Exact", Spec = "LENGTH", Scope = ParameterScope.Instance });
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            Equal(1, exact.SetCalls);
+            Equal(0, wrongSpec.SetCalls);
+            Equal(2, AvaQuantityRunStorage.LastRun!.Records.Count);
+        });
+        foreach (var guard in new[] { "already zero", "already nonzero", "nonshared", "wrong spec", "wrong storage", "read-only", "different GUID", "opposite scope", "ambiguous", "foreign owner" })
+        Test("a guarded parameter is not written: " + guard, f =>
+        {
+            var template = f.Template();
+            var sourceOwner = guard == "opposite scope" ? (Element)f.Type : f.Instance;
+            var (source, parameter) = AddShared(template, sourceOwner, "Guard", "LENGTH", SpecTypeId.Length, StorageType.Double);
+            if (guard is "nonshared" or "ambiguous") source.Kind = ParameterKind.ByName;
+            if (guard is "nonshared" or "different GUID" or "wrong spec" or "wrong storage")
+            {
+                sourceOwner.Parameters.Remove(parameter);
+                parameter = new("Guard", guard == "wrong spec" ? SpecTypeId.PipeSize : SpecTypeId.Length, null,
+                    guard == "wrong storage" ? StorageType.Integer : StorageType.Double,
+                    guard == "nonshared" ? Guid.Empty : guard == "different GUID" ? Guid.NewGuid() : source.SharedGuid);
+                sourceOwner.Parameters.Add(parameter);
+            }
+            if (guard == "read-only") parameter.IsReadOnly = true;
+            if (guard == "foreign owner") sourceOwner.Document = new() { IsLinked = true };
+            if (guard == "already nonzero") parameter.ReplaceValue(5d);
+            if (guard == "already zero") parameter.ReplaceValue(0d);
+            if (source.Kind == ParameterKind.ByName) source.SharedGuid = Guid.Empty;
+            var other = new Parameter("Guard", SpecTypeId.Length, 3d, StorageType.Double, Guid.NewGuid());
+            if (guard == "ambiguous") f.Instance.Parameters.Add(other);
+            if (guard == "opposite scope") source.Scope = ParameterScope.Instance;
+            AddDirect(template, source);
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            Equal(0, parameter.SetCalls);
+            Equal(0, other.SetCalls);
+            Equal(1, Transaction.StartCount);
+            var valued = guard.StartsWith("already", StringComparison.Ordinal);
+            Equal(valued, parameter.HasValue);
+            Equal(valued ? 2 : 1, AvaQuantityRunStorage.LastRun!.Records.Count);
+            if (!valued) Equal("Mengenermittlung – Teilergebnis", TaskDialog.ShownDialogs.Single().MainInstruction);
+        });
+        Test("linked documents and unset shared text are never written", f =>
+        {
+            var template = f.Template();
+            var (condition, text) = AddShared(template, f.Instance, "TextFlag", "TEXT", SpecTypeId.String.Text, StorageType.String);
+            template.Mappings[0].Conditions.Add(new() { Source = condition, Operand = OperandKind.Text, Text = "yes" });
+            f.Remember(template);
+            Equal(Result.Failed, f.Execute());
+            Equal(0, text.SetCalls);
+            Equal(0, Transaction.StartCount);
+            f.Document.IsLinked = true;
+            Equal(Result.Failed, f.Recalculate(false, _ => throw new Exception("linked run shown")));
+            Contains("aktive Hauptmodell", f.Message);
+            Equal(0, Transaction.StartCount);
+        });
+        Test("a parameter populated when the transaction starts is not overwritten", f =>
+        {
+            var template = f.Template();
+            var (source, parameter) = AddShared(template, f.Instance, "Late value", "LENGTH", SpecTypeId.Length, StorageType.Double);
+            AddDirect(template, source);
+            Transaction.AfterStart = tx => { if (tx.Name.Contains("initialisieren")) parameter.ReplaceValue(5d); };
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            Equal(0, parameter.SetCalls);
+            Equal(5d, parameter.AsDouble());
+            Equal(2, AvaQuantityRunStorage.LastRun!.Records.Count);
+        });
+        foreach (var outcome in new[] { "rejected Set", "rolled back commit", "posted Revit failure", "bad post-commit readback" })
+        Test("unverified defaults do not emit fake zero or suppress verified sibling rows: " + outcome, f =>
+        {
+            var template = f.Template();
+            var (source, parameter) = AddShared(template, f.Type, "Unverified", "LENGTH", SpecTypeId.Length, StorageType.Double);
+            AddDirect(template, source);
+            f.Document.Elements.Add(new FamilyInstance { Id = new(430000), TypeId = f.Type.Id });
+            if (outcome == "rejected Set") parameter.RejectSet = true;
+            if (outcome == "rolled back commit") Transaction.CommitOutcome = tx => tx.Name.Contains("initialisieren") ? TransactionStatus.RolledBack : TransactionStatus.Committed;
+            if (outcome == "posted Revit failure") Transaction.NextFailureMessage = "Revit model conflict";
+            if (outcome == "bad post-commit readback") Transaction.AfterCommit = tx => { if (tx.Name.Contains("initialisieren")) parameter.ReplaceValue(99d); };
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Recalculate(false, _ => { }));
+            Equal(1, parameter.SetCalls);
+            Equal(2, Transaction.StartCount);
+            Equal(2, Transaction.DisposeCount);
+            Check(AvaQuantityRunStorage.LastRun!.Records.Count == 2 && AvaQuantityRunStorage.LastRun.Records.All(row => row.Result == 2m),
+                "Only independent constant rows should remain");
+            var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
+            Contains("Initialisierung des gemeinsam genutzten Parameters", details);
+            Contains("2 Fehler", TaskDialog.ShownDialogs.Single().MainContent);
+            if (outcome == "posted Revit failure") Contains("Revit model conflict", details);
+            if (outcome == "bad post-commit readback") Contains("nach Commit nicht zurückgelesen", details);
+        });
+        Test("Pending parameter commit is retained and disposed only after a terminal Idling status", f =>
+        {
+            f.Remember(f.Template());
+            Equal(Result.Succeeded, f.Execute());
+            var previous = AvaQuantityRunStorage.LastRun;
+            var template = f.Template();
+            var (source, parameter) = AddShared(template, f.Instance, "Pending", "LENGTH", SpecTypeId.Length, StorageType.Double);
+            AddDirect(template, source);
+            f.Remember(template);
+            Transaction.NextCommitStatus = TransactionStatus.Pending;
+            Equal(Result.Failed, f.Recalculate(false, _ => throw new Exception("Unconfirmed result was shown")));
+            Contains("noch nicht bestätigt", f.Message);
+            Equal(previous, AvaQuantityRunStorage.LastRun);
+            var app = f.Data.Application;
+            Equal(1, app.IdlingSubscriberCount);
+            app.RaiseIdling();
+            Equal(1, app.IdlingSubscriberCount);
+            Equal(0, Transaction.PendingDisposeAttempts);
+            Equal(0, TaskDialog.Notices.Count);
+            Transaction.Current!.Complete(TransactionStatus.RolledBack);
+            app.RaiseIdling();
+            Equal(0, app.IdlingSubscriberCount);
+            Equal(2, Transaction.DisposeCount); // Prior run storage and now-terminal parameter transaction.
+            Equal(false, parameter.HasValue);
+            Contains("erneut berechnen", TaskDialog.Notices.Single());
+        });
         Test("informational dialogs do not consume queued confirmation answers", _ =>
         {
             TaskDialog.Answers.Enqueue(TaskDialogResult.Yes);
@@ -809,6 +989,20 @@ internal static class ExecuteTests
         Console.WriteLine($"Execute integration with Revit/UI/Win32 doubles and real core/writer: {passed} passed; {failed} failed (not a Revit-host test)");
         if (failed != 0) Environment.ExitCode = 1;
     }
+
+    private static (ParameterSource Source, Parameter Parameter) AddShared(AvaTemplate template, Element owner,
+        string name, string spec, ForgeTypeId modelSpec, StorageType storage)
+    {
+        var guid = Guid.NewGuid();
+        template.ParameterCatalog.Entries.Add(new(guid, name, spec, "Test"));
+        var parameter = new Parameter(name, modelSpec, null, storage, guid);
+        owner.Parameters.Add(parameter);
+        return (new() { Kind = ParameterKind.SharedGuid, SharedGuid = guid, Name = name, Spec = spec,
+            Scope = owner is ElementType ? ParameterScope.Type : ParameterScope.Instance }, parameter);
+    }
+
+    private static void AddDirect(AvaTemplate template, ParameterSource source) =>
+        template.Mappings[0].Positions.Add(new() { LvItemId = "FirstItem", Quantity = new() { Source = source, Unit = "m" } });
 
     private static void AddMissingQuantity(AvaTemplate template, string name) =>
         template.Mappings[0].Positions.Add(new() { LvItemId = "FirstItem", Quantity = new()

@@ -12,6 +12,10 @@ internal sealed class CatalogTreeNode(string key, string label, string sourceId 
     public string Label { get; } = label;
     public string SourceId { get; } = sourceId;
     public List<CatalogTreeNode> Children { get; } = [];
+    public LvTitleAnchor? LvTitle { get; init; }
+    public bool IsLvSupplement { get; init; }
+    public bool IsUnresolvedLvSupplement { get; init; }
+    public bool CanAddLvSupplement { get; set; }
 }
 
 internal static class CatalogTreeModel
@@ -42,12 +46,55 @@ internal static class CatalogTreeModel
         return Filter(roots, filter);
     }
 
-    public static List<CatalogTreeNode> BuildLv(AvaTemplate template, string filter = "")
+    public static List<CatalogTreeNode> BuildLv(AvaTemplate template, string filter = "", bool includeUnresolved = false)
     {
         var entries = template.LvCatalog.Entries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
         var roots = TryBuildSnapshot(template, entries) ?? BuildFromEntries(entries.Values);
+        if (includeUnresolved || template.LvSupplements is { Count: > 0 })
+        {
+            var layout = LvSourceLayout.From(template.LvCatalog);
+            var attached = layout.PlacedSupplements(template.LvSupplements ?? [])
+                .ToLookup(s => (s.Title.Key, s.AfterSourceItemId));
+            void Merge(CatalogTreeNode node)
+            {
+                if (node.Key.StartsWith("item:", StringComparison.Ordinal))
+                {
+                    node.CanAddLvSupplement = layout.PositionTitles.ContainsKey(node.SourceId);
+                    return;
+                }
+                foreach (var child in node.Children) Merge(child);
+                if (node.LvTitle is not { } title || !layout.Titles.ContainsKey(title.Key)) return;
+                node.CanAddLvSupplement = true;
+                var existing = node.Children.ToArray(); node.Children.Clear();
+                bool inserted = false;
+                void Insert(string after) => node.Children.AddRange(attached[(title.Key, after)].Select(SupplementNode));
+                foreach (var child in existing)
+                {
+                    bool position = child.Key.StartsWith("item:", StringComparison.Ordinal);
+                    if (position && !inserted) { Insert(""); inserted = true; }
+                    node.Children.Add(child);
+                    if (position) Insert(child.SourceId);
+                }
+                if (!inserted) Insert("");
+            }
+            foreach (var root in roots) Merge(root);
+            if (includeUnresolved)
+            {
+                var unresolved = (template.LvSupplements ?? []).Where(s => s.IsUnresolved).ToArray();
+                if (unresolved.Length > 0)
+                {
+                    var branch = new CatalogTreeNode("lv:unresolved", $"Nicht eingeordnete Projekt-Ergänzungen ({unresolved.Length})");
+                    branch.Children.AddRange(unresolved.Select(SupplementNode)); roots.Add(branch);
+                }
+            }
+        }
         return Filter(roots, filter);
     }
+
+    private static CatalogTreeNode SupplementNode(LvSupplement addition) => new(
+        (addition.IsUnresolved ? "unresolved:" : "item:") + addition.Id,
+        LvPositionDisplay.Heading(addition.ToEntry()) + " — Projekt-Ergänzung" + (addition.IsUnresolved ? " (nicht eingeordnet)" : ""), addition.Id)
+    { LvTitle = addition.Title, IsLvSupplement = true, IsUnresolvedLvSupplement = addition.IsUnresolved, CanAddLvSupplement = !addition.IsUnresolved };
 
     private static List<CatalogTreeNode>? TryBuildSnapshot(AvaTemplate template, IReadOnlyDictionary<string, LvEntry> entries)
     {
@@ -68,7 +115,8 @@ internal static class CatalogTreeModel
             {
                 var boqId = (string?)boq.Attribute("ID") ?? "";
                 var title = ReadText(boq.Element(Ns + "BoQInfo")?.Element(Ns + "Name"));
-                var root = new CatalogTreeNode("boq:" + boqId, "LV " + (string.IsNullOrWhiteSpace(title) ? boqId : title), boqId);
+                var root = new CatalogTreeNode("boq:" + boqId, "LV " + (string.IsNullOrWhiteSpace(title) ? boqId : title), boqId)
+                    { LvTitle = new(boqId, "", []) };
                 foreach (var body in boq.Elements(Ns + "BoQBody")) AddBody(body, root, entries);
                 result.Add(root);
             }
@@ -87,8 +135,10 @@ internal static class CatalogTreeModel
             var part = (string?)category.Attribute("RNoPart") ?? "?";
             var title = category.Elements().Where(element => element.Name == Ns + "LblTx" || element.Name == Ns + "OutlineText" || element.Name == Ns + "DetailTxt")
                 .Select(ReadText).FirstOrDefault(text => !string.IsNullOrWhiteSpace(text)) ?? "";
-            var node = new CatalogTreeNode("category:" + category.Attribute("ID")?.Value,
-                part + (title.Length == 0 ? "" : " " + title), (string?)category.Attribute("ID") ?? "");
+            var categoryId = (string?)category.Attribute("ID") ?? "";
+            var node = new CatalogTreeNode("category:" + categoryId,
+                part + (title.Length == 0 ? "" : " " + title), categoryId)
+                { LvTitle = new(parent.LvTitle!.BoqId, categoryId, [.. parent.LvTitle.NumberParts, part]) };
             parent.Children.Add(node);
             foreach (var child in category.Elements(Ns + "BoQBody")) AddBody(child, node, entries);
         }
@@ -97,7 +147,7 @@ internal static class CatalogTreeModel
         {
             var id = (string?)item.Attribute("ID") ?? "";
             if (!entries.TryGetValue(id, out var entry)) continue;
-            parent.Children.Add(new("item:" + id, LvPositionDisplay.Heading(entry), id));
+            parent.Children.Add(new("item:" + id, LvPositionDisplay.Heading(entry), id) { LvTitle = parent.LvTitle });
         }
     }
 
@@ -110,25 +160,24 @@ internal static class CatalogTreeModel
         {
             if (!boqNodes.TryGetValue(entry.BoqId, out var boq))
             {
-                boq = new("boq:" + entry.BoqId, "LV " + entry.BoqId, entry.BoqId);
+                boq = new("boq:" + entry.BoqId, "LV " + entry.BoqId, entry.BoqId) { LvTitle = new(entry.BoqId, "", []) };
                 boqNodes.Add(entry.BoqId, boq); roots.Add(boq);
             }
             CatalogTreeNode parent = boq;
-            var sectionCount = Math.Max(1, entry.NumberParts.Count - 1);
+            var sectionCount = entry.NumberParts.Count - 1;
             for (var i = 0; i < sectionCount; i++)
             {
                 var parts = entry.NumberParts.Take(i + 1).ToArray();
-                if (parts.Length == 0) parts = [entry.Ordinal];
                 var sectionNumber = string.Join(".", parts);
                 var path = entry.BoqId + "\0" + sectionNumber;
                 if (!pathNodes.TryGetValue(path, out var section))
                 {
-                    section = new("section:" + path, sectionNumber);
+                    section = new("section:" + path, sectionNumber) { LvTitle = new(entry.BoqId, "", parts.ToList()) };
                     pathNodes.Add(path, section); parent.Children.Add(section);
                 }
                 parent = section;
             }
-            parent.Children.Add(new("item:" + entry.Id, LvPositionDisplay.Heading(entry), entry.Id));
+            parent.Children.Add(new("item:" + entry.Id, LvPositionDisplay.Heading(entry), entry.Id) { LvTitle = parent.LvTitle });
         }
         return roots;
     }
@@ -171,7 +220,7 @@ internal static class CatalogTreeModel
             }
             var children = Filter(source.Children, terms, matches);
             if (children.Count == 0) continue;
-            var copy = new CatalogTreeNode(source.Key, source.Label, source.SourceId);
+            var copy = CopyWithoutChildren(source);
             copy.Children.AddRange(children);
             result.Add(copy);
         }
@@ -180,10 +229,13 @@ internal static class CatalogTreeModel
 
     private static CatalogTreeNode Clone(CatalogTreeNode node)
     {
-        var copy = new CatalogTreeNode(node.Key, node.Label, node.SourceId);
+        var copy = CopyWithoutChildren(node);
         foreach (var child in node.Children) copy.Children.Add(Clone(child));
         return copy;
     }
+
+    private static CatalogTreeNode CopyWithoutChildren(CatalogTreeNode node) => new(node.Key, node.Label, node.SourceId)
+        { LvTitle = node.LvTitle, IsLvSupplement = node.IsLvSupplement, IsUnresolvedLvSupplement = node.IsUnresolvedLvSupplement, CanAddLvSupplement = node.CanAddLvSupplement };
 
     private static string ReadText(XElement? element)
     {

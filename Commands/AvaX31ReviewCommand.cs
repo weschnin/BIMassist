@@ -34,7 +34,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             try
             {
                 var template = workspace.LoadLast();
-                positions = template.LvCatalog.Entries.ToDictionary(item => item.Id,
+                positions = template.EffectiveLvEntries.ToDictionary(item => item.Id,
                     item => new X31ReviewPosition(item.Ordinal, item.Text, item.Unit, item.BoqId), StringComparer.Ordinal);
             }
             catch (System.IO.InvalidDataException ex)
@@ -100,11 +100,13 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         private bool isolate;
         private bool missingRequest;
         private bool x31ExportRequest;
-        private bool x31UseRevitElementId;
+
         private bool x82ExportRequest;
         private bool recalculateRequest;
         private bool recalculateVisibleOnly;
         private AvaQuantityTable? excelRequest;
+        private bool templateRequest;
+        private bool openingTemplate;
         private Transaction? pendingIsolationTransaction;
         private UIApplication? pendingIsolationApplication;
         private string? pendingIsolationFailure;
@@ -151,13 +153,12 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             isolate = isolateRequest;
         }
 
-        public void SetX31Request(bool useRevitElementId)
+        public void SetX31Request()
         {
             if (quantityRun == null) throw new InvalidOperationException("Für den X31-Export ist kein gespeicherter Lauf verfügbar.");
             if (HasRequest)
                 throw new InvalidOperationException("Eine Revit-Anforderung wartet bereits auf Ausführung.");
             x31ExportRequest = true;
-            x31UseRevitElementId = useRevitElementId;
         }
 
         public void SetX82Request()
@@ -168,7 +169,15 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             x82ExportRequest = true;
         }
 
-        private bool HasRequest => request != null || missingRequest || x31ExportRequest || x82ExportRequest || recalculateRequest || excelRequest != null;
+        private bool HasRequest => request != null || missingRequest || x31ExportRequest || x82ExportRequest || recalculateRequest
+            || excelRequest != null || templateRequest || openingTemplate;
+
+        public void SetTemplateRequest()
+        {
+            if (RunWindow == null) throw new InvalidOperationException("Die Mengenermittlungsansicht ist geschlossen.");
+            if (HasRequest) throw new InvalidOperationException("Eine Revit-Anforderung wartet bereits auf Ausführung.");
+            templateRequest = true;
+        }
 
         public void SetExcelRequest(AvaQuantityTable table)
         {
@@ -192,24 +201,25 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             missingRequest = false;
             isolate = false;
             x31ExportRequest = false;
-            x31UseRevitElementId = false;
             x82ExportRequest = false;
             recalculateRequest = false;
             recalculateVisibleOnly = false;
             excelRequest = null;
+            templateRequest = false;
         }
 
         public void Execute(UIApplication app)
         {
+            if (openingTemplate || !HasRequest || AvaQuantityRunWindowHost.IsShuttingDown) return;
             var plan = request;
             var isolateRequest = isolate;
             var selectMissing = missingRequest;
             var exportX31 = x31ExportRequest;
             var exportX82 = x82ExportRequest;
-            var useRevitElementId = x31UseRevitElementId;
             var recalculate = recalculateRequest;
             var visibleOnly = recalculateVisibleOnly;
             var exportExcel = excelRequest;
+            var openTemplate = templateRequest;
             CancelRequest();
             try
             {
@@ -249,6 +259,14 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     ReportIsolationStatus($"Die X31-Prüfung gehört zu '{sourceDocument.Title}', aktiv ist '{activeDocument.Title}'. Öffnen Sie die Prüfung für das aktive Dokument erneut.");
                     return;
                 }
+                if (openTemplate)
+                {
+                    if (RunWindow is not { IsVisible: true } owner) return;
+                    openingTemplate = true;
+                    try { AvaTemplateCommand.Open(app, owner); }
+                    finally { openingTemplate = false; }
+                    return;
+                }
                 if (exportExcel != null)
                 {
                     ExportConfiguredExcel(activeDocument, exportExcel);
@@ -269,7 +287,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 }
                 if (exportX31)
                 {
-                    ExportMeasuredX31(activeDocument, useRevitElementId);
+                    ExportMeasuredX31(activeDocument);
                     return;
                 }
                 if (exportX82)
@@ -448,7 +466,9 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             }
             catch (Exception ex)
             {
-                ReportIsolationStatus(exportExcel != null
+                ReportIsolationStatus(openTemplate
+                    ? "Die AVA-Vorlage konnte nicht geöffnet werden: " + ex.Message
+                    : exportExcel != null
                     ? "Der Excel-Export ist fehlgeschlagen: " + ex.Message
                     : recalculate
                     ? "Neuberechnung fehlgeschlagen: " + ex.Message
@@ -460,11 +480,10 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             }
         }
 
-        private void ExportMeasuredX31(Document document, bool useRevitElementId)
+        private void ExportMeasuredX31(Document document)
         {
             if (quantityRun == null) throw new InvalidOperationException("Der gespeicherte Mengenermittlungslauf ist nicht verfügbar.");
-            if (useRevitElementId)
-                foreach (var record in quantityRun.Records) X31Writer.RevitIdForMeasuredRemark(record.RevitElementId);
+            foreach (var record in quantityRun.Records) X31Writer.RevitIdForMeasuredRemark(record.RevitElementId);
             var save = CreateExportPicker("GAEB-Mengenermittlung (*.x31)|*.x31|Alle Dateien (*.*)|*.*",
                 "Gemessene Mengen als X31 speichern", ".x31");
             if (save.ShowDialog() != true)
@@ -474,7 +493,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             }
             var outputPath = Path.GetFullPath(save.FileName);
             var destination = ChooseNewGaebDestination(document, outputPath, ".x31");
-            destination.Save(outputPath, temporary => AvaQuantityRunExport.SaveX31(temporary, quantityRun, useRevitElementId));
+            destination.Save(outputPath, temporary => AvaQuantityRunExport.SaveX31(temporary, quantityRun));
             ReportIsolationStatus("X31-Datei erstellt und gelesen geprüft.\n" + outputPath);
         }
 

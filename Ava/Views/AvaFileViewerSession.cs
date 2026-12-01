@@ -44,7 +44,7 @@ internal sealed class AvaFileViewerSession : IDisposable
             {
                 try
                 {
-                    positions = TemplateJson.Deserialize(templateSnapshot()).LvCatalog.Entries.ToDictionary(item => item.Id,
+                    positions = TemplateJson.Deserialize(templateSnapshot()).EffectiveLvEntries.ToDictionary(item => item.Id,
                         item => new X31ReviewPosition(item.Ordinal, item.Text, item.Unit, item.BoqId), StringComparer.Ordinal);
                 }
                 catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException)

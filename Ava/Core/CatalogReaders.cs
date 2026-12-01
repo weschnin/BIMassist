@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -114,7 +115,7 @@ public static class CatalogReaders
         }
         return buffer.ToArray();
     }
-    private static XElement Xml(byte[] bytes)
+    internal static XElement Xml(byte[] bytes)
     {
         try
         {
@@ -133,5 +134,224 @@ public static class CatalogReaders
     {
         var set = new HashSet<string>(StringComparer.Ordinal);
         foreach (var key in keys) if (!set.Add(key)) throw new InvalidDataException("Doppelter " + label + ": " + key);
+    }
+}
+
+/// <summary>Original GAEB field definitions and semantic OZ keys, shared by placement and export.</summary>
+internal sealed class LvBoqBreakdown
+{
+    internal readonly record struct Field(string Type, int Length, bool Numeric);
+
+    internal IReadOnlyList<Field> Fields { get; }
+    internal int ItemDepth { get; }
+    internal Field? Index => Fields.Count > ItemDepth + 1 ? Fields[ItemDepth + 1] : null;
+
+    private LvBoqBreakdown(List<Field> fields, int itemDepth) => (Fields, ItemDepth) = (fields, itemDepth);
+
+    internal static LvBoqBreakdown Read(XElement boq)
+    {
+        var ns = boq.Name.Namespace;
+        var breakdown = RequiredElement(boq, "BoQInfo").Elements(ns + "BoQBkdn").ToArray();
+        if (breakdown.Length is < 1 or > 7) throw new InvalidDataException("Originale BoQBkdn fehlt oder ist ungültig; bitte das LV erneut importieren.");
+        var fields = new List<Field>();
+        foreach (var field in breakdown)
+        {
+            if (field.Descendants().Any(x => x.Name.Namespace != ns)) throw new InvalidDataException("Fremder Namensraum in BoQBkdn.");
+            var type = RequiredElement(field, "Type").Value;
+            var num = RequiredElement(field, "Num").Value;
+            if (!int.TryParse(RequiredElement(field, "Length").Value, NumberStyles.None, CultureInfo.InvariantCulture, out int length) || length is < 1 or > 14 || num is not ("Yes" or "No"))
+                throw new InvalidDataException("Ungültige originale BoQBkdn-Länge oder Num.");
+            fields.Add(new(type, length, num == "Yes"));
+        }
+        int itemDepth = fields.FindIndex(x => x.Type == "Item");
+        if (itemDepth < 0 || fields.Count(x => x.Type == "Item") != 1 ||
+            fields.Take(itemDepth).Where((x, i) => x.Type != "BoQLevel" && !(i == 0 && x.Type == "Lot")).Any() ||
+            fields.Skip(itemDepth + 1).Any(x => x.Type != "Index" || x.Length != 1) || fields.Count > itemDepth + 2)
+            throw new InvalidDataException("Ungültige Reihenfolge der originalen BoQBkdn.");
+        return new(fields, itemDepth);
+    }
+
+    internal string CanonicalItem(string part, string? suffix) => CanonicalNumber(part, Fields[ItemDepth], suffix, Index);
+
+    internal static IEnumerable<XElement> NumberedPositions(XElement itemList)
+    {
+        var ns = itemList.Name.Namespace;
+        return itemList.Elements().Where(element => element.Name == ns + "Item" || element.Name == ns + "MarkupItem");
+    }
+
+    internal static string CanonicalNumber(string part, Field field, string? suffix, Field? index)
+    {
+        var canonical = CheckPart(part, field);
+        if (suffix == null) return canonical;
+        if (index == null) throw new InvalidDataException("RNoIndex ohne originale Index-Gliederung.");
+        return canonical + "." + CheckPart(suffix, index.Value);
+    }
+
+    private static string CheckPart(string part, Field field)
+    {
+        if (part.Length > field.Length || part.Any(c => field.Numeric ? c is < '0' or > '9' : !(c is >= '0' and <= '9' or >= 'A' and <= 'Z' or >= 'a' and <= 'z' or '_')))
+            throw new InvalidDataException("Teil-OZ passt nicht zur originalen BoQBkdn: " + part);
+        return field.Numeric ? part.TrimStart('0') : part;
+    }
+
+    internal static XElement RequiredElement(XElement parent, string name)
+    {
+        var matches = parent.Elements(parent.Name.Namespace + name).ToArray();
+        return matches.Length == 1 ? matches[0] : throw new InvalidDataException("Fehlendes oder doppeltes " + name + " im X82-Snapshot.");
+    }
+}
+
+/// <summary>Exact source-title and position placement; no similar text/OZ fallback.</summary>
+internal sealed class LvSourceLayout
+{
+    internal sealed record Title(LvTitleAnchor Anchor, List<string> PositionIds)
+    {
+        internal HashSet<string> SourceNumbers { get; } = new(StringComparer.Ordinal);
+        internal string? SourceNumberError { get; set; }
+    }
+    internal Dictionary<string, Title> Titles { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, Title> PositionTitles { get; } = new(StringComparer.Ordinal);
+    internal HashSet<string> XmlIds { get; } = new(StringComparer.Ordinal);
+    internal string? Error { get; private set; }
+    internal string? BreakdownError { get; private set; }
+    private LvBoqBreakdown? Breakdown { get; set; }
+
+    internal static LvSourceLayout From(Catalog<LvEntry> catalog)
+    {
+        var result = new LvSourceLayout();
+        Title AddTitle(LvTitleAnchor anchor)
+        {
+            var title = new Title(anchor, []);
+            if (!result.Titles.TryAdd(anchor.Key, title)) throw new InvalidDataException("LV-Titel ist nicht eindeutig.");
+            return title;
+        }
+        void AddPosition(Title title, string id)
+        {
+            title.PositionIds.Add(id);
+            if (!result.PositionTitles.TryAdd(id, title)) throw new InvalidDataException("LV-Position ist nicht eindeutig.");
+        }
+
+        try
+        {
+            if (catalog.Source.X82SnapshotBase64 is not { } encoded)
+            {
+                result.BreakdownError = "Eingebetteter X82-Snapshot mit originaler BoQBkdn fehlt; bitte das Stamm-LV erneut importieren.";
+                // Legacy templates lack the XML tree. Use only existing exact inferred title paths.
+                foreach (var group in catalog.Entries.GroupBy(entry => new LvTitleAnchor(entry.BoqId, "", entry.NumberParts.SkipLast(1).ToList()).Key))
+                {
+                    var first = group.First();
+                    var title = AddTitle(new(first.BoqId, "", first.NumberParts.SkipLast(1).ToList()));
+                    foreach (var item in group) AddPosition(title, item.Id);
+                }
+                return result;
+            }
+            if (encoded.Length > ((CatalogReaders.MaxBytes + 2) / 3) * 4) throw new InvalidDataException("LV-Snapshot überschreitet das Größenlimit.");
+            var bytes = Convert.FromBase64String(encoded);
+            if (bytes.Length > CatalogReaders.MaxBytes || !Convert.ToHexString(SHA256.HashData(bytes)).Equals(catalog.Source.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("LV-Snapshot hat einen abweichenden SHA-256-Wert.");
+            XNamespace ns = "http://www.gaeb.de/GAEB_DA_XML/DA82/3.3";
+            var root = CatalogReaders.Xml(bytes);
+            if (root.Name != ns + "GAEB") throw new InvalidDataException("Kein DA82-Snapshot.");
+            foreach (var value in root.DescendantsAndSelf().Attributes("ID").Select(a => a.Value)) result.XmlIds.Add(value);
+            var structuralIds = new HashSet<string>(StringComparer.Ordinal);
+            var masterIds = catalog.Entries.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+            var boqs = root.Descendants(ns + "BoQ").ToArray();
+            if (boqs.Length != 1) result.BreakdownError = "LV-Ergänzungen benötigen genau ein Quell-LV (BoQ) für den GAEB-Export.";
+            else
+            {
+                try { result.Breakdown = LvBoqBreakdown.Read(boqs[0]); }
+                catch (InvalidDataException ex) { result.BreakdownError = ex.Message; }
+            }
+            foreach (var boq in boqs)
+            {
+                string boqId = (string?)boq.Attribute("ID") ?? "";
+                if (boqId.Length == 0) continue;
+                Visit(boq, boqId, "", []);
+            }
+            void Visit(XElement section, string boqId, string categoryId, List<string> parts)
+            {
+                if (!structuralIds.Add(categoryId.Length == 0 ? boqId : categoryId)) throw new InvalidDataException("LV-Titel-ID ist nicht eindeutig.");
+                var bodies = section.Elements(ns + "BoQBody").ToArray();
+                if (bodies.Length != 1) return; // Cannot identify one writable destination.
+                var body = bodies[0];
+                var subgroups = body.Elements(ns + "BoQCtgy").ToArray();
+                foreach (var category in subgroups)
+                    if ((string?)category.Attribute("ID") is { Length: > 0 } id && (string?)category.Attribute("RNoPart") is { Length: > 0 } part)
+                        Visit(category, boqId, id, [.. parts, part]);
+                var itemLists = body.Elements(ns + "Itemlist").ToArray();
+                var positions = itemLists.SelectMany(list => list.Elements(ns + "Item"))
+                    .Select(item => (string?)item.Attribute("ID") ?? "").ToArray();
+                if (itemLists.Length > 1 || subgroups.Length > 0 || (positions.Length == 0 && categoryId.Length == 0)
+                    || positions.Any(id => !masterIds.Contains(id))) return;
+                var title = AddTitle(new(boqId, categoryId, parts));
+                foreach (var id in positions) AddPosition(title, id);
+                if (result.Breakdown is not { } breakdown) return;
+                foreach (var item in itemLists.SelectMany(LvBoqBreakdown.NumberedPositions))
+                {
+                    try
+                    {
+                        if ((string?)item.Attribute("RNoPart") is not { Length: > 0 } part)
+                            throw new InvalidDataException("Fehlendes oder ungültiges RNoPart im Stamm-LV.");
+                        if (!title.SourceNumbers.Add(breakdown.CanonicalItem(part, (string?)item.Attribute("RNoIndex"))))
+                            throw new InvalidDataException("Doppelte semantische Teil-OZ im Stamm-LV: " + part);
+                    }
+                    catch (InvalidDataException ex) { title.SourceNumberError = ex.Message; break; }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is InvalidDataException or FormatException)
+        {
+            result.Titles.Clear(); result.PositionTitles.Clear(); result.Error = ex.Message;
+        }
+        return result;
+    }
+
+    internal bool CanPlace(LvSupplement supplement) => Titles.TryGetValue(supplement.Title.Key, out var title)
+        && (supplement.AfterSourceItemId.Length == 0 || title.PositionIds.Contains(supplement.AfterSourceItemId, StringComparer.Ordinal));
+
+    internal (string Code, string Message)? CheckPlacement(LvSupplement supplement, HashSet<(string Title, string Number)> placed)
+    {
+        if (Error != null) return ("LV_SUPPLEMENT_ANCHOR", Error);
+        if (Breakdown == null) return ("LV_SUPPLEMENT_BREAKDOWN", BreakdownError!);
+        if (!CanPlace(supplement)) return ("LV_SUPPLEMENT_ANCHOR", "Titel oder Anker nicht exakt im Quell-LV vorhanden.");
+        var title = Titles[supplement.Title.Key];
+        if (title.SourceNumberError != null) return ("LV_SUPPLEMENT_OZ", title.SourceNumberError);
+
+        // The general input check requires one Item part and at most one nonempty Index.
+        var parts = supplement.Number.Split('.');
+        string number;
+        try { number = Breakdown.CanonicalItem(parts[0], parts.Length == 2 ? parts[1] : null); }
+        catch (InvalidDataException ex) { return ("LV_SUPPLEMENT_OZ", ex.Message); }
+        return title.SourceNumbers.Contains(number) || !placed.Add((title.Anchor.Key, number))
+            ? ("LV_SUPPLEMENT_OZ", "OZ ist im Ziel-Titel des LV bereits belegt.") : null;
+    }
+
+    internal IEnumerable<LvSupplement> PlacedSupplements(IEnumerable<LvSupplement> supplements)
+    {
+        var placed = new HashSet<(string Title, string Number)>();
+        foreach (var supplement in supplements)
+            if (!supplement.IsUnresolved && !XmlIds.Contains(supplement.Id) && TemplateValidator.SupplementInputError(supplement) == null
+                && CheckPlacement(supplement, placed) == null)
+                yield return supplement;
+    }
+
+    internal static IReadOnlyList<LvEntry> EffectiveEntries(Catalog<LvEntry> catalog, List<LvSupplement>? supplements, LvSourceLayout? layout = null)
+    {
+        if (supplements == null || supplements.All(s => s.IsUnresolved)) return catalog.Entries.AsReadOnly();
+        layout ??= From(catalog);
+        var usable = layout.PlacedSupplements(supplements);
+        var groups = usable.GroupBy(s => (s.Title.Key, s.AfterSourceItemId)).ToDictionary(g => g.Key, g => g.Select(s => s.ToEntry()).ToArray());
+        var result = new List<LvEntry>();
+        var seenTitles = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in catalog.Entries)
+        {
+            layout.PositionTitles.TryGetValue(item.Id, out var title);
+            if (title != null && seenTitles.Add(title.Anchor.Key) && groups.TryGetValue((title.Anchor.Key, ""), out var first)) result.AddRange(first);
+            result.Add(item);
+            if (title != null && groups.TryGetValue((title.Anchor.Key, item.Id), out var after)) result.AddRange(after);
+        }
+        foreach (var title in layout.Titles.Values)
+            if (title.PositionIds.Count == 0 && groups.TryGetValue((title.Anchor.Key, ""), out var positions)) result.AddRange(positions);
+        return result.AsReadOnly();
     }
 }

@@ -103,6 +103,24 @@ public sealed class MappingRule
     [JsonRequired] public List<MappingPosition> Positions { get; set; } = [];
     public override string ToString() => $"{BgkKey} / {TypeNumber} | Bedingungen: {Conditions?.Count ?? 0} | Positionen: {string.Join("; ", Positions ?? [])}";
 }
+public sealed record LvTitleAnchor(string BoqId, string CategoryId, List<string> NumberParts)
+{
+    [JsonIgnore] internal string Key => BoqId + "\0" + CategoryId + "\0" + string.Join(".", NumberParts);
+}
+
+/// <summary>Project-local metadata; never part of the imported source stamp or entries.</summary>
+public sealed record LvSupplement(string Id, LvTitleAnchor Title, string AfterSourceItemId,
+    string Number, string Text, string Unit, string Description)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsUnresolved { get; init; }
+    public LvEntry ToEntry()
+    {
+        List<string> parts = [.. Title.NumberParts, .. Number.Split('.')];
+        return new(Id, Title.BoqId, parts, string.Join(".", parts), Text, Description, Unit);
+    }
+}
+
 public sealed class AvaTemplate
 {
     [JsonRequired] public int SchemaVersion { get; set; } = 3;
@@ -115,6 +133,9 @@ public sealed class AvaTemplate
     [JsonRequired] public ParameterSource TypeIdentification { get; set; } = new() { Kind = ParameterKind.BuiltIn, Name = "Typnummer", BuiltInId = "ALL_MODEL_TYPE_COMMENTS", Spec = "TEXT", Scope = ParameterScope.Type };
     [JsonRequired] public Catalog<BgkEntry> BgkCatalog { get; set; } = new(new("", "", ""), []);
     [JsonRequired] public Catalog<LvEntry> LvCatalog { get; set; } = new(new("", "", ""), []);
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<LvSupplement>? LvSupplements { get; set; }
+    [JsonIgnore] public IReadOnlyList<LvEntry> EffectiveLvEntries => LvSourceLayout.EffectiveEntries(LvCatalog, LvSupplements);
     [JsonRequired] public Catalog<SharedParameter> ParameterCatalog { get; set; } = new(new("", "", ""), []);
     [JsonRequired] public List<MappingRule> Mappings { get; set; } = [];
     // View metadata only: hiding unused mapping branches must never modify the catalog or takeoff rules.

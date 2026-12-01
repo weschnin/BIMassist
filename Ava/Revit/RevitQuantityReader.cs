@@ -4,7 +4,7 @@ using BIMassist.Ava.Core;
 
 namespace BIMassist.Ava.Revit;
 
-/// <summary>Read-only adapter, called synchronously inside the external command's Revit API context.</summary>
+/// <summary>Exact parameter resolution; only an active takeoff can opt into initializing a resolved parameter.</summary>
 public static class RevitQuantityReader
 {
     private const int MaxCandidateDiagnostics = 6;
@@ -12,9 +12,30 @@ public static class RevitQuantityReader
 
     private sealed record CandidateIdentityInfo(string Key, string Description);
 
+    internal sealed record SharedDefaultTarget(ElementId OwnerId, string OwnerUniqueId, ElementId ParameterId,
+        Guid Guid, string Name, ForgeTypeId Spec, StorageType Storage)
+    {
+        internal Parameter Resolve(Document document)
+        {
+            var owner = document.GetElement(OwnerId);
+            if (owner == null || !owner.Document.Equals(document) || owner.UniqueId != OwnerUniqueId)
+                throw new InvalidDataException("Das ursprüngliche Revit-Element für die Initialisierung ist nicht mehr verfügbar.");
+            var parameter = owner.get_Parameter(Guid);
+            if (parameter == null || !parameter.IsShared || parameter.GUID != Guid || !parameter.Id.Equals(ParameterId)
+                || parameter.Definition.Name != Name || !parameter.Definition.GetDataType().Equals(Spec)
+                || parameter.StorageType != Storage)
+                throw new InvalidDataException("Die ursprüngliche gemeinsam genutzte Parameterbindung ist nicht mehr verfügbar.");
+            return parameter;
+        }
+    }
+
     public static IEnumerable<TakeoffElement> Elements(Document document, AvaTemplate template,
         Func<Element, ParameterSource, IReadOnlyList<AvaParameterCandidate>, string?>? chooseAmbiguous = null,
-        ElementId? viewId = null)
+        ElementId? viewId = null) => Elements(document, template, chooseAmbiguous, viewId, null);
+
+    internal static IEnumerable<TakeoffElement> Elements(Document document, AvaTemplate template,
+        Func<Element, ParameterSource, IReadOnlyList<AvaParameterCandidate>, string?>? chooseAmbiguous,
+        ElementId? viewId, Func<SharedDefaultTarget, Parameter, Parameter>? initializeSharedDefault)
     {
         foreach (var element in ModelInstances(document, viewId))
         {
@@ -26,7 +47,7 @@ public static class RevitQuantityReader
             yield return new TakeoffElement(element.Id.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 (source, unit) => Read(document, captured, source, unit,
                     ReferenceEquals(source, template.BgkIdentification) || ReferenceEquals(source, template.TypeIdentification),
-                    chooseAmbiguous == null ? null : candidates => chooseAmbiguous(captured, source, candidates)),
+                    chooseAmbiguous == null ? null : candidates => chooseAmbiguous(captured, source, candidates), initializeSharedDefault),
                 $"Dokument: {(string.IsNullOrWhiteSpace(document.PathName) ? document.Title : document.PathName)}; UniqueId: {element.UniqueId}")
             {
                 ElementUniqueId = element.UniqueId,
@@ -237,7 +258,12 @@ public static class RevitQuantityReader
     }
 
     public static TakeoffValue Read(Document document, Element instance, ParameterSource source, string unit, bool allowMissingText = false,
-        Func<IReadOnlyList<AvaParameterCandidate>, string?>? chooseAmbiguous = null)
+        Func<IReadOnlyList<AvaParameterCandidate>, string?>? chooseAmbiguous = null) =>
+        Read(document, instance, source, unit, allowMissingText, chooseAmbiguous, null);
+
+    private static TakeoffValue Read(Document document, Element instance, ParameterSource source, string unit, bool allowMissingText,
+        Func<IReadOnlyList<AvaParameterCandidate>, string?>? chooseAmbiguous,
+        Func<SharedDefaultTarget, Parameter, Parameter>? initializeSharedDefault)
     {
         var owner = source.Scope == ParameterScope.Type ? document.GetElement(instance.GetTypeId()) : instance;
         Parameter? parameter = null;
@@ -376,6 +402,16 @@ public static class RevitQuantityReader
             if (!UnitCatalog.Allows(source.Spec, unit)) throw Invalid(source, "Leseneinheit passt nicht zur Parameterspezifikation.");
             if (parameter.StorageType != (source.Spec == "INTEGER" ? StorageType.Integer : StorageType.Double))
                 throw Invalid(source, "Numerischer Parameter hat nicht den erwarteten Speicher.");
+        }
+        // Diagnostic reads and ambiguous name comparisons above never initialize candidates. Write only
+        // an exact spec, even where an alternate piping spec is deliberately compatible for reading.
+        if (initializeSharedDefault != null && !allowMissingText && source.Spec != "TEXT"
+            && source.Kind != ParameterKind.BuiltIn && parameter.IsShared && parameter.GUID != Guid.Empty
+            && parameter.Definition.Name == source.Name && parameter.Definition.GetDataType().Equals(spec)
+            && owner != null && !document.IsLinked && instance.Document.Equals(document) && owner.Document.Equals(document))
+        {
+            parameter = initializeSharedDefault(new(owner.Id, owner.UniqueId, parameter.Id, parameter.GUID,
+                source.Name, spec, parameter.StorageType), parameter);
         }
         if (!parameter.HasValue)
         {

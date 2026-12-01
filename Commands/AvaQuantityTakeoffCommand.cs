@@ -6,6 +6,7 @@ using System.Text;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
+using Autodesk.Revit.UI.Events;
 using BIMassist.Ava.Core;
 using BIMassist.Ava.Revit;
 using BIMassist.Ava.Views;
@@ -24,6 +25,10 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         message = "";
         return ExecuteCore(commandData.Application, null, null, out _);
     }
+
+    // Shared host-boundary entry point for navigation from the modal AVA editor.
+    internal static Result Open(UIApplication application)
+        => ExecuteCore(application, null, null, out _);
 
     // The ExternalEvent callback has no Revit command error dialog; retain the summary for its window status.
     internal static Result Recalculate(UIApplication application, bool visibleOnly, Action<AvaQuantityRun> present, out string message)
@@ -45,6 +50,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             var uiDocument = application.ActiveUIDocument;
             if (uiDocument == null) throw new InvalidDataException("Zuerst ein Revit-Projekt öffnen.");
             var document = uiDocument.Document;
+            if (!document.IsValidObject || document.IsLinked) throw new InvalidDataException("Mengenermittlung benötigt das aktive Hauptmodell.");
             if (document.IsFamilyDocument) throw new InvalidDataException("Mengenermittlung steht nur in einem Projekt, nicht im Familieneditor, zur Verfügung.");
             if (!requestedVisibleOnly.HasValue)
             {
@@ -86,6 +92,8 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 : "alle Modellelement-Instanzen im aktuellen Hauptmodell";
             var documentIdentity = string.IsNullOrWhiteSpace(document.PathName)
                 ? "unsaved:" + document.Title : Path.GetFullPath(document.PathName);
+            var transactions = new TakeoffTransactions(application, document);
+            var defaults = new SharedDefaults(document, transactions);
             result = QuantityTakeoff.Calculate(template, RevitQuantityReader.Elements(document, template,
                 (element, source, candidates) =>
                 {
@@ -102,7 +110,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                         throw new OperationCanceledException("Parameterauswahl abgebrochen.");
                     if (dialog.RememberSelection) parameterChoices.Remember(key, dialog.SelectedIdentity);
                     return dialog.SelectedIdentity;
-                }, visibleOnly ? activeView.Id : null), fullSkips.Add, issues.Add);
+                }, visibleOnly ? activeView.Id : null, defaults.Initialize), fullSkips.Add, issues.Add);
             var context = templateDiagnostics + "\n\n" + ResultDiagnostics(result) + "\n\nUmfang: " + scopeDescription
                 + "\nVerknüpfte Modelle werden nicht ausgewertet.";
             if (result.Rows.Count == 0)
@@ -116,23 +124,16 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 }
                 var summary = $"Keine Mengen ermittelt. {result.Examined} Bauteil(e) geprüft. Prüfen Sie BGK-/Typkennzeichnung, Zuordnung und Bedingungen.";
                 ShowDiagnostic(DialogTitle, "Keine Mengen ermittelt", summary, context + "\n" + SkipDiagnostics(result));
-                return Result.Cancelled;
+                // Revit would undo the ribbon command's committed defaults if it returned Cancelled.
+                // A condition evaluating to the newly stored false/zero can legitimately emit no rows.
+                return defaults.InitializedAny ? Result.Succeeded : Result.Cancelled;
             }
             var run = AvaQuantityRunFactory.Create(template, result, document.Title,
                 string.IsNullOrWhiteSpace(document.PathName) ? "" : Path.GetFullPath(document.PathName),
                 scopeDescription, Guid.NewGuid(), DateTimeOffset.UtcNow,
                 groupingSnapshots: RevitQuantityReader.ReadGroupingSnapshots(document, result.Rows.Select(row => row.ElementId)))
                 with { VisibleOnly = visibleOnly };
-            using (var storageTransaction = new Transaction(document, "BIMassist AVA letzter Mengenermittlungslauf"))
-            {
-                if (storageTransaction.Start() != TransactionStatus.Started)
-                    throw new InvalidOperationException("Die Transaktion zum Speichern des letzten Mengenermittlungslaufs konnte nicht gestartet werden.");
-                // Resolve failures before Commit returns; do not leave a modeless Pending transaction.
-                storageTransaction.SetFailureHandlingOptions(storageTransaction.GetFailureHandlingOptions().SetForcedModalHandling(true));
-                AvaQuantityRunStorage.Save(document, run);
-                if (storageTransaction.Commit() != TransactionStatus.Committed)
-                    throw new InvalidOperationException("Der letzte Mengenermittlungslauf wurde nicht im Revit-Projekt bestätigt.");
-            }
+            transactions.Commit("BIMassist AVA letzter Mengenermittlungslauf", () => AvaQuantityRunStorage.Save(document, run));
             var persistedRun = AvaQuantityRunStorage.Load(document);
             if (persistedRun?.RunId != run.RunId)
                 throw new InvalidDataException("Der gerade gespeicherte Mengenermittlungslauf konnte nicht zurückgelesen werden.");
@@ -166,6 +167,12 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         {
             return Result.Cancelled;
         }
+        catch (UnfinishedTakeoffTransactionException ex)
+        {
+            // No further model reads/writes or modal choice UI while Revit resolves the transaction.
+            message = ex.Message;
+            return Result.Failed;
+        }
         catch (Exception ex)
         {
             message = "Mengenermittlung fehlgeschlagen. Ursache: " + ConciseText(ex.Message, 130);
@@ -176,6 +183,183 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 + (result == null ? "" : "\n\n" + ResultDiagnostics(result));
             ShowCalculationError(application, "Berechnung fehlgeschlagen", message, context, result, fullSkips, issues);
             return Result.Failed;
+        }
+    }
+
+    private sealed class SharedDefaults(Document document, TakeoffTransactions transactions)
+    {
+        private readonly Dictionary<(long Owner, Guid Guid), InvalidDataException?> attempts = new();
+        internal bool InitializedAny { get; private set; }
+
+        internal Parameter Initialize(RevitQuantityReader.SharedDefaultTarget target, Parameter current)
+        {
+            var key = (target.OwnerId.Value, target.Guid);
+            var attempted = attempts.TryGetValue(key, out var failure);
+            if (failure != null) throw failure;
+            try
+            {
+                if (current.HasValue) return current;
+                if (attempted)
+                    throw new InvalidDataException("Der bestätigte Parameterwert ist nicht mehr verfügbar; keine erneute Initialisierung in diesem Lauf.");
+                if (current.IsReadOnly) throw new InvalidDataException("Der Revit-Parameter ist schreibgeschützt.");
+                var parameter = target.Resolve(document);
+                if (parameter.HasValue) return parameter;
+                var wroteDefault = false;
+                transactions.Commit("BIMassist AVA Parameter initialisieren: " + target.Name, () =>
+                {
+                    var targetParameter = target.Resolve(document);
+                    // Recheck identity, writeability and HasValue inside the transaction, never overwrite a value.
+                    if (targetParameter.HasValue) return;
+                    if (targetParameter.IsReadOnly) throw new InvalidDataException("Der Revit-Parameter ist schreibgeschützt.");
+                    bool changed = target.Storage switch
+                    {
+                        StorageType.Integer => targetParameter.Set(0),
+                        StorageType.Double => targetParameter.Set(0d),
+                        _ => throw new InvalidDataException("Nicht unterstützter Parameterspeicher.")
+                    };
+                    if (!changed || !HasDefault(targetParameter, target.Storage))
+                        throw new InvalidDataException("Revit hat den Standardwert beim Schreiben nicht bestätigt.");
+                    wroteDefault = true;
+                }, rejectRevitFailures: true);
+                var persisted = target.Resolve(document);
+                if (wroteDefault && !HasDefault(persisted, target.Storage))
+                    throw new InvalidDataException("Der Standardwert konnte nach Commit nicht zurückgelesen werden.");
+                if (wroteDefault)
+                {
+                    attempts.Add(key, null);
+                    InitializedAny = true;
+                }
+                return persisted;
+            }
+            catch (Exception ex) when (ex is not UnfinishedTakeoffTransactionException
+                and not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+            {
+                var issue = new InvalidDataException("Initialisierung des gemeinsam genutzten Parameters „" + target.Name
+                    + "“ am Revit-Element " + target.OwnerId.Value + " (GUID " + target.Guid + ") nicht bestätigt: " + ex.Message, ex);
+                attempts[key] = issue;
+                throw issue;
+            }
+        }
+
+        private static bool HasDefault(Parameter parameter, StorageType storage) => parameter.HasValue
+            && (storage == StorageType.Integer ? parameter.AsInteger() == 0 : parameter.AsDouble() == 0d);
+    }
+
+    private sealed class UnfinishedTakeoffTransactionException(string transactionName) : InvalidOperationException(
+        "Revit-Transaktion noch nicht bestätigt: " + transactionName
+        + ". Dieser Lauf wird nicht angezeigt; nach Abschluss der Revit-Fehlerbehandlung erneut berechnen.");
+
+    private sealed class TakeoffTransactions(UIApplication application, Document document)
+    {
+        private Transaction? current;
+        private UnfinishedTakeoffTransactionException? deferredError;
+        private bool executing, subscribed;
+
+        internal void Commit(string name, Action change, bool rejectRevitFailures = false)
+        {
+            if (!document.IsValidObject || document.IsLinked || document.IsFamilyDocument
+                || application.ActiveUIDocument?.Document.Equals(document) != true
+                || document.IsReadOnly || document.IsModifiable)
+                throw new InvalidOperationException("Das aktive Revit-Hauptmodell ist für diese Änderung nicht verfügbar.");
+            // Subscribe in the valid API callback before taking ownership of any transaction.
+            if (!subscribed)
+            {
+                application.Idling += OnIdling;
+                subscribed = true;
+            }
+            executing = true;
+            try
+            {
+                current = new Transaction(document, name);
+                if (current.Start() != TransactionStatus.Started)
+                    throw new InvalidOperationException("Revit konnte die Transaktion nicht starten: " + name);
+                var options = current.GetFailureHandlingOptions().SetForcedModalHandling(true);
+                var failures = rejectRevitFailures ? new RejectParameterFailures() : null;
+                if (failures != null)
+                    options.SetFailuresPreprocessor(failures).SetClearAfterRollback(true);
+                current.SetFailureHandlingOptions(options);
+                change();
+                var committed = current.Commit();
+                if (committed != TransactionStatus.Committed || current.GetStatus() != TransactionStatus.Committed)
+                    throw new InvalidOperationException("Die Transaktion wurde nicht im Revit-Projekt bestätigt: " + name
+                        + " (" + committed + "). " + failures?.Reason);
+            }
+            finally
+            {
+                try
+                {
+                    if (!ReleaseTerminalTransaction())
+                    {
+                        deferredError = new UnfinishedTakeoffTransactionException(name);
+                        throw deferredError;
+                    }
+                    TryUnsubscribe();
+                }
+                finally { executing = false; }
+            }
+        }
+
+        private bool ReleaseTerminalTransaction()
+        {
+            if (current == null) return true;
+            var transaction = current;
+            try
+            {
+                var status = transaction.GetStatus();
+                if (status == TransactionStatus.Started)
+                {
+                    transaction.RollBack();
+                    status = transaction.GetStatus();
+                }
+                if (status is not (TransactionStatus.Committed or TransactionStatus.RolledBack or TransactionStatus.Uninitialized))
+                    return false;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceError("AVA Revit transaction recovery: " + ex);
+                return false;
+            }
+            current = null;
+            try { transaction.Dispose(); }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceError("AVA Revit transaction cleanup: " + ex); }
+            return true;
+        }
+
+        private void OnIdling(object? sender, IdlingEventArgs args)
+        {
+            if (executing) return;
+            executing = true;
+            try
+            {
+                if (!ReleaseTerminalTransaction()) return;
+                TryUnsubscribe();
+                var error = deferredError;
+                deferredError = null;
+                if (error != null) TaskDialog.Show(DialogTitle, error.Message);
+            }
+            finally { executing = false; }
+        }
+
+        private void TryUnsubscribe()
+        {
+            // Event cleanup must not overwrite an already confirmed transaction outcome.
+            if (!subscribed) return;
+            try { application.Idling -= OnIdling; subscribed = false; }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceError("AVA Revit Idling cleanup: " + ex); }
+        }
+    }
+
+    // Never use Revit's failure resolution to make unrelated model changes for a default value.
+    private sealed class RejectParameterFailures : IFailuresPreprocessor
+    {
+        internal string? Reason { get; private set; }
+
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor)
+        {
+            var failures = accessor.GetFailureMessages();
+            if (failures.Count == 0) return FailureProcessingResult.Continue;
+            Reason = string.Join("; ", failures.Take(3).Select(failure => failure.GetDescriptionText()));
+            return FailureProcessingResult.ProceedWithRollBack;
         }
     }
 

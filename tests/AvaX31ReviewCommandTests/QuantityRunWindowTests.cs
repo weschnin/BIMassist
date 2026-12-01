@@ -37,8 +37,26 @@ internal static class QuantityRunWindowTests
 
     private static AvaQuantityRunWindow WithSettings(AvaQuantityRun run, AvaQuantityViewSettings settings,
         Action<AvaQuantityViewSettings> changed, Action<bool>? missing = null, Action<AvaQuantityTable>? excel = null)
-        => new(run, [], (_, _) => { }, (_, _) => { }, () => { }, _ => { }, _ => { },
+        => new(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { },
             settings: settings, postSettings: changed, postMissing: missing, postExcel: excel);
+
+    internal static void OpensTemplateOnExplicitClick()
+    {
+        var calls = 0;
+        var unexpected = 0;
+        var window = new AvaQuantityRunWindow(Run(Record()), [], (_, _) => unexpected++, () => unexpected++,
+            () => unexpected++, _ => { }, _ => unexpected++, openTemplate: () => calls++);
+        try
+        {
+            window.Show();
+            var button = Button(window, "AVA-Vorlage öffnen");
+            Check(button.IsVisible && button.IsEnabled && calls == 0 && Grid(window).SelectedItems.Count == 0,
+                "Takeoff must offer the template action with no selected row and without opening the editor automatically.");
+            button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check(calls == 1 && unexpected == 0 && window.IsVisible, "A navigation click must only post the template action and keep the takeoff window open.");
+        }
+        finally { window.Close(); }
+    }
 
     internal static void SettingsRoundTripAndRefresh()
     {
@@ -46,7 +64,7 @@ internal static class QuantityRunWindowTests
         {
             Columns = [new("Result", 0, true, 177), new("BimassistId", 1, false, 123)],
             Sorts = [new("Result", true), new("Ordinal", false)],
-            Grouping = "Gewerk (Typ)", VisibleOnly = true, X31UseRevitElementId = true
+            Grouping = "Gewerk (Typ)", VisibleOnly = true
         };
         var changes = new List<AvaQuantityViewSettings>();
         var run = Run(Record());
@@ -62,8 +80,8 @@ internal static class QuantityRunWindowTests
             Check(result.DisplayIndex == 0 && result.Width.Value == 177 && id.Visibility == Visibility.Collapsed,
                 "Restore must apply stable column keys, visibility, display order, and widths.");
             captured = Capture(window);
-            Check(captured.Sorts.SequenceEqual(custom.Sorts) && captured.Grouping == custom.Grouping && captured.VisibleOnly && captured.X31UseRevitElementId,
-                "Capture must retain all sort keys/directions, grouping, view scope, and X31 ID choice.");
+            Check(captured.Sorts.SequenceEqual(custom.Sorts) && captured.Grouping == custom.Grouping && captured.VisibleOnly,
+                "Capture must retain all sort keys/directions, grouping and view scope.");
             Check(grid.Items.SortDescriptions.Count == 2 && result.SortDirection == System.ComponentModel.ListSortDirection.Descending,
                 "Sort restoration must affect the actual collection view and sort glyph.");
             result.Width = 201;
@@ -81,7 +99,7 @@ internal static class QuantityRunWindowTests
             window.SetRun(run with { Records = [Record("17", 8m)] });
             captured = Capture(window);
             Check(captured.Columns.SequenceEqual(before.Columns) && captured.Sorts.SequenceEqual(before.Sorts)
-                && captured.Grouping == before.Grouping && captured.VisibleOnly && captured.X31UseRevitElementId,
+                && captured.Grouping == before.Grouping && captured.VisibleOnly,
                 "SetRun must preserve the user's current presentation instead of reinitializing it.");
             Check(changes.Count == count, "SetRun must suppress transient restore notifications.");
             window.SetRun(run with { Records = [Record() with { GroupingValues = new Dictionary<string, string>(), GroupingParameter = "", GroupingValue = "" }] });
@@ -101,7 +119,7 @@ internal static class QuantityRunWindowTests
         {
             var restored = Capture(reopened);
             Check(restored.Columns.SequenceEqual(captured.Columns) && restored.Sorts.SequenceEqual(captured.Sorts)
-                && restored.Grouping == "" && restored.VisibleOnly && restored.X31UseRevitElementId,
+                && restored.Grouping == "" && restored.VisibleOnly,
                 "Reopening must restore all captured settings, including an explicit no-grouping choice.");
         }
         finally { reopened.Close(); }
@@ -162,9 +180,9 @@ internal static class QuantityRunWindowTests
             Check(toolbars[0].Children.OfType<Control>().Take(4).Select(control => control is ComboBox ? "Gruppierung" : ((Button)control).Content?.ToString())
                 .SequenceEqual(["Gruppierung", "Neu berechnen", "Selektieren", "Isolieren"]),
                 "Row one must start with grouping, recalculate, select, isolate in that order.");
-            Check(toolbars[1].Children.OfType<Control>().Select(control => control is ComboBox ? "X31-Bemerkung" : ((Button)control).Content?.ToString())
-                .SequenceEqual(["X31-Bemerkung", "X31 exportieren", "X82 exportieren", "Excel exportieren"]),
-                "Row two must contain the identity selector and X31, X82, Excel exports in that order.");
+            Check(toolbars[1].Children.OfType<Control>().Select(control => (control as Button)?.Content?.ToString())
+                .SequenceEqual(["X31 exportieren", "X82 exportieren", "Excel exportieren"]),
+                "Row two must contain X31 (fixed Revit ElementID), X82 and Excel exports in that order.");
             Check(toolbars[2].Children.OfType<Button>().Select(button => button.Content?.ToString()).SequenceEqual(["X31 Viewer", "X82 Viewer"]),
                 "Row three must contain the independent file viewers, not model/preflight actions.");
             Check(missing == null, "Initialization must not post missing actions.");
@@ -183,12 +201,9 @@ internal static class QuantityRunWindowTests
             var visible = toolbars[0].Children.OfType<CheckBox>().Single();
             visible.IsChecked = true;
             Check(changes[^1].VisibleOnly, "Visible-only changes must post settings.");
-            var identity = toolbars[1].Children.OfType<ComboBox>().Single();
-            identity.SelectedIndex = 1;
-            Check(changes[^1].X31UseRevitElementId, "X31 identity changes must post settings.");
         }
         finally { window.Close(); }
-        var runScope = new AvaQuantityRunWindow(Run(Record()) with { VisibleOnly = true }, [], (_, _) => { }, (_, _) => { }, () => { }, _ => { }, _ => { });
+        var runScope = new AvaQuantityRunWindow(Run(Record()) with { VisibleOnly = true }, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { });
         try { Check(Capture(runScope).VisibleOnly, "Without saved view settings the checkbox must use the run's captured VisibleOnly scope."); }
         finally { runScope.Close(); }
         var savedScope = WithSettings(Run(Record()) with { VisibleOnly = true }, new() { VisibleOnly = false }, _ => { });
@@ -257,7 +272,7 @@ internal static class QuantityRunWindowTests
         AvaQuantityTable? exported = null;
         var actions = new List<(string Id, bool Isolate)>();
         var window = new AvaQuantityRunWindow(Run(records), [], (ids, isolate) => actions.Add((ids.Single(), isolate)),
-            (_, _) => { }, () => { }, _ => { }, _ => { }, settings: new() { Grouping = "" }, postExcel: table => exported = table);
+            () => { }, () => { }, _ => { }, _ => { }, settings: new() { Grouping = "" }, postExcel: table => exported = table);
         window.ShowActivated = false;
         window.ShowInTaskbar = false;
         try
@@ -465,7 +480,7 @@ internal static class QuantityRunWindowTests
 
     internal static void GroupingAlwaysReflectsCurrentChoice()
     {
-        var window = new AvaQuantityRunWindow(Run(Record()), [], (_, _) => { }, (_, _) => { }, () => { }, _ => { }, _ => { });
+        var window = new AvaQuantityRunWindow(Run(Record()), [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { });
         try
         {
             var grid = Grid(window);

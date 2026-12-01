@@ -12,6 +12,7 @@ namespace BIMassist.Ava.Views;
 internal sealed class PositionEditorWindow : Window
 {
     private readonly AvaTemplate template;
+    private readonly IReadOnlyDictionary<string, LvEntry> lvById;
     private readonly MappingPosition draft;
     private readonly W.TreeView lvTree = new() { Margin = new Thickness(4) };
     private readonly W.TextBox lvSearch = EditorUi.Input();
@@ -39,7 +40,8 @@ internal sealed class PositionEditorWindow : Window
 
     public PositionEditorWindow(AvaTemplate template, MappingPosition? existing)
     {
-        this.template = template; draft = existing == null ? new() : TemplateJson.Copy(existing);
+        this.template = template;
+        lvById = template.EffectiveLvEntries.ToDictionary(position => position.Id, StringComparer.Ordinal); draft = existing == null ? new() : TemplateJson.Copy(existing);
         lvExpandAll = EditorUi.Button("Alles aufklappen", () => ExpandLv(true));
         lvCollapseAll = EditorUi.Button("Alles zuklappen", () => ExpandLv(false));
         bindings = TemplateJson.Copy(draft.Quantity?.Variables ?? new List<FormulaVariable>());
@@ -74,7 +76,7 @@ internal sealed class PositionEditorWindow : Window
             {
                 selectedLv = lvTree.SelectedItem is W.TreeViewItem { Tag: CatalogTreeNode node }
                     && node.Key.StartsWith("item:", StringComparison.Ordinal)
-                    ? template.LvCatalog.Entries.FirstOrDefault(item => item.Id == node.SourceId)
+                    ? lvById.GetValueOrDefault(node.SourceId)
                     : null;
                 lvDetail.Text = selectedLv is { } selected ? LvPositionDisplay.Details(template.LvCatalog, selected) : "";
                 preview.Text = "";
@@ -83,7 +85,7 @@ internal sealed class PositionEditorWindow : Window
             finally { syncingLvTree = false; }
         };
         lvSearch.TextChanged += (_, _) => RefreshLvTree();
-        selectedLv = template.LvCatalog.Entries.FirstOrDefault(l => l.Id == draft.LvItemId);
+        selectedLv = lvById.GetValueOrDefault(draft.LvItemId);
         RefreshLvTree();
         Loaded += (_, _) => (lvTree.SelectedItem as W.TreeViewItem)?.Focus();
         lvDetail.Text = selectedLv is { } initial ? LvPositionDisplay.Details(template.LvCatalog, initial) : "";
@@ -209,21 +211,22 @@ internal sealed class PositionEditorWindow : Window
                 {
                     Tag = node,
                     IsExpanded = lvTreeExpansion.GetValueOrDefault(node.Key, false),
-                    Header = new W.TextBlock { Text = node.Label, TextWrapping = TextWrapping.Wrap, MaxWidth = 850,
+                    Header = new W.TextBlock { Text = node.Label, FontWeight = node.IsLvSupplement ? FontWeights.Bold : FontWeights.Normal,
+                        TextWrapping = TextWrapping.Wrap, MaxWidth = 850,
                         Margin = new Thickness(3, 4, 3, 4) }
                 };
                 EditorUi.SelectTreeItemOnClick(item);
-                item.Expanded += (_, _) => { if (!syncingLvTree) lvTreeExpansion[node.Key] = true; };
-                item.Collapsed += (_, _) => { if (!syncingLvTree) lvTreeExpansion[node.Key] = false; };
+                item.Expanded += (_, e) => { if (!syncingLvTree && ReferenceEquals(e.OriginalSource, item)) lvTreeExpansion[node.Key] = true; };
+                item.Collapsed += (_, e) => { if (!syncingLvTree && ReferenceEquals(e.OriginalSource, item)) lvTreeExpansion[node.Key] = false; };
                 foreach (var child in node.Children) item.Items.Add(Create(child));
                 if (node.Key.StartsWith("item:", StringComparison.Ordinal) && node.SourceId == selectedLv?.Id)
                     selectedItem = item;
                 return item;
             }
             foreach (var node in CatalogTreeModel.BuildLv(template, lvSearch.Text)) lvTree.Items.Add(Create(node));
-            if (selectedLv is { } assigned && selectedItem != null)
+            if (selectedItem != null)
             {
-                selectedItem = FindPosition(lvTree, assigned.Id) ?? selectedItem;
+                // Preserve the saved choice without expanding the source hierarchy on open.
                 selectedItem.IsSelected = true;
             }
         }

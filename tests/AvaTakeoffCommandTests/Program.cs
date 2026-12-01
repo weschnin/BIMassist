@@ -23,9 +23,10 @@ Check(source.Contains("dauerhaft in Ansicht oder Kategorie sowie temporär ausge
     && source.Contains("Elemente außerhalb des Zuschneidebereichs können dennoch enthalten sein")
     && source.Contains("keine pixelgenaue Sichtbarkeits- oder Verdeckungsprüfung"), "Scope results must disclose crop-boundary and pixel-visibility limitations");
 Check(source.Contains("TransactionMode.Manual")
-    && source.Contains("new Transaction(document, \"BIMassist AVA letzter Mengenermittlungslauf\")")
+    && source.Contains("transactions.Commit(\"BIMassist AVA letzter Mengenermittlungslauf\"")
     && source.Contains("AvaQuantityRunStorage.Save(document, run)"), "The last takeoff run must be written in one explicit project-storage transaction");
-Check(!source.Contains("parameter.Set(") && !source.Contains("ElementTransformUtils."), "Takeoff must not modify model parameters or geometry");
+// ExecuteTests covers permitted default writes against the writable parameter boundary.
+Check(!source.Contains("ParameterBindings") && !source.Contains("ElementTransformUtils."), "Takeoff must not create bindings or change geometry explicitly");
 Check(source.Contains("document.IsFamilyDocument") && source.Contains("ActiveUIDocument"), "Command must reject missing project/family context");
 Check(source.Contains("QuantityTakeoff.Calculate") && source.Contains("RevitQuantityReader.Elements")
     && source.Contains("AvaQuantityRunFactory.Create") && source.Contains("AvaQuantityRunWindowHost.Show"),
@@ -45,4 +46,4 @@ Check(transfer.Contains("Application.Documents") && transfer.Contains("!document
 Check(transfer.Contains("BgkReferenceTransfer.CreatePlan") && transfer.Contains("writer.Write(activeDocument"),
     "Reference transfer must use the shared exact-match planner and writer on the active project");
 ExecuteTests.Run();
-Console.WriteLine("PASS AVA quantity command ribbon/context/read-only and deferred export wiring (static, no Revit-host claim)");
+Console.WriteLine("PASS AVA quantity command ribbon/context and deferred export wiring (static, no Revit-host claim)");

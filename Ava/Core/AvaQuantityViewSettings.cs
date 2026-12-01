@@ -11,7 +11,6 @@ public sealed record AvaQuantityViewSettings
     public IReadOnlyList<AvaQuantitySortSetting> Sorts { get; init; } = [];
     public string Grouping { get; init; } = "";
     public bool VisibleOnly { get; init; }
-    public bool X31UseRevitElementId { get; init; }
 }
 
 public sealed record AvaQuantityColumnSetting(string Key, int DisplayIndex, bool Visible, double Width);
@@ -38,6 +37,8 @@ public static class AvaQuantityViewSettingsCodec
         if (json.Length > MaxJsonCharacters) throw new InvalidDataException("Die Ansichtseinstellungen sind zu groß.");
         try
         {
+            // Version 1 may contain the retired X31UseRevitElementId property. Unknown
+            // properties are ignored; the export no longer reads an identity preference.
             var settings = JsonSerializer.Deserialize<AvaQuantityViewSettings>(json, Options)
                 ?? throw new InvalidDataException("Die Mengenermittlungsansicht ist leer.");
             Validate(settings);

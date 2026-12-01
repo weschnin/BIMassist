@@ -6,7 +6,7 @@ if (root == null) throw new Exception("Repository not found");
 var host = File.ReadAllText(Path.Combine(root.FullName, "Ava/Revit/AvaQuantityRunWindowHost.cs"));
 var handler = File.ReadAllText(Path.Combine(root.FullName, "Commands/AvaX31ReviewCommand.cs"));
 void Check(bool yes, string message) { if (!yes) throw new Exception(message); }
-Check(host.Contains("if (message == AvaQuantityViewSettingsSession.SavedMessage) return;"),
+Check(host.Contains("message == AvaQuantityViewSettingsSession.SavedMessage) return;"),
     "Successful asynchronous settings saves must not open modal warnings after the window closes.");
 Check(host.Contains("AvaQuantityViewSettingsStorage.Load(document)")
     && host.Contains("new AvaQuantityViewSettingsSession(document,")
@@ -28,3 +28,4 @@ Check(!handler.Contains("Vollständiges LV mit gemessenen Mengen")
     "X82 UI must describe measured-only positions and cumulative LV quantities, not the obsolete complete LV.");
 Console.WriteLine("PASS project-settings, missing-actions and Excel host wiring (production-source checks only; not live Revit)");
 RunRefreshTests.Run(host, handler, root.FullName);
+ShutdownWiringTests.Run(File.ReadAllText(Path.Combine(root.FullName, "App.cs")), host);
