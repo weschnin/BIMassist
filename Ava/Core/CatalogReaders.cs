@@ -54,10 +54,12 @@ public static class CatalogReaders
             entries.Add(new(RequiredAttribute(item, "ID"), RequiredAttribute(boq, "ID"), parts,
                 string.Join(".", parts), string.IsNullOrWhiteSpace(outline) ? detail : outline, detail, item.Element(ns + "QU")?.Value ?? ""));
         }
-        if (entries.Count == 0) throw new InvalidDataException("Keine LV-Positionen gefunden.");
         Unique(entries.Select(e => e.Id), "LV-ID");
         Unique(entries.Select(e => e.BoqId + "\0" + e.Ordinal), "LV-OZ");
-        return new(Stamp(bytes, fileName, "GAEB DA82/3.3") with { X82SnapshotBase64 = Convert.ToBase64String(bytes) }, entries);
+        var catalog = new Catalog<LvEntry>(Stamp(bytes, fileName, "GAEB DA82/3.3") with { X82SnapshotBase64 = Convert.ToBase64String(bytes) }, entries);
+        if (entries.Count == 0 && !LvSourceLayout.From(catalog).HasAuthoringTarget)
+            throw new InvalidDataException("Keine LV-Positionen oder nutzbaren Titel mit originaler BoQBkdn gefunden.");
+        return catalog;
     }
 
     public static Catalog<BgkEntry> ReadBgk(Stream input, string fileName)
@@ -172,6 +174,7 @@ internal sealed class LvBoqBreakdown
     }
 
     internal string CanonicalItem(string part, string? suffix) => CanonicalNumber(part, Fields[ItemDepth], suffix, Index);
+    internal string CanonicalLevel(int depth, string part) => CanonicalNumber(part, Fields[depth], null, null);
 
     internal static IEnumerable<XElement> NumberedPositions(XElement itemList)
     {
@@ -189,7 +192,7 @@ internal sealed class LvBoqBreakdown
 
     private static string CheckPart(string part, Field field)
     {
-        if (part.Length > field.Length || part.Any(c => field.Numeric ? c is < '0' or > '9' : !(c is >= '0' and <= '9' or >= 'A' and <= 'Z' or >= 'a' and <= 'z' or '_')))
+        if (part.Length == 0 || part.Length > field.Length || part.Any(c => field.Numeric ? c is < '0' or > '9' : !(c is >= '0' and <= '9' or >= 'A' and <= 'Z' or >= 'a' and <= 'z' or '_')))
             throw new InvalidDataException("Teil-OZ passt nicht zur originalen BoQBkdn: " + part);
         return field.Numeric ? part.TrimStart('0') : part;
     }
@@ -208,21 +211,30 @@ internal sealed class LvSourceLayout
     {
         internal HashSet<string> SourceNumbers { get; } = new(StringComparer.Ordinal);
         internal string? SourceNumberError { get; set; }
+        internal HashSet<string> ChildNumbers { get; } = new(StringComparer.Ordinal);
+        internal bool CanHostTitles { get; set; }
+        internal string? StructureError { get; set; }
     }
     internal Dictionary<string, Title> Titles { get; } = new(StringComparer.Ordinal);
+    private Dictionary<string, Title> Sections { get; } = new(StringComparer.Ordinal);
+    internal List<LvProjectTitle> PlacedProjectTitles { get; } = [];
+    internal Dictionary<string, string> ProjectTitleErrors { get; } = new(StringComparer.Ordinal);
+    private HashSet<string> ProjectTitleIds { get; } = new(StringComparer.Ordinal);
+    private HashSet<string> PlacedProjectTitleIds { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, Title> PositionTitles { get; } = new(StringComparer.Ordinal);
     internal HashSet<string> XmlIds { get; } = new(StringComparer.Ordinal);
     internal string? Error { get; private set; }
     internal string? BreakdownError { get; private set; }
     private LvBoqBreakdown? Breakdown { get; set; }
+    internal bool HasAuthoringTarget => Sections.Values.Any(s => PositionPlacementError(s.Anchor) == null || ProjectTitleParentError(s.Anchor) == null);
 
-    internal static LvSourceLayout From(Catalog<LvEntry> catalog)
+    internal static LvSourceLayout From(Catalog<LvEntry> catalog, IEnumerable<LvProjectTitle>? projectTitles = null)
     {
         var result = new LvSourceLayout();
-        Title AddTitle(LvTitleAnchor anchor)
+        Title AddSection(LvTitleAnchor anchor)
         {
             var title = new Title(anchor, []);
-            if (!result.Titles.TryAdd(anchor.Key, title)) throw new InvalidDataException("LV-Titel ist nicht eindeutig.");
+            if (!result.Sections.TryAdd(anchor.Key, title)) throw new InvalidDataException("LV-Titel ist nicht eindeutig.");
             return title;
         }
         void AddPosition(Title title, string id)
@@ -240,9 +252,11 @@ internal sealed class LvSourceLayout
                 foreach (var group in catalog.Entries.GroupBy(entry => new LvTitleAnchor(entry.BoqId, "", entry.NumberParts.SkipLast(1).ToList()).Key))
                 {
                     var first = group.First();
-                    var title = AddTitle(new(first.BoqId, "", first.NumberParts.SkipLast(1).ToList()));
+                    var title = AddSection(new(first.BoqId, "", first.NumberParts.SkipLast(1).ToList()));
+                    result.Titles.Add(title.Anchor.Key, title);
                     foreach (var item in group) AddPosition(title, item.Id);
                 }
+                result.ResolveProjectTitles(projectTitles);
                 return result;
             }
             if (encoded.Length > ((CatalogReaders.MaxBytes + 2) / 3) * 4) throw new InvalidDataException("LV-Snapshot überschreitet das Größenlimit.");
@@ -266,24 +280,49 @@ internal sealed class LvSourceLayout
             {
                 string boqId = (string?)boq.Attribute("ID") ?? "";
                 if (boqId.Length == 0) continue;
-                Visit(boq, boqId, "", []);
+                Visit(boq, boqId, "", [], null);
             }
-            void Visit(XElement section, string boqId, string categoryId, List<string> parts)
+            void Visit(XElement section, string boqId, string categoryId, List<string> parts, string? ancestorError)
             {
                 if (!structuralIds.Add(categoryId.Length == 0 ? boqId : categoryId)) throw new InvalidDataException("LV-Titel-ID ist nicht eindeutig.");
                 var bodies = section.Elements(ns + "BoQBody").ToArray();
-                if (bodies.Length != 1) return; // Cannot identify one writable destination.
-                var body = bodies[0];
-                var subgroups = body.Elements(ns + "BoQCtgy").ToArray();
+                var title = AddSection(new(boqId, categoryId, parts));
+                title.StructureError = ancestorError;
+                if (bodies.Length > 1 || (bodies.Length == 0 && categoryId.Length == 0))
+                {
+                    title.StructureError = "Kein eindeutiger Hauptteil im Stamm-LV.";
+                    return;
+                }
+                var body = bodies.SingleOrDefault();
+                var subgroups = body?.Elements(ns + "BoQCtgy").ToArray() ?? [];
+                var itemLists = body?.Elements(ns + "Itemlist").ToArray() ?? [];
+                if (itemLists.Length > 1 || (itemLists.Length > 0 && body!.Elements().Count() != 1)
+                    || (body?.Elements().Any(e => e.Name != ns + "BoQCtgy" && e.Name != ns + "Itemlist"
+                        && e.Name != ns + "Remark" && e.Name != ns + "PerfDescr") ?? false))
+                    title.StructureError = "Mehrdeutiger oder nicht unterstützter Hauptteil im Stamm-LV.";
+                if (result.Breakdown is { } sourceBreakdown && subgroups.Length > 0)
+                {
+                    try
+                    {
+                        if (parts.Count >= sourceBreakdown.ItemDepth) throw new InvalidDataException("Stamm-LV enthält Titel unterhalb der originalen BoQBkdn.");
+                        foreach (var category in subgroups)
+                        {
+                            var key = sourceBreakdown.CanonicalLevel(parts.Count, (string?)category.Attribute("RNoPart") ?? "");
+                            if (!title.ChildNumbers.Add(key)) throw new InvalidDataException("Doppelte semantische Titel-OZ im Stamm-LV.");
+                        }
+                    }
+                    catch (InvalidDataException ex) { title.StructureError = ex.Message; }
+                }
                 foreach (var category in subgroups)
                     if ((string?)category.Attribute("ID") is { Length: > 0 } id && (string?)category.Attribute("RNoPart") is { Length: > 0 } part)
-                        Visit(category, boqId, id, [.. parts, part]);
-                var itemLists = body.Elements(ns + "Itemlist").ToArray();
+                        Visit(category, boqId, id, [.. parts, part], title.StructureError);
+                    else title.StructureError = "Stamm-LV enthält einen Titel ohne ID oder Teil-OZ.";
+                title.CanHostTitles = !itemLists.SelectMany(list => list.Elements()).Any();
                 var positions = itemLists.SelectMany(list => list.Elements(ns + "Item"))
                     .Select(item => (string?)item.Attribute("ID") ?? "").ToArray();
-                if (itemLists.Length > 1 || subgroups.Length > 0 || (positions.Length == 0 && categoryId.Length == 0)
+                if (itemLists.Length > 1 || subgroups.Length > 0
                     || positions.Any(id => !masterIds.Contains(id))) return;
-                var title = AddTitle(new(boqId, categoryId, parts));
+                result.Titles.Add(title.Anchor.Key, title);
                 foreach (var id in positions) AddPosition(title, id);
                 if (result.Breakdown is not { } breakdown) return;
                 foreach (var item in itemLists.SelectMany(LvBoqBreakdown.NumberedPositions))
@@ -301,9 +340,86 @@ internal sealed class LvSourceLayout
         }
         catch (Exception ex) when (ex is InvalidDataException or FormatException)
         {
-            result.Titles.Clear(); result.PositionTitles.Clear(); result.Error = ex.Message;
+            result.Sections.Clear(); result.Titles.Clear(); result.PositionTitles.Clear(); result.Error = ex.Message;
         }
+        result.ResolveProjectTitles(projectTitles);
         return result;
+    }
+
+    private void ResolveProjectTitles(IEnumerable<LvProjectTitle>? projectTitles)
+    {
+        if (projectTitles == null) return;
+        var declarations = projectTitles.ToArray();
+        ProjectTitleIds.UnionWith(declarations.Select(t => t.Id));
+        var duplicateIds = declarations.GroupBy(t => t.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+        // Every child has exactly one more OZ part than its parent. Resolve in depth order, preserving sibling order.
+        foreach (var title in declarations.Where(t => !t.IsUnresolved).OrderBy(t => t.Parent?.NumberParts?.Count ?? -1))
+        {
+            string id = title.Id ?? "";
+            var problem = ProjectTitleInputError(title);
+            if (problem == null && (duplicateIds.Contains(id) || XmlIds.Contains(id)))
+                problem = "Projekt-Titel-ID ist nicht eindeutig oder bereits im Stamm-LV belegt.";
+            problem ??= ProjectTitleParentError(title.Parent);
+            if (problem == null)
+            {
+                var parent = Sections[title.Parent.Key];
+                try
+                {
+                    var key = Breakdown!.CanonicalLevel(title.Parent.NumberParts.Count, title.Number);
+                    if (!parent.ChildNumbers.Add(key)) throw new InvalidDataException("Titel-OZ ist unter dem gewählten übergeordneten Titel bereits belegt.");
+                    var section = new Title(title.Anchor, []) { CanHostTitles = true };
+                    Sections.Add(section.Anchor.Key, section);
+                    if (section.Anchor.NumberParts.Count == Breakdown.ItemDepth) Titles.Add(section.Anchor.Key, section);
+                    PlacedProjectTitles.Add(title);
+                    PlacedProjectTitleIds.Add(id);
+                    continue;
+                }
+                catch (InvalidDataException ex) { problem = ex.Message; }
+            }
+            ProjectTitleErrors[id] = problem;
+        }
+    }
+
+    internal static string? ProjectTitleInputError(LvProjectTitle title)
+    {
+        if (string.IsNullOrWhiteSpace(title.Id) || title.Parent?.NumberParts == null || title.Parent.CategoryId == null
+            || string.IsNullOrWhiteSpace(title.Parent.BoqId) || string.IsNullOrWhiteSpace(title.Number)
+            || string.IsNullOrWhiteSpace(title.Text) || title.Text.Any(char.IsControl))
+            return "Titel benötigt eine ID, einen eindeutigen Eltern-Titel, eine Teil-OZ und einen einzeiligen Kurztext.";
+        try
+        {
+            XmlConvert.VerifyNCName(title.Id);
+            XmlConvert.VerifyXmlChars(title.Text);
+        }
+        catch (XmlException) { return "Titel-ID oder Kurztext enthält für GAEB unzulässige Zeichen."; }
+        return null;
+    }
+
+    private bool IsMissingProjectAnchor(LvTitleAnchor anchor) => ProjectTitleIds.Contains(anchor.CategoryId)
+        && !PlacedProjectTitleIds.Contains(anchor.CategoryId);
+
+    internal string? ProjectTitleParentError(LvTitleAnchor anchor)
+    {
+        if (Error != null || Breakdown == null) return Error ?? BreakdownError;
+        if (IsMissingProjectAnchor(anchor) || !Sections.TryGetValue(anchor.Key, out var parent))
+            return "Übergeordneter Titel nicht exakt im Stamm-LV oder in den eingeordneten Projekt-Titeln vorhanden.";
+        if (parent.StructureError != null) return parent.StructureError;
+        if (anchor.NumberParts.Count >= Breakdown.ItemDepth) return "Die originale BoQBkdn sieht hier nur Positionen vor, keinen weiteren Titel.";
+        if (Breakdown.Fields[anchor.NumberParts.Count].Type != "BoQLevel") return "Die originale BoQBkdn sieht hier keinen LV-Titel vor.";
+        return parent.CanHostTitles ? null : "Ein vorhandener Positionslisteninhalt kann nicht durch Untertitel ersetzt werden.";
+    }
+
+    internal string? PositionPlacementError(LvTitleAnchor anchor)
+    {
+        if (Error != null || Breakdown == null) return Error ?? BreakdownError;
+        if (IsMissingProjectAnchor(anchor) || !Sections.TryGetValue(anchor.Key, out var parent))
+            return "Ziel-Titel nicht exakt im Stamm-LV oder in den eingeordneten Projekt-Titeln vorhanden.";
+        if (parent.StructureError != null) return parent.StructureError;
+        if (anchor.NumberParts.Count < Breakdown.ItemDepth)
+            return "Die originale BoQBkdn erfordert hier einen Untertitel. Wählen Sie einen passenden Untertitel oder legen Sie ihn ausdrücklich an.";
+        if (anchor.NumberParts.Count != Breakdown.ItemDepth || !Titles.ContainsKey(anchor.Key))
+            return "In diesem Titel lässt die originale BoQBkdn keine Positionen zu.";
+        return null;
     }
 
     internal bool CanPlace(LvSupplement supplement) => Titles.TryGetValue(supplement.Title.Key, out var title)
@@ -313,7 +429,8 @@ internal sealed class LvSourceLayout
     {
         if (Error != null) return ("LV_SUPPLEMENT_ANCHOR", Error);
         if (Breakdown == null) return ("LV_SUPPLEMENT_BREAKDOWN", BreakdownError!);
-        if (!CanPlace(supplement)) return ("LV_SUPPLEMENT_ANCHOR", "Titel oder Anker nicht exakt im Quell-LV vorhanden.");
+        if (PositionPlacementError(supplement.Title) is { } error) return ("LV_SUPPLEMENT_ANCHOR", error);
+        if (!CanPlace(supplement)) return ("LV_SUPPLEMENT_ANCHOR", "Positionsanker nicht exakt im Ziel-Titel vorhanden.");
         var title = Titles[supplement.Title.Key];
         if (title.SourceNumberError != null) return ("LV_SUPPLEMENT_OZ", title.SourceNumberError);
 
@@ -335,10 +452,12 @@ internal sealed class LvSourceLayout
                 yield return supplement;
     }
 
-    internal static IReadOnlyList<LvEntry> EffectiveEntries(Catalog<LvEntry> catalog, List<LvSupplement>? supplements, LvSourceLayout? layout = null)
+    internal static IReadOnlyList<LvEntry> EffectiveEntries(AvaTemplate template, LvSourceLayout? layout = null)
     {
+        var catalog = template.LvCatalog;
+        var supplements = template.LvSupplements;
         if (supplements == null || supplements.All(s => s.IsUnresolved)) return catalog.Entries.AsReadOnly();
-        layout ??= From(catalog);
+        layout ??= From(catalog, template.LvProjectTitles);
         var usable = layout.PlacedSupplements(supplements);
         var groups = usable.GroupBy(s => (s.Title.Key, s.AfterSourceItemId)).ToDictionary(g => g.Key, g => g.Select(s => s.ToEntry()).ToArray());
         var result = new List<LvEntry>();

@@ -2,7 +2,9 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using BIMassist.Ava.Core;
 using BIMassist.Ava.Views;
@@ -14,6 +16,12 @@ internal static class Program
     {
         try
         {
+            MappedPositionOpensOnlyItsSavedPath();
+            Console.WriteLine("PASS mapped position button and row double-click reveal only the saved LV path and scroll to the selected row");
+            CollapseAllLeavesFirstLvLevelVisible();
+            Console.WriteLine("PASS collapsing the single-position editor leaves LV roots open and all titles closed");
+            DoubleClickAcceptsOnlyAnLvPosition();
+            Console.WriteLine("PASS LV position double-click validates the current quantity and accepts the clicked row with the saved mapping identity");
             var t = new AvaTemplate { ReviewScope = "Technical mixed-unit regression fixture" };
             t.BgkCatalog.Entries.Add(new("01-10", "BGK", "", [new("100", "Type")]));
             t.LvCatalog.Entries.AddRange([
@@ -145,6 +153,186 @@ internal static class Program
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
+    private static AvaTemplate HierarchicalLvFixture()
+    {
+        var template = new AvaTemplate { ReviewScope = "Hierarchical position editor" };
+        template.BgkCatalog.Entries.Add(new("01-10", "BGK", "", [new("100", "Type")]));
+        for (int i = 1; i <= 40; i++)
+        {
+            string number = i.ToString("00");
+            template.LvCatalog.Entries.Add(new("preceding-" + number, "boq", ["10", "20", number], "10.20." + number, "Preceding position", "", "St"));
+        }
+        template.LvCatalog.Entries.AddRange([
+            new("saved", "boq", ["10", "20", "90"], "10.20.90", "Saved", "", "St"),
+            new("target", "boq", ["10", "20", "91"], "10.20.91", "Alternate", "", "St"),
+            new("sibling", "boq", ["10", "30", "01"], "10.30.01", "Sibling title", "", "St"),
+            new("other-title", "boq", ["20", "10", "01"], "20.10.01", "Other title", "", "St"),
+            new("other-lv", "independent-boq", ["10", "01"], "10.01", "Other LV", "", "St")]);
+        return template;
+    }
+
+    private static void MappedPositionOpensOnlyItsSavedPath()
+    {
+        var template = HierarchicalLvFixture();
+        var saved = new MappingPosition { LvItemId = "saved" };
+        template.Mappings.Add(new() { BgkKey = "01-10", TypeNumber = "100", Positions = [saved] });
+        var path = Path.Combine(Path.GetTempPath(), "ava-mapped-path-" + Guid.NewGuid() + ".json");
+        var window = new AvaTemplateWindow(new AvaWorkspace(path + ".workspace.json")) { PendingPrompt = () => MessageBoxResult.No, ShowInTaskbar = false };
+        int opened = 0;
+        Exception? failure = null;
+        var timer = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromMilliseconds(20) };
+        timer.Tick += (_, _) =>
+        {
+            if (window.OwnedWindows.OfType<PositionEditorWindow>().FirstOrDefault() is not { IsLoaded: true } child) return;
+            opened++;
+            try
+            {
+                child.UpdateLayout();
+                var tree = Field<TreeView>(child, "lvTree");
+                var expanded = TreeRows(tree).Where(row => row.IsExpanded).Select(row => ((CatalogTreeNode)row.Tag).Key);
+                Check(expanded.SequenceEqual(["boq:boq", "section:boq\0" + "10", "section:boq\0" + "10.20"]),
+                    "Existing position editor did not open exactly the saved LV ancestor chain");
+                var selected = tree.SelectedItem as TreeViewItem;
+                Check(selected is { Tag: CatalogTreeNode { SourceId: "saved" }, IsVisible: true }
+                    && child.BuildPosition().Id == saved.Id, "Saved position row was not selected and visible");
+                var header = (TextBlock)selected!.Header;
+                var viewport = VisualDescendants<ScrollContentPresenter>(tree).First();
+                var location = header.TranslatePoint(new Point(0, 0), viewport);
+                Check(location.Y >= 0 && location.Y + header.ActualHeight <= viewport.ActualHeight,
+                    "Saved LV row was selected below the visible tree viewport");
+            }
+            catch (Exception ex) { failure = ex; }
+            finally { child.Close(); }
+        };
+        try
+        {
+            TemplateJson.Save(path, template);
+            Check(window.OpenPath(path, import: true), "Could not open mapping test fixture");
+            var tabs = (TabControl)window.FindName("EditorTabs");
+            var tab = tabs.Items.OfType<TabItem>().Single(item => item.Header.ToString()!.Contains("Zuordnungen", StringComparison.Ordinal));
+            tabs.SelectedItem = tab;
+            window.Show();
+            var tree = (TreeView)window.FindName("MappingsTree");
+            foreach (var row in TreeRows(tree)) if (row.HasItems) row.IsExpanded = true;
+            DrainDispatcher(window);
+            var mappedRow = TreeRows(tree).Single(row => row.Tag is MappingTreeNode node && node.Position?.Id == saved.Id);
+            Check(mappedRow.IsVisible, "Mapped row was not realized for the edit actions");
+            mappedRow.IsSelected = true;
+            timer.Start();
+            ((DockPanel)tab.Content).Children.OfType<WrapPanel>().SelectMany(panel => panel.Children.OfType<Button>())
+                .Single(button => Equals(button.Content, "Ausgewählte bearbeiten…")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (failure != null) throw failure;
+            Check(opened == 1, "Edit button did not open the saved position editor");
+            mappedRow.IsSelected = false;
+            DoubleClick((TextBlock)mappedRow.Header);
+            if (failure != null) throw failure;
+            Check(opened == 2, "Double-click on the mapped position header did not open the saved position editor");
+        }
+        finally { timer.Stop(); window.Close(); File.Delete(path); }
+    }
+
+    private static void CollapseAllLeavesFirstLvLevelVisible()
+    {
+        var editor = new PositionEditorWindow(HierarchicalLvFixture(), new() { LvItemId = "saved" }) { ShowInTaskbar = false };
+        try
+        {
+            editor.Show(); DrainDispatcher(editor);
+            var tree = Field<TreeView>(editor, "lvTree");
+            var tab = Tabs(editor).Items.OfType<TabItem>().First();
+            var toolbar = ((DockPanel)tab.Content).Children.OfType<WrapPanel>().Single();
+            Click(toolbar, "Alles aufklappen");
+            Check(TreeRows(tree).Where(row => row.HasItems).All(row => row.IsExpanded), "Expand-all did not open the fixture's sibling titles");
+            Click(toolbar, "Alles zuklappen"); DrainDispatcher(editor);
+            Check(tree.Items.OfType<TreeViewItem>().All(root => root.IsExpanded && root.Items.OfType<TreeViewItem>().All(row => row.IsVisible)
+                && TreeRows(root).All(row => !row.IsExpanded)), "Collapse-all must leave the LV roots open without expanding child titles");
+        }
+        finally { editor.Close(); }
+    }
+
+    private static void DoubleClickAcceptsOnlyAnLvPosition()
+    {
+        var saved = new MappingPosition { LvItemId = "saved", Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 2, Unit = "St" } };
+        var errors = new List<Exception>();
+        var editor = new PositionEditorWindow(HierarchicalLvFixture(), saved) { ShowInTaskbar = false, ErrorReporter = errors.Add };
+        Exception? failure = null;
+        editor.Loaded += (_, _) => editor.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            try
+            {
+                var tree = Field<TreeView>(editor, "lvTree");
+                var root = (TreeViewItem)tree.Items[0];
+                var selected = TreeRows(tree).Single(row => row.Tag is CatalogTreeNode { SourceId: "saved" });
+                void Ignore(UIElement origin, string description)
+                {
+                    selected.IsSelected = true;
+                    DoubleClick(origin);
+                    Check(editor.IsVisible && editor.Result == null && errors.Count == 0, $"Double-click on {description} tried to accept a position");
+                }
+                Ignore(tree, "blank tree space");
+                Ignore((TextBlock)root.Header, "LV title");
+                root.IsExpanded = true;
+                editor.UpdateLayout();
+                var expander = VisualDescendants<ToggleButton>(root).First();
+                Check(expander.IsVisible, "The LV expander was not realized");
+                Ignore(expander, "LV expander");
+                root.IsExpanded = true;
+                var target = TreeRows(tree).Single(row => row.Tag is CatalogTreeNode { SourceId: "target" });
+                var header = (TextBlock)target.Header;
+                editor.UpdateLayout();
+                header.BringIntoView(); editor.UpdateLayout();
+                Check(header.IsVisible, "The LV target position was not realized");
+                var quantity = Field<TextBox>(editor, "constantValue");
+                quantity.Text = "0";
+                DoubleClick(header);
+                Check(editor.IsVisible && editor.Result == null && tree.SelectedItem == target,
+                    "Invalid double-click must select the clicked position but leave the editor open without a result");
+                Check(errors.Count == 1 && errors[0] is InvalidDataException error && error.Message.Contains("QUANTITY_VALUE", StringComparison.Ordinal),
+                    "Invalid double-click did not run the full current quantity validation");
+                quantity.Text = "3";
+                DoubleClick(header);
+                Check(!editor.IsVisible, "Double-click on a real position did not close the editor");
+            }
+            catch (Exception ex) { failure = ex; }
+            finally { if (editor.IsVisible) editor.Close(); }
+        }));
+        bool? accepted = editor.ShowDialog();
+        if (failure != null) throw failure;
+        Check(accepted == true && editor.Result is { LvItemId: "target", Quantity: { ConstantValue: 3, Unit: "St" } } result
+            && result.Id == saved.Id && saved.LvItemId == "saved" && saved.Quantity.ConstantValue == 2,
+            "LV position double-click did not accept the clicked row and current quantity under the original identity without mutating the saved draft");
+    }
+
+    private static TabControl Tabs(Window window) => ((DockPanel)window.Content).Children.OfType<TabControl>().Single();
+
+    private static void Click(Panel panel, string label) => panel.Children.OfType<Button>()
+        .Single(button => Equals(button.Content, label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    private static void DoubleClick(UIElement origin)
+    {
+        var input = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.MouseDownEvent };
+        typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(input, 2);
+        origin.RaiseEvent(input);
+    }
+
+    private static IEnumerable<TreeViewItem> TreeRows(ItemsControl parent)
+    {
+        foreach (var row in parent.Items.OfType<TreeViewItem>())
+        {
+            yield return row;
+            foreach (var child in TreeRows(row)) yield return child;
+        }
+    }
+
+    private static IEnumerable<T> VisualDescendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var nested in VisualDescendants<T>(child)) yield return nested;
+        }
+    }
+
     private static void WithRealizedQuantity(PositionEditorWindow window, Action<TextBox> check)
     {
         window.ShowInTaskbar = false; window.WindowStartupLocation = WindowStartupLocation.Manual; window.Left = -10000; window.Top = -10000;

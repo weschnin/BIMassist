@@ -1,13 +1,20 @@
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Threading;
 using BIMassist.Ava.Core;
 using BIMassist.Ava.Views;
 
 internal static class Program
 {
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowEnabled(IntPtr handle);
+
     private static string directory = "";
     private static int passed, failed;
     [STAThread]
@@ -117,7 +124,7 @@ internal static class Program
                 }
                 finally { window.Close(); }
             });
-            Test("template navigation uses the actual modal close guard before returning to takeoff", TestTakeoffNavigation);
+            Test("template navigation is modeless and uses the actual save/close guard", TestTakeoffNavigation);
             Test("actual editor auto-loads same last editing template on two reopens cleanly", () => {
                 string path = Template("reopen.json", "Automatically reopened");
                 string settings = Path.Combine(directory, "reopen-settings.json"); new AvaWorkspace(settings).Remember(path);
@@ -432,46 +439,92 @@ internal static class Program
         var nav = (Button)window.FindName("OpenQuantityTakeoff");
         var prompt = MessageBoxResult.Cancel;
         var errors = 0;
-        Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => prompt));
         Hook(window, "DraftPrompt", (Func<int, bool>)(_ => true));
         Hook(window, "ErrorReporter", (Action<Exception>)(_ => errors++));
-        Exception? failure = null;
-        window.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() =>
+        var requests = 0;
+        Hook(window, "PostTakeoffNavigation", (Action)(() => requests++));
+        var prompts = 0;
+        Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => { prompts++; return prompt; }));
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        var host = new Window { Title = "Revit main window test double" };
+        host.Show();
+        try
         {
-            try
+            var handle = new WindowInteropHelper(host).Handle;
+            // If a regression opens a modal dialog, unwind its nested dispatcher instead
+            // of hanging this isolated test desktop.
+            var unexpectedlyModal = false;
+            var unwind = window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {
-                var name = (TextBox)window.FindName("ProfileName");
-                Check(nav.IsVisible && nav.IsEnabled && name.Text == "Remembered for navigation", "Hosted modal must load the remembered file and offer navigation.");
-                name.Text = "Saved via navigation";
-                void Click() => nav.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Click();
-                Check(window.IsVisible && !window.TakeoffNavigationRequested && name.Text == "Saved via navigation", "Cancel must preserve edits and not queue navigation.");
-                prompt = MessageBoxResult.Yes;
-                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
-                {
-                    Click();
-                    Check(window.IsVisible && !window.TakeoffNavigationRequested && errors == 1, "A failed save must leave the modal open without a navigation request.");
-                }
-                Click();
+                unexpectedlyModal = true;
+                window.Close();
+            }));
+            BIMassist.Views.WpfOwner.ShowModeless(window, new Autodesk.Revit.UI.UIApplication { MainWindowHandle = handle });
+            unwind.Abort();
+            Check(!unexpectedlyModal && window.IsVisible && new WindowInteropHelper(window).Owner == handle && IsWindowEnabled(handle),
+                "Real WPF modeless ownership must leave the native Revit parent enabled for input.");
+            var name = (TextBox)window.FindName("ProfileName");
+            Check(nav.IsVisible && nav.IsEnabled && name.Text == "Remembered for navigation", "Modeless editor must load the remembered file and offer navigation.");
+            name.Text = "Saved via navigation";
+            nav.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(window.IsVisible && requests == 1 && prompts == 0, "Click must post only; the validated host callback owns the guarded close.");
+            Check(!Call<bool>(window, "TryCloseForTakeoff") && window.IsVisible && prompts == 1 && name.Text == "Saved via navigation",
+                "Cancel must preserve the open editor and its edits.");
+            prompt = MessageBoxResult.Yes;
+            using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Check(!Call<bool>(window, "TryCloseForTakeoff") && window.IsVisible && errors == 1,
+                    "A failed save must keep the same editor open and block takeoff.");
             }
-            catch (Exception ex) { failure = ex; prompt = MessageBoxResult.No; window.Close(); }
-        }));
-        window.ShowDialog();
-        if (failure != null) throw failure;
-        Check(window.TakeoffNavigationRequested && TemplateJson.Load(path).Name == "Saved via navigation",
-            "Only a completed navigation close may return a request, after saving to the working file.");
+            Check(Call<bool>(window, "TryCloseForTakeoff") && closed && TemplateJson.Load(path).Name == "Saved via navigation",
+                "Only a completed close may proceed to takeoff, after saving to the remembered file.");
+            Check(requests == 1 && prompts == 3, "Close and save must not repost navigation or repeat a prompt.");
+        }
+        finally
+        {
+            if (!closed) { prompt = MessageBoxResult.No; window.Close(); }
+            host.Close();
+        }
 
-        var ordinary = new AvaTemplateWindow(workspace);
-        ordinary.TakeoffNavigationEnabled = true;
-        prompt = MessageBoxResult.Cancel;
+        var ordinary = Window(workspace);
+        var ordinaryRequests = 0;
+        Hook(ordinary, "PostTakeoffNavigation", (Action)(() => ordinaryRequests++));
         Hook(ordinary, "PendingPrompt", (Func<MessageBoxResult>)(() => prompt));
-        ordinary.Show();
         ((TextBox)ordinary.FindName("ProfileName")).Text = "Discard only";
-        ((Button)ordinary.FindName("OpenQuantityTakeoff")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        prompt = MessageBoxResult.Cancel;
+        Check(!Call<bool>(ordinary, "TryCloseForTakeoff"), "Cancel must leave the second editor open.");
         prompt = MessageBoxResult.No;
         ordinary.Close();
-        Check(!ordinary.TakeoffNavigationRequested && TemplateJson.Load(path).Name == "Saved via navigation",
+        Check(ordinaryRequests == 0 && TemplateJson.Load(path).Name == "Saved via navigation",
             "An ordinary Close after a cancelled navigation may discard edits but must not reopen takeoff.");
+
+        var shutdown = Window(workspace);
+        var shutdownPrompts = 0;
+        Hook(shutdown, "PendingPrompt", (Func<MessageBoxResult>)(() => { shutdownPrompts++; return MessageBoxResult.Cancel; }));
+        ((TextBox)shutdown.FindName("ProfileName")).Text = "Do not save during host shutdown";
+        try
+        {
+            Check(!Call<bool>(shutdown, "TryCloseForTakeoff"), "Closing may be cancelled before shutdown.");
+            Call<object?>(shutdown, "CloseForShutdown");
+        }
+        finally
+        {
+            if (shutdown.IsVisible) { Hook(shutdown, "PendingPrompt", (Func<MessageBoxResult>)(() => MessageBoxResult.No)); shutdown.Close(); }
+        }
+        Check(!shutdown.IsVisible && shutdownPrompts == 1 && TemplateJson.Load(path).Name == "Saved via navigation",
+            "Dedicated host shutdown must close the dirty editor without prompting or writing.");
+
+        var shuttingDuringPrompt = Window(workspace);
+        ((TextBox)shuttingDuringPrompt.FindName("ProfileName")).Text = "Shutdown during pending decision";
+        Hook(shuttingDuringPrompt, "PendingPrompt", (Func<MessageBoxResult>)(() =>
+        {
+            Call<object?>(shuttingDuringPrompt, "CloseForShutdown");
+            return MessageBoxResult.Yes;
+        }));
+        Check(Call<bool>(shuttingDuringPrompt, "TryCloseForTakeoff") && !shuttingDuringPrompt.IsVisible
+            && TemplateJson.Load(path).Name == "Saved via navigation",
+            "Shutdown while a close prompt is open must not close recursively or save after the prompt returns.");
     }
 
     private static string Template(string file, string name)

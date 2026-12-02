@@ -28,4 +28,5 @@ Check(!handler.Contains("Vollständiges LV mit gemessenen Mengen")
     "X82 UI must describe measured-only positions and cumulative LV quantities, not the obsolete complete LV.");
 Console.WriteLine("PASS project-settings, missing-actions and Excel host wiring (production-source checks only; not live Revit)");
 RunRefreshTests.Run(host, handler, root.FullName);
+RevitSelectionBoundaryTests.Run(host, handler, root.FullName);
 ShutdownWiringTests.Run(File.ReadAllText(Path.Combine(root.FullName, "App.cs")), host);

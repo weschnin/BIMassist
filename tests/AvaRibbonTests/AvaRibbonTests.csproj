@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\Commands\AvaTemplateCommand.cs" Link="AvaTemplateCommand.cs" />
+    <Compile Include="..\..\Ava\Revit\AvaTemplateWindowHost.cs" Link="AvaTemplateWindowHost.cs" />
   </ItemGroup>
 </Project>

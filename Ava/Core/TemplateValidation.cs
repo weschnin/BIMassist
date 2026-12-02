@@ -67,7 +67,16 @@ public static class TemplateValidator
         foreach (var lv in template.LvCatalog.Entries)
             if (lv.NumberParts.Count == 0 || lv.NumberParts.Any(string.IsNullOrWhiteSpace) || string.Join(".", lv.NumberParts) != lv.Ordinal || string.IsNullOrWhiteSpace(lv.BoqId)) Error("LV_SNAPSHOT", lv.Id, "OZ-Teile oder BoQ-ID sind ungültig.");
         var supplements = template.LvSupplements ?? [];
-        var layout = supplements.Count == 0 ? null : LvSourceLayout.From(template.LvCatalog);
+        var projectTitles = template.LvProjectTitles ?? [];
+        var layout = supplements.Count == 0 && projectTitles.Count == 0 ? null : LvSourceLayout.From(template.LvCatalog, projectTitles);
+        Unique(projectTitles.Select(t => t.Id).Concat(supplements.Select(s => s.Id)), "LV-Projektschlüssel");
+        foreach (var title in projectTitles)
+        {
+            var path = "LV-Projekttitel " + title.Number;
+            if (LvSourceLayout.ProjectTitleInputError(title) is { } problem) Error("LV_PROJECT_TITLE", path, problem);
+            else if (title.IsUnresolved) Warn("LV_PROJECT_TITLE_UNRESOLVED", path, "Nicht eingeordnet. Titel-ID, Elternanker und Teil-OZ bleiben erhalten.");
+            else if (layout!.ProjectTitleErrors.TryGetValue(title.Id, out var error)) Error("LV_PROJECT_TITLE", path, error);
+        }
         var masterIds = template.LvCatalog.Entries.Select(l => l.Id).ToHashSet(StringComparer.Ordinal);
         var placed = new HashSet<(string Title, string Number)>();
         var unresolvedIds = new HashSet<string>(StringComparer.Ordinal);
@@ -88,13 +97,14 @@ public static class TemplateValidator
             else if (problem == null && layout!.CheckPlacement(supplement, placed) is { } placementError)
                 Error(placementError.Code, path, placementError.Message);
         }
-        var lvById = LvSourceLayout.EffectiveEntries(template.LvCatalog, template.LvSupplements, layout)
+        var lvById = LvSourceLayout.EffectiveEntries(template, layout)
             .ToLookup(l => l.Id, StringComparer.Ordinal);
         Unique(template.ParameterCatalog.Entries.Select(p => p.Guid.ToString()), "Parameterkatalog");
         foreach (var p in template.ParameterCatalog.Entries) if (p.Guid == Guid.Empty || string.IsNullOrWhiteSpace(p.Name) || string.IsNullOrWhiteSpace(p.Spec)) Error("PARAMETER_DEFINITION", "Parameterkatalog", "Unvollständige Definition.");
         Unique(template.Mappings.Select(m => m.Id.ToString()), "Regeln");
         Unique(template.Mappings.SelectMany(m => m.Conditions).Where(c => c.Id != Guid.Empty).Select(c => c.Id.ToString()), "Bedingungen");
         Unique(template.Mappings.SelectMany(m => m.Positions).Select(p => p.Id.ToString()), "Positionen");
+        var numericProofInputs = new HashSet<RuleCondition>();
         foreach (var rule in template.Mappings)
         {
             string groupPath = rule.BgkKey + " / " + rule.TypeNumber + " [" + rule.Id + "]";
@@ -107,6 +117,7 @@ public static class TemplateValidator
             for (int conditionIndex = 0; conditionIndex < rule.Conditions.Count; conditionIndex++)
             {
                 var condition = rule.Conditions[conditionIndex];
+                int diagnosticStart = result.Count;
                 Source(condition.Source, path + " / Bedingung");
                 if (!Enum.IsDefined(condition.Operator) || !Enum.IsDefined(condition.Operand)) Error("CONDITION_OPERATOR", path, "Unbekannter Bedingungsoperator / Operand.");
                 if (!Enum.IsDefined(condition.JoinWithPrevious) || conditionIndex == 0 && condition.JoinWithPrevious != ConditionJoin.And)
@@ -121,6 +132,9 @@ public static class TemplateValidator
                     if (condition.AllowCustomUnit && !UnitCatalog.Allows(condition.Source.Spec, condition.Unit))
                         Warn("CONDITION_UNIT_UNVERIFIABLE", path, "NUMBER/INTEGER hat in Revit keine physikalische Einheit. Diese freie Einheit kann nicht verifiziert werden; eine passende Bedingung blockiert die Mengenermittlung bis zur Klärung der Quelle.");
                     if (condition.Source.Spec == "INTEGER" && decimal.Truncate(condition.Number) != condition.Number) Error("CONDITION_TYPE", path, "INTEGER erwartet eine Ganzzahl.");
+                    if (UnitCatalog.Allows(condition.Source.Spec, condition.Unit)
+                        && !result.Skip(diagnosticStart).Any(d => d.Severity == DiagnosticSeverity.Error))
+                        numericProofInputs.Add(condition);
                 }
                 else if ((condition.Source.Spec == "TEXT" && condition.Operand == OperandKind.Text) || (condition.Source.Spec == "YESNO" && condition.Operand == OperandKind.Boolean))
                 {
@@ -190,29 +204,92 @@ public static class TemplateValidator
                 else Warn("QUANTITY_MISSING", path, "Für diese LV-Position ist noch keine Mengenart (Parameter, feste Zahl oder Formel) festgelegt; Zuordnung ist ein Entwurf.");
             }
         }
-        static bool ProvablyDisjoint(MappingRule first, MappingRule second)
-        {
-            // OR alternatives can satisfy a rule through a different branch; stay conservative.
-            if (first.Conditions.Any(c => c.JoinWithPrevious == ConditionJoin.Or)
-                || second.Conditions.Any(c => c.JoinWithPrevious == ConditionJoin.Or)) return false;
-            return first.Conditions.Any(a =>
-            a.Operator == ConditionOperator.Equal && a.Operand == OperandKind.Numeric && UnitCatalog.Allows(a.Source.Spec, a.Unit)
-            && second.Conditions.Any(b => b.Operator == ConditionOperator.Equal && b.Operand == OperandKind.Numeric
-                && ConditionNumberComparison.ProvablyDifferent(a.Number, b.Number, a.Source.Spec)
-                && a.Unit == b.Unit && a.Source.Kind == b.Source.Kind
-                && a.Source.Scope == b.Source.Scope && a.Source.SharedGuid == b.Source.SharedGuid
-                && a.Source.Name == b.Source.Name && a.Source.Spec == b.Source.Spec
-                && a.Source.BuiltInId == b.Source.BuiltInId));
-        }
         foreach (var group in template.Mappings.GroupBy(m => (m.BgkKey, m.TypeNumber)).Where(g => g.Count() > 1))
         {
-            var rules = group.ToArray();
-            if (rules.Where((rule, index) => rules.Skip(index + 1).Any(other => !ProvablyDisjoint(rule, other))).Any())
+            var rules = group.Select(rule => ViableNumericBranches(rule.Conditions, numericProofInputs)).ToArray();
+            if (rules.Where((rule, index) => rules.Skip(index + 1).Any(other =>
+                rule.Any(left => other.Any(right => !HasContradiction(left, right))))).Any())
                 Warn("MULTIPLE_RULES", group.Key.ToString(),
                     "Mehrere Regeln können dasselbe Element erfüllen. Alle passenden Leistungspositionen werden dann addiert; es gibt keine Priorität oder Else-Regel. Bedingungen und gewünschte Mehrfachleistungen prüfen.");
         }
         if (template.Mappings.Count == 0) Warn("NO_MAPPINGS", "Profil", "Noch keine Zuordnungen.");
         return result;
+    }
+
+    private static List<NumericCondition[]> ViableNumericBranches(IReadOnlyList<RuleCondition> conditions,
+        HashSet<RuleCondition> numericProofInputs)
+    {
+        // The evaluator groups adjacent AND conditions and starts a new branch at each OR.
+        // An invalid join supplies no proof, just like an unconditional (empty) branch.
+        if (conditions.Count > 0 && conditions[0].JoinWithPrevious != ConditionJoin.And
+            || conditions.Any(c => !Enum.IsDefined(c.JoinWithPrevious))) return [[]];
+
+        var viable = new List<NumericCondition[]>();
+        var current = new List<NumericCondition>();
+        void FinishBranch()
+        {
+            var branch = current.ToArray();
+            if (!HasContradiction(branch, branch)) viable.Add(branch);
+            current.Clear();
+        }
+        foreach (var condition in conditions)
+        {
+            if (condition.JoinWithPrevious == ConditionJoin.Or) FinishBranch();
+            if (numericProofInputs.Contains(condition)) current.Add(NumericCondition.From(condition));
+        }
+        FinishBranch();
+        return viable;
+    }
+
+    private static bool HasContradiction(NumericCondition[] first, NumericCondition[] second) => first.Any(a =>
+        second.Any(b => a.Read == b.Read && (Before(a.Upper, b.Lower) || Before(b.Upper, a.Lower))));
+
+    private static bool Before(NumericBound? upper, NumericBound? lower)
+    {
+        if (upper is not { } u || lower is not { } l || u.Value > l.Value) return false;
+        bool touchingIsDisjoint = !(u.Inclusive && l.Inclusive);
+        decimal tolerance = u.Tolerance + l.Tolerance;
+        if (tolerance == 0) return u.Value < l.Value || touchingIsDisjoint;
+        // Compare the gap to the combined outward extensions rather than shifting large
+        // decimal thresholds by a tiny tolerance (which could round away the extension).
+        try
+        {
+            decimal gap = l.Value - u.Value;
+            return gap > tolerance || gap == tolerance && touchingIsDisjoint;
+        }
+        catch (OverflowException) { return true; } // The positive gap far exceeds the tolerance.
+    }
+
+    private readonly record struct NumericBound(decimal Value, bool Inclusive, decimal Tolerance = 0);
+
+    // Same identity, scope, spec, and effective unit means one cached takeoff read.
+    // Do not infer an exact relationship between distinct reads via UnitCatalog.Convert:
+    // Revit reads each physical unit through floating-point conversions and then casts to decimal.
+    private readonly record struct ConditionReadKey(ParameterKind Kind, ParameterScope Scope, Guid SharedGuid,
+        string Name, string Spec, string BuiltInId, string Unit);
+
+    private readonly record struct NumericCondition(ConditionReadKey Read, NumericBound? Lower, NumericBound? Upper)
+    {
+        internal static NumericCondition From(RuleCondition condition)
+        {
+            var source = condition.Source;
+            var read = new ConditionReadKey(source.Kind, source.Scope, source.SharedGuid, source.Name, source.Spec,
+                source.BuiltInId, condition.AllowCustomUnit ? "1" : condition.Unit);
+            var open = new NumericBound(condition.Number, false);
+            var closed = new NumericBound(condition.Number, true);
+            // Takeoff applies conversion tolerance to equality, not to the ordered operators.
+            var tolerance = ConditionNumberComparison.EqualityTolerance(source.Spec);
+            var equality = new NumericBound(condition.Number, true, tolerance);
+            return condition.Operator switch
+            {
+                ConditionOperator.Less => new(read, null, open),
+                ConditionOperator.LessOrEqual => new(read, null, closed),
+                ConditionOperator.Greater => new(read, open, null),
+                ConditionOperator.GreaterOrEqual => new(read, closed, null),
+                ConditionOperator.Equal => new(read, equality, equality),
+                _ => new(read, null, null) // NotEqual is not a single interval; it cannot prove separation here.
+            };
+        }
     }
 
     internal static string? SupplementInputError(LvSupplement supplement)

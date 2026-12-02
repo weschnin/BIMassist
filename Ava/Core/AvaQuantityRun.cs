@@ -39,6 +39,12 @@ public sealed record AvaQuantityRecord(
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(new Dictionary<string, string>(StringComparer.Ordinal));
     private readonly IReadOnlyDictionary<string, string> groupingValues = EmptyGroupingValues;
 
+    // Older runs have no row-to-rule provenance. Keep those fields absent rather than
+    // guessing from the LV position, the Revit type name or the saved catalog alone.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Bgk { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? BgkTypeNumber { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? BgkTypeDescription { get; init; }
+
     /// <summary>All offered grouping labels and their values, frozen at takeoff time.</summary>
     public IReadOnlyDictionary<string, string> GroupingValues
     {

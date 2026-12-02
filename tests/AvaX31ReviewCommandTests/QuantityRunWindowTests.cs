@@ -35,6 +35,91 @@ internal static class QuantityRunWindowTests
     private static object? Value(object row, string key) => row.GetType().GetProperty(key)!.GetValue(row);
     private static AvaQuantityViewSettings Capture(AvaQuantityRunWindow window) => window.CaptureSettings();
 
+    internal static void MandatoryCatalogColumns()
+    {
+        var old = Record();
+        var current = Record("9007199254740993") with { Bgk = "001", BgkTypeNumber = "007", BgkTypeDescription = "  Original _ α  " };
+        var run = Run(old, current);
+        var settings = new AvaQuantityViewSettings
+        {
+            Columns = [new("BgkTypeDescription", 0, false, 130), new("BgkTypeNumber", 1, false, 111),
+                new("Bgk", 2, false, 112), new("BimassistId", 3, true, 120), new("Ordinal", 4, true, 177)],
+            Sorts = [new("BimassistId", false), new("Ordinal", false)]
+        };
+        var window = WithSettings(run, settings, _ => { });
+        try
+        {
+            var grid = Grid(window);
+            void CheckTail()
+            {
+                var table = window.CaptureTable();
+                Check(!grid.Columns.Any(col => col.SortMemberPath == "BimassistId")
+                    && !table.Columns.Any(col => col.Key == "BimassistId"), "Legacy BIMassistID must never be shown or exported.");
+                Check(grid.Columns.OrderBy(col => col.DisplayIndex).TakeLast(3).All(col => col.Visibility == Visibility.Visible && !col.CanUserReorder)
+                    && table.Columns.TakeLast(3).Select(col => col.Header).SequenceEqual(["BGK", "Typ", "Beschreibung"]),
+                    "Saved hide/reorder choices and interactive changes must not displace the mandatory rightmost columns.");
+                Check(table.Rows[0].TakeLast(3).All(cell => cell is null or "")
+                    && table.Rows[1].TakeLast(3).SequenceEqual(["001", "007", "  Original _ α  "]),
+                    "New runs must show exact catalog text; old runs must not guess it.");
+            }
+            CheckTail();
+            Check(Capture(window).Sorts.SequenceEqual([new AvaQuantitySortSetting("Ordinal", false)])
+                && grid.ContextMenu.Items.OfType<MenuItem>().All(item => item.Tag is DataGridColumn col && col.CanUserReorder),
+                "Ignore retired sorts and do not offer hiding the mandatory columns.");
+            grid.Columns.Single(col => col.SortMemberPath == "Ordinal").DisplayIndex = grid.Columns.Count - 1;
+            grid.Columns.Single(col => col.SortMemberPath == "Bgk").Visibility = Visibility.Collapsed;
+            window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            CheckTail();
+            var reopened = WithSettings(run, Capture(window), _ => { });
+            try { Check(reopened.CaptureTable().Columns.SequenceEqual(window.CaptureTable().Columns), "Forced tail and movable layout must round-trip."); }
+            finally { reopened.Close(); }
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS: mandatory rightmost BGK metadata, exact values, retired column and reordering (real WPF).");
+    }
+
+    internal static void MarksCurrentRevitSelection()
+    {
+        var run = Run(Record("12") with { FamilyName = "Show" }, Record("00012") with { FamilyName = "Show" },
+            Record("12") with { FamilyName = "Hide" }, Record("9007199254740993") with { FamilyName = "Hide" },
+            Record("7") with { FamilyName = "Show" });
+        var requests = 0;
+        var outbound = 0;
+        var window = new AvaQuantityRunWindow(run, [], (_, _) => outbound++, () => { }, () => { }, _ => { }, _ => { },
+            postReadSelection: () => requests++);
+        try
+        {
+            window.Show();
+            var button = Button(window, "Revit-Auswahl in Tabelle markieren");
+            var grid = Grid(window);
+            var family = OpenCellMenu(grid, "FamilyName");
+            Toggle(family, "Hide");
+            Invoke(family, "Anwenden");
+            Choose(window, "Familie und Typ");
+            grid.SelectedItem = grid.Items[2];
+            Check(button.IsVisible && button.IsEnabled && requests == 0 && outbound == 0,
+                "Selecting rows must not read or write Revit selection without an explicit click.");
+            button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check(requests == 1 && outbound == 0 && grid.SelectedItems.Count == 1,
+                "The explicit click must post only a read request, without modifying table selection before the result.");
+            window.MarkRevitSelection([12, 12, 9007199254740993L, 99]);
+            var selected = grid.SelectedItems.Cast<object>().Select(item => Value(item, "RevitElementId")).ToHashSet();
+            Check(selected.SetEquals(["12", "00012"]) && grid.SelectedItems.Count == 2 && outbound == 0,
+                "The result must replace stale selection with every matching visible row, including duplicate element rows.");
+            var status = ((Grid)window.Content).Children.OfType<TextBlock>().Single();
+            Check(status.Text.Contains("2 Tabellenzeile(n) markiert") && status.Text.Contains("2 passende Zeile(n) ausgefiltert")
+                && status.Text.Contains("1 Revit-Element(e) ohne Datensatz"), "The result must distinguish filtered from unmatched IDs.");
+            Button(window, "Filter zurücksetzen").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            window.MarkRevitSelection([9007199254740993L]);
+            Check(Equals(Value(grid.SelectedItems[0]!, "RevitElementId"), "9007199254740993"), "64-bit IDs must match without rounding.");
+            window.MarkRevitSelection([]);
+            Check(grid.SelectedItems.Count == 0 && status.Text.Contains("Keine Elemente in Revit ausgewählt") && outbound == 0,
+                "An empty Revit selection must clear stale row marks without writing back to Revit.");
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS: Revit-selection read button and filtered/grouped multi-row marking (real WPF).");
+    }
+
     private static AvaQuantityRunWindow WithSettings(AvaQuantityRun run, AvaQuantityViewSettings settings,
         Action<AvaQuantityViewSettings> changed, Action<bool>? missing = null, Action<AvaQuantityTable>? excel = null)
         => new(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { },
@@ -62,7 +147,7 @@ internal static class QuantityRunWindowTests
     {
         var custom = new AvaQuantityViewSettings
         {
-            Columns = [new("Result", 0, true, 177), new("BimassistId", 1, false, 123)],
+            Columns = [new("Result", 0, true, 177), new("RevitElementId", 1, false, 123)],
             Sorts = [new("Result", true), new("Ordinal", false)],
             Grouping = "Gewerk (Typ)", VisibleOnly = true
         };
@@ -76,9 +161,9 @@ internal static class QuantityRunWindowTests
             Check(changes.Count == 0, "Restore and initialization must not post settings changes.");
             var grid = Grid(window);
             var result = grid.Columns.Single(column => column.SortMemberPath == "Result");
-            var id = grid.Columns.Single(column => column.SortMemberPath == "BimassistId");
+            var id = grid.Columns.Single(column => column.SortMemberPath == "RevitElementIdNumber");
             Check(result.DisplayIndex == 0 && result.Width.Value == 177 && id.Visibility == Visibility.Collapsed,
-                "Restore must apply stable column keys, visibility, display order, and widths.");
+                $"Restore must apply stable column keys, visibility, display order, and widths ({result.DisplayIndex}, {result.Width.Value}, {id.Visibility}).");
             captured = Capture(window);
             Check(captured.Sorts.SequenceEqual(custom.Sorts) && captured.Grouping == custom.Grouping && captured.VisibleOnly,
                 "Capture must retain all sort keys/directions, grouping and view scope.");
@@ -88,9 +173,10 @@ internal static class QuantityRunWindowTests
             Check(changes.Count > 0 && changes[^1].Columns.Single(column => column.Key == "Result").Width == 201,
                 "Resizing a column must post the current settings.");
             id.Visibility = Visibility.Visible;
-            Check(changes[^1].Columns.Single(column => column.Key == "BimassistId").Visible, "Column visibility changes must post settings.");
+            Check(changes[^1].Columns.Single(column => column.Key == "RevitElementId").Visible, "Column visibility changes must post settings.");
             id.DisplayIndex = 0;
-            Check(changes[^1].Columns.Single(column => column.Key == "BimassistId").DisplayIndex == 0, "Column order changes must post settings.");
+            window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            Check(changes[^1].Columns.Single(column => column.Key == "RevitElementId").DisplayIndex == 0, "Column order changes must post settings.");
             grid.Items.SortDescriptions.Clear();
             grid.Items.SortDescriptions.Add(new("Ordinal", System.ComponentModel.ListSortDirection.Ascending));
             Check(changes[^1].Sorts.SequenceEqual([new AvaQuantitySortSetting("Ordinal", false)]), "Sort changes must post settings.");
@@ -235,8 +321,9 @@ internal static class QuantityRunWindowTests
             id.DisplayIndex = 2;
             result.Width = 185;
             Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Check(exported != null && exported.Columns.Select(column => column.Key).SequenceEqual(["GroupingValue", "Result", "RevitElementId"]),
-                "Excel must contain only currently visible columns, ordered by DisplayIndex.");
+            Check(exported != null && exported.Columns.Select(column => column.Key).SequenceEqual(
+                ["GroupingValue", "Result", "RevitElementId", "Bgk", "BgkTypeNumber", "BgkTypeDescription"]),
+                "Excel must contain only currently visible columns in display order, followed by the mandatory catalog columns.");
             Check(exported!.Columns[1].Header == "Ergebnis" && exported.Columns[1].Width == 185,
                 "Excel must keep current headers and display widths.");
             var groupedIds = grid.Items.Groups!.Cast<System.Windows.Data.CollectionViewGroup>().SelectMany(group => group.Items)
@@ -247,7 +334,7 @@ internal static class QuantityRunWindowTests
             Check(exported.Rows.Select(row => row[1]).SequenceEqual([3.123m, 2m, 2.988m]),
                 "Excel results must be rounded numeric decimals with no more than three places.");
             Check(exported.Rows.All(row => row[2] is string) && records[0].Result == 3.123456m,
-                "Excel IDs must stay text and display rounding must not mutate the full stored result.");
+                "The table must pass exact source ID text to the XLSX writer and not mutate the full stored result.");
             Choose(window, "Keine Gruppierung");
             grid.Items.SortDescriptions.Clear();
             grid.Items.SortDescriptions.Add(new("Result", System.ComponentModel.ListSortDirection.Ascending));
@@ -256,7 +343,7 @@ internal static class QuantityRunWindowTests
                 && exported.Rows.All(row => Equals(row[0], "")), "Each export must recapture current sorting and grouping, not reuse a stale table.");
         }
         finally { window.Close(); }
-        Console.WriteLine("PASS: Excel visible columns/order/widths, live sorted/grouped rows, numeric quantities, and textual IDs (real WPF).");
+        Console.WriteLine("PASS: Excel visible columns/order/widths, live sorted/grouped rows, numeric quantities, and exact ID payloads (real WPF).");
         FilterCurrentPresentation();
     }
 
@@ -427,23 +514,25 @@ internal static class QuantityRunWindowTests
             window.SetRun(Run(Record()));
             foreach (var column in Grid(window).Columns) column.Visibility = Visibility.Collapsed;
             Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Check(posts == 0 && ((Grid)window.Content).Children.OfType<TextBlock>().Any(text => text.Text.Contains("Keine sichtbaren Spalten")),
-                "All-hidden columns must visibly block export rather than leaking default/hidden fields.");
+            Check(posts == 1, "Hiding all optional columns must still allow export of the mandatory columns.");
             var captured = window.CaptureTable();
-            Check(captured.Columns.Count == 0 && captured.Rows.All(row => row.Count == 0), "Capturing all-hidden columns must not leak any cell data.");
+            Check(captured.Columns.Select(column => column.Header).SequenceEqual(["BGK", "Typ", "Beschreibung"])
+                && captured.Rows.All(row => row.Count == 3), "Only mandatory fields may remain when optional columns are hidden.");
             var hidden = Capture(window);
             var reopened = WithSettings(Run(Record()), hidden, _ => { });
-            try { Check(Grid(reopened).Columns.All(column => column.Visibility == Visibility.Collapsed), "All-hidden state must survive reopen; never silently restore defaults."); }
+            try { Check(Grid(reopened).Columns.Count(column => column.Visibility == Visibility.Visible) == 3,
+                "Hidden optional columns must stay hidden on reopen; never silently restore defaults."); }
             finally { reopened.Close(); }
             var menu = Grid(window).ContextMenu;
-            Check(menu != null && menu.Items.Count == Grid(window).Columns.Count,
-                "The table must keep a reachable column menu even when every header is hidden.");
+            Check(menu != null && menu.Items.Count == Grid(window).Columns.Count - 3,
+                "The table must keep a reachable column menu for optional fields, excluding mandatory columns.");
             var showColumn = menu!.Items.OfType<MenuItem>().First();
             showColumn.IsChecked = true;
             showColumn.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Check(Grid(window).Columns[0].Visibility == Visibility.Visible, "The all-hidden state must be recoverable through the table menu.");
             Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Check(posts == 1, "Excel export must become available after restoring a visible column.");
+            Check(posts == 2 && window.CaptureTable().Columns.Count == 4,
+                "Excel export must include the restored optional column.");
         }
         finally { window.Close(); }
         Console.WriteLine("PASS: visible Excel empty/all-hidden states without data leakage (real WPF).");

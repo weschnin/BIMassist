@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Brushes = System.Windows.Media.Brushes;
 using SystemColors = System.Windows.SystemColors;
 using BIMassist.Ava.Core;
@@ -24,7 +25,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly Action<GroupingParameterOption?> postGrouping;
     private readonly Action<bool> postRecalculate;
     private readonly TextBlock status;
-    private readonly DataGrid grid;
+    private readonly QuantityGrid grid;
     private readonly ContextMenu cellMenu = new();
     private readonly Dictionary<DataGridColumn, HashSet<object>> columnFilters = [];
     private readonly Style filteredHeaderStyle;
@@ -40,6 +41,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly string? initialGrouping;
     private bool suppressSettings = true;
     private bool hasRun;
+    private DispatcherOperation? repairColumnOrder;
     private readonly List<(DependencyPropertyDescriptor Descriptor, DataGridColumn Column, EventHandler Handler)> columnObservers = [];
 
     internal AvaQuantityRunWindow(AvaQuantityRun run, IReadOnlyList<GroupingParameterOption> groupingOptions,
@@ -48,7 +50,8 @@ internal sealed class AvaQuantityRunWindow : Window
         bool selectionActionsEnabled = true, bool x31ExportEnabled = false, bool x82ExportEnabled = false,
         AvaQuantityViewSettings? settings = null, Action<AvaQuantityViewSettings>? postSettings = null,
         Action<bool>? postMissing = null, Action<AvaQuantityTable>? postExcel = null,
-        Action? openX31Viewer = null, Action? openX82Viewer = null, Action? openTemplate = null)
+        Action? openX31Viewer = null, Action? openX82Viewer = null, Action? openTemplate = null,
+        Action? postReadSelection = null)
     {
         this.actionsEnabled = actionsEnabled;
         this.postSettings = postSettings;
@@ -111,6 +114,9 @@ internal sealed class AvaQuantityRunWindow : Window
         var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true), 112);
         var selectButton = Button("Selektieren", () => ApplySelection(false), 100);
         var isolateButton = Button("Isolieren", () => ApplySelection(true), 100);
+        var markSelectionButton = Button("Revit-Auswahl in Tabelle markieren", () => postReadSelection?.Invoke(), 210);
+        markSelectionButton.IsEnabled = selectionActionsEnabled && postReadSelection != null;
+        markSelectionButton.ToolTip = "Markiert alle passenden, nicht ausgefilterten Zeilen. Die Revit-Auswahl und -Ansicht bleiben unverändert.";
         var x31Button = Button("X31 exportieren", this.postX31, 120);
         x31Button.ToolTip = "Die X31-Bemerkung enthält die unveränderte Revit-ElementID (maximal neun Ziffern).";
         var x82Button = Button("X82 exportieren", this.postX82, 120);
@@ -124,6 +130,7 @@ internal sealed class AvaQuantityRunWindow : Window
         toolbar.Children.Add(recalculateButton);
         toolbar.Children.Add(selectButton);
         toolbar.Children.Add(isolateButton);
+        toolbar.Children.Add(markSelectionButton);
         toolbar.Children.Add(selectMissing);
         toolbar.Children.Add(isolateMissing);
         toolbar.Children.Add(visibleOnly);
@@ -173,7 +180,7 @@ internal sealed class AvaQuantityRunWindow : Window
         viewers.Children.Add(x31Viewer); viewers.Children.Add(x82Viewer);
         Grid.SetRow(viewers, 3); layout.Children.Add(viewers);
 
-        grid = new DataGrid
+        grid = new QuantityGrid
         {
             AutoGenerateColumns = false,
             IsReadOnly = true,
@@ -189,7 +196,6 @@ internal sealed class AvaQuantityRunWindow : Window
             AlternationCount = 2,
             Margin = new Thickness(0, 0, 0, 8)
         };
-        AddColumn("ID", nameof(RunRow.BimassistId), 105);
         AddColumn("OZ", nameof(RunRow.Ordinal), 100);
         AddColumn("Kurztext", nameof(RunRow.Kurztext), 220);
         AddColumn("Einheit", nameof(RunRow.Unit), 75);
@@ -198,10 +204,13 @@ internal sealed class AvaQuantityRunWindow : Window
         AddColumn("Formel mit Werten", nameof(RunRow.FormulaWithValues), 280);
         AddColumn("Gruppierungswert", nameof(RunRow.GroupingValue), 140);
         AddColumn("Familie", nameof(RunRow.FamilyName), 160);
-        AddColumn("Typ", nameof(RunRow.TypeName), 160);
+        AddColumn("Revit-Typ", nameof(RunRow.TypeName), 160);
         AddColumn("Ergebnis", nameof(RunRow.Result), 100);
+        AddColumn("BGK", nameof(RunRow.Bgk), 100, mandatory: true);
+        AddColumn("Typ", nameof(RunRow.BgkTypeNumber), 85, mandatory: true);
+        AddColumn("Beschreibung", nameof(RunRow.BgkTypeDescription), 225, mandatory: true);
         var columnMenu = new ContextMenu();
-        foreach (var column in grid.Columns)
+        foreach (var column in grid.Columns.Where(column => column is not MandatoryColumn))
         {
             var item = new MenuItem { Header = column.Header, IsCheckable = true, IsChecked = true, Tag = column };
             item.Click += (_, _) =>
@@ -247,13 +256,14 @@ internal sealed class AvaQuantityRunWindow : Window
                 columnObservers.Add((descriptor, column, handler));
             }
         }
-        grid.ColumnDisplayIndexChanged += (_, _) => SettingsChanged();
+        grid.ColumnDisplayIndexChanged += (_, _) => OnColumnOrderChanged();
         ((INotifyCollectionChanged)rowsView.SortDescriptions).CollectionChanged += (_, _) => SettingsChanged();
         visibleOnly.Checked += (_, _) => SettingsChanged();
         visibleOnly.Unchecked += (_, _) => SettingsChanged();
         Closed += (_, _) =>
         {
             cellMenu.IsOpen = false;
+            repairColumnOrder?.Abort();
             SettingsChanged();
             foreach (var observer in columnObservers)
                 observer.Descriptor.RemoveValueChanged(observer.Column, observer.Handler);
@@ -310,7 +320,7 @@ internal sealed class AvaQuantityRunWindow : Window
 
     internal AvaQuantityViewSettings CaptureSettings() => new()
     {
-        Columns = grid.Columns.Select(column => new AvaQuantityColumnSetting(ColumnKey(column.SortMemberPath), column.DisplayIndex,
+        Columns = ColumnsInPresentationOrder().Select((column, index) => new AvaQuantityColumnSetting(ColumnKey(column.SortMemberPath), index,
             column.Visibility == Visibility.Visible, DisplayWidth(column))).ToArray(),
         Sorts = rowsView.SortDescriptions.Select(sort => new AvaQuantitySortSetting(ColumnKey(sort.PropertyName),
             sort.Direction == ListSortDirection.Descending)).ToArray(),
@@ -320,7 +330,7 @@ internal sealed class AvaQuantityRunWindow : Window
 
     internal AvaQuantityTable CaptureTable()
     {
-        var columns = grid.Columns.Where(column => column.Visibility == Visibility.Visible).OrderBy(column => column.DisplayIndex).ToArray();
+        var columns = ColumnsInPresentationOrder().Where(column => column.Visibility == Visibility.Visible).ToArray();
         return new AvaQuantityTable(columns.Select(column => new AvaQuantityTableColumn(ColumnKey(column.SortMemberPath),
             column.Header?.ToString() ?? "", DisplayWidth(column))).ToArray(),
             rowsView.Cast<RunRow>().Select(row => (IReadOnlyList<object?>)columns
@@ -329,6 +339,28 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private static double DisplayWidth(DataGridColumn column) => column.Width.IsAbsolute ? column.Width.Value
         : double.IsFinite(column.ActualWidth) && column.ActualWidth > 0 ? column.ActualWidth : 100;
+
+    private IEnumerable<DataGridColumn> ColumnsInPresentationOrder() => grid.Columns
+        .Where(column => column is not MandatoryColumn).OrderBy(column => column.DisplayIndex)
+        .Concat(grid.Columns.OfType<MandatoryColumn>());
+
+    private void OnColumnOrderChanged()
+    {
+        if (suppressSettings || repairColumnOrder != null) return;
+        // A movable column can be dragged past a non-draggable column. WPF is still
+        // updating display indices inside this event; repair and capture once it returns.
+        repairColumnOrder = Dispatcher.InvokeAsync(() =>
+        {
+            try
+            {
+                if (ColumnsInPresentationOrder().Where((column, index) => column.DisplayIndex != index).Any())
+                    foreach (var column in grid.Columns.OfType<MandatoryColumn>())
+                        column.DisplayIndex = grid.Columns.Count - 1;
+            }
+            finally { repairColumnOrder = null; }
+            SettingsChanged();
+        }, DispatcherPriority.Render);
+    }
 
     private void SettingsChanged()
     {
@@ -475,11 +507,12 @@ internal sealed class AvaQuantityRunWindow : Window
         foreach (var setting in settings.Columns.OrderBy(column => column.DisplayIndex))
         {
             if (!columns.TryGetValue(setting.Key, out var column) || !restored.Add(setting.Key)) continue;
-            column.Visibility = setting.Visible ? Visibility.Visible : Visibility.Collapsed;
+            if (column is not MandatoryColumn) column.Visibility = setting.Visible ? Visibility.Visible : Visibility.Collapsed;
             if (double.IsFinite(setting.Width) && setting.Width > 0) column.Width = new DataGridLength(setting.Width);
-            order.Add(column);
+            if (column is not MandatoryColumn) order.Add(column);
         }
-        order.AddRange(grid.Columns.Where(column => !restored.Contains(ColumnKey(column.SortMemberPath))));
+        order.AddRange(grid.Columns.Where(column => column is not MandatoryColumn && !restored.Contains(ColumnKey(column.SortMemberPath))));
+        order.AddRange(grid.Columns.OfType<MandatoryColumn>());
         for (var index = 0; index < order.Count; index++) order[index].DisplayIndex = index;
         rowsView.SortDescriptions.Clear();
         foreach (var sort in settings.Sorts)
@@ -531,17 +564,60 @@ internal sealed class AvaQuantityRunWindow : Window
         postSelection(selected, isolate);
     }
 
-    // Persist the original column key and keep IDs as text in the grid/Excel; sort by the full 64-bit value.
+    internal void MarkRevitSelection(IReadOnlyCollection<long> elementIds)
+    {
+        var ids = elementIds.ToHashSet();
+        var matched = new HashSet<long>();
+        var matchesInRun = 0;
+        foreach (var row in rows)
+        {
+            if (row.RevitElementIdNumber is not { } id || !ids.Contains(id)) continue;
+            matched.Add(id);
+            matchesInRun++;
+        }
+        var visibleMatches = rowsView.Cast<RunRow>()
+            .Where(row => row.RevitElementIdNumber is { } id && ids.Contains(id)).ToArray();
+        grid.ReplaceSelectedRows(visibleMatches);
+        ShowStatus(ids.Count == 0 ? "Keine Elemente in Revit ausgewählt. Die Tabellenmarkierung wurde aufgehoben."
+            : $"{visibleMatches.Length} Tabellenzeile(n) markiert. {matchesInRun - visibleMatches.Length} passende Zeile(n) ausgefiltert. "
+                + $"{ids.Count - matched.Count} Revit-Element(e) ohne Datensatz.");
+    }
+
+    // Display and snapshot the original ID text; sort and match using the full 64-bit value.
     private static string ColumnKey(string sortProperty) => sortProperty == nameof(RunRow.RevitElementIdNumber)
         ? nameof(RunRow.RevitElementId) : sortProperty;
 
-    private void AddColumn(string header, string property, double width) => grid.Columns.Add(new DataGridTextColumn
+    private void AddColumn(string header, string property, double width, bool mandatory = false)
     {
-        Header = header,
-        SortMemberPath = property == nameof(RunRow.RevitElementId) ? nameof(RunRow.RevitElementIdNumber) : property,
-        Binding = new Binding(property) { Mode = BindingMode.OneWay, StringFormat = property == nameof(RunRow.Result) ? ResultFormat : null },
-        Width = new DataGridLength(width)
-    });
+        DataGridTextColumn column = mandatory ? new MandatoryColumn() : new DataGridTextColumn();
+        column.Header = header;
+        column.SortMemberPath = property == nameof(RunRow.RevitElementId) ? nameof(RunRow.RevitElementIdNumber) : property;
+        column.Binding = new Binding(property) { Mode = BindingMode.OneWay, StringFormat = property == nameof(RunRow.Result) ? ResultFormat : null };
+        column.Width = new DataGridLength(width);
+        if (mandatory) column.MinWidth = Math.Min(width, 100);
+        column.CanUserReorder = !mandatory;
+        grid.Columns.Add(column);
+    }
+
+    private sealed class MandatoryColumn : DataGridTextColumn
+    {
+        static MandatoryColumn() => VisibilityProperty.OverrideMetadata(typeof(MandatoryColumn),
+            new FrameworkPropertyMetadata(Visibility.Visible, null, (_, _) => Visibility.Visible));
+    }
+
+    private sealed class QuantityGrid : DataGrid
+    {
+        internal void ReplaceSelectedRows(IEnumerable<RunRow> selected)
+        {
+            BeginUpdateSelectedItems();
+            try
+            {
+                SelectedItems.Clear();
+                foreach (var row in selected) SelectedItems.Add(row);
+            }
+            finally { EndUpdateSelectedItems(); }
+        }
+    }
 
     private static Button Button(string text, Action click, double width)
     {
@@ -561,12 +637,12 @@ internal sealed class AvaQuantityRunWindow : Window
             selectedGrouping = choice;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(GroupingValue)));
         }
-        public string BimassistId => record.BimassistId;
+
         public string Ordinal => record.Ordinal;
         public string Kurztext => record.Kurztext;
         public string Unit => record.Unit;
         public string RevitElementId => record.RevitElementId;
-        public long? RevitElementIdNumber => long.TryParse(record.RevitElementId, NumberStyles.None,
+        public long? RevitElementIdNumber => long.TryParse(record.RevitElementId, NumberStyles.AllowLeadingSign,
             CultureInfo.InvariantCulture, out var id) ? id : null;
         public string FormulaWithParameters => AvaQuantityDisplay.FormulaWithParameters(record.FormulaWithParameters);
         public string FormulaWithValues => AvaQuantityDisplay.FormulaWithValues(record.FormulaWithValues);
@@ -582,10 +658,12 @@ internal sealed class AvaQuantityRunWindow : Window
         public string FamilyAndType => record.FamilyName + " — " + record.TypeName;
         public string FamilyName => record.FamilyName;
         public string TypeName => record.TypeName;
+        public string? Bgk => record.Bgk;
+        public string? BgkTypeNumber => record.BgkTypeNumber;
+        public string? BgkTypeDescription => record.BgkTypeDescription;
         public decimal Result => AvaQuantityDisplay.Round(record.Result);
         public object? Cell(string key) => key switch
         {
-            nameof(BimassistId) => BimassistId,
             nameof(Ordinal) => Ordinal,
             nameof(Kurztext) => Kurztext,
             nameof(Unit) => Unit,
@@ -595,6 +673,9 @@ internal sealed class AvaQuantityRunWindow : Window
             nameof(GroupingValue) => GroupingValue,
             nameof(FamilyName) => FamilyName,
             nameof(TypeName) => TypeName,
+            nameof(Bgk) => Bgk,
+            nameof(BgkTypeNumber) => BgkTypeNumber,
+            nameof(BgkTypeDescription) => BgkTypeDescription,
             nameof(Result) => Result,
             _ => throw new InvalidOperationException("Unbekannte Mengenermittlungsspalte: " + key)
         };

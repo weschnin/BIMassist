@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Windows;
+using System.Windows.Input;
 using Binding = System.Windows.Data.Binding;
 using BIMassist.Ava.Core;
 using W = System.Windows.Controls;
@@ -37,6 +38,7 @@ internal sealed class PositionEditorWindow : Window
     private LvEntry? selectedLv;
     private readonly Dictionary<string, bool> lvTreeExpansion = new(StringComparer.Ordinal);
     public MappingPosition? Result { get; private set; }
+    internal Action<Exception>? ErrorReporter { get; set; }
 
     public PositionEditorWindow(AvaTemplate template, MappingPosition? existing)
     {
@@ -49,9 +51,7 @@ internal sealed class PositionEditorWindow : Window
         Width = 1050; Height = 850; MinWidth = 850; MinHeight = 620; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new W.DockPanel { Margin = new Thickness(16) };
         var buttons = new W.WrapPanel(); W.DockPanel.SetDock(buttons, W.Dock.Bottom); root.Children.Add(buttons);
-        buttons.Children.Add(EditorUi.Button("Position übernehmen", () => EditorUi.Guard(this, () => {
-            var candidate = BuildPosition(); EnsurePositionValid(candidate); Result = candidate; DialogResult = true;
-        })));
+        buttons.Children.Add(EditorUi.Button("Position übernehmen", AcceptPosition));
         buttons.Children.Add(EditorUi.Button("Abbrechen", () => DialogResult = false));
         var tabs = new W.TabControl(); root.Children.Add(tabs);
         var lvPanel = new W.DockPanel { Margin = new Thickness(12) };
@@ -86,8 +86,13 @@ internal sealed class PositionEditorWindow : Window
         };
         lvSearch.TextChanged += (_, _) => RefreshLvTree();
         selectedLv = lvById.GetValueOrDefault(draft.LvItemId);
-        RefreshLvTree();
-        Loaded += (_, _) => (lvTree.SelectedItem as W.TreeViewItem)?.Focus();
+        RefreshLvTree(revealSelection: true);
+        Loaded += (_, _) =>
+        {
+            if (lvTree.SelectedItem is not W.TreeViewItem { IsVisible: true } selected) return;
+            ((W.TextBlock)selected.Header).BringIntoView();
+            selected.Focus();
+        };
         lvDetail.Text = selectedLv is { } initial ? LvPositionDisplay.Details(template.LvCatalog, initial) : "";
         tabs.Items.Add(new W.TabItem { Header = "1  Leistungsposition", Content = lvPanel });
         var panel = new W.StackPanel { Margin = new Thickness(12) };
@@ -198,13 +203,12 @@ internal sealed class PositionEditorWindow : Window
         previewRows = bindings.Select(v => new PreviewRow(v.Name, v.Name + " [" + v.Unit + "]", prior.GetValueOrDefault(v.Name, ""), () => preview.Text = "")).ToList();
         testValues.ItemsSource = previewRows; preview.Text = "";
     }
-    private void RefreshLvTree()
+    private void RefreshLvTree(bool revealSelection = false)
     {
         syncingLvTree = true;
         try
         {
             lvTree.Items.Clear();
-            W.TreeViewItem? selectedItem = null;
             W.TreeViewItem Create(CatalogTreeNode node)
             {
                 var item = new W.TreeViewItem
@@ -216,19 +220,16 @@ internal sealed class PositionEditorWindow : Window
                         Margin = new Thickness(3, 4, 3, 4) }
                 };
                 EditorUi.SelectTreeItemOnClick(item);
+                if (node.Key.StartsWith("item:", StringComparison.Ordinal) && lvById.ContainsKey(node.SourceId))
+                    item.MouseDoubleClick += AcceptLvRow;
                 item.Expanded += (_, e) => { if (!syncingLvTree && ReferenceEquals(e.OriginalSource, item)) lvTreeExpansion[node.Key] = true; };
                 item.Collapsed += (_, e) => { if (!syncingLvTree && ReferenceEquals(e.OriginalSource, item)) lvTreeExpansion[node.Key] = false; };
                 foreach (var child in node.Children) item.Items.Add(Create(child));
-                if (node.Key.StartsWith("item:", StringComparison.Ordinal) && node.SourceId == selectedLv?.Id)
-                    selectedItem = item;
                 return item;
             }
             foreach (var node in CatalogTreeModel.BuildLv(template, lvSearch.Text)) lvTree.Items.Add(Create(node));
-            if (selectedItem != null)
-            {
-                // Preserve the saved choice without expanding the source hierarchy on open.
+            if (selectedLv is { } selected && FindPosition(lvTree, selected.Id, revealSelection) is { } selectedItem)
                 selectedItem.IsSelected = true;
-            }
         }
         finally { syncingLvTree = false; }
     }
@@ -236,10 +237,11 @@ internal sealed class PositionEditorWindow : Window
     {
         void Apply(W.ItemsControl parent)
         {
+            bool expanded = expand || ReferenceEquals(parent, lvTree);
             foreach (W.TreeViewItem item in parent.Items)
             {
-                item.IsExpanded = expand;
-                if (item.Tag is CatalogTreeNode node) lvTreeExpansion[node.Key] = expand;
+                item.IsExpanded = expanded;
+                if (item.Tag is CatalogTreeNode node) lvTreeExpansion[node.Key] = expanded;
                 Apply(item);
             }
         }
@@ -248,18 +250,20 @@ internal sealed class PositionEditorWindow : Window
     internal void SelectLvEntry(string id)
     {
         if (!string.IsNullOrWhiteSpace(lvSearch.Text)) lvSearch.Text = "";
-        var target = FindPosition(lvTree, id);
+        var target = FindPosition(lvTree, id, reveal: true);
         if (target == null) throw new InvalidDataException($"LV-Position {id} ist im Katalog nicht vorhanden.");
         target.IsSelected = true;
     }
-    private static W.TreeViewItem? FindPosition(W.ItemsControl parent, string id)
+    private W.TreeViewItem? FindPosition(W.ItemsControl parent, string id, bool reveal)
     {
         foreach (W.TreeViewItem item in parent.Items)
         {
-            if (item.Tag is CatalogTreeNode node && node.Key.StartsWith("item:", StringComparison.Ordinal) && node.SourceId == id)
+            var node = (CatalogTreeNode)item.Tag;
+            if (node.Key.StartsWith("item:", StringComparison.Ordinal) && node.SourceId == id)
                 return item;
-            var child = FindPosition(item, id);
-            if (child != null) { item.IsExpanded = true; return child; }
+            if (FindPosition(item, id, reveal) is not { } child) continue;
+            if (reveal) { lvTreeExpansion[node.Key] = true; item.IsExpanded = true; }
+            return child;
         }
         return null;
     }
@@ -284,6 +288,27 @@ internal sealed class PositionEditorWindow : Window
             };
         }
         return result;
+    }
+    private void AcceptLvRow(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left) return;
+        e.Handled = true;
+        ((W.TreeViewItem)sender).IsSelected = true;
+        AcceptPosition();
+    }
+    private void AcceptPosition()
+    {
+        try
+        {
+            var candidate = BuildPosition();
+            EnsurePositionValid(candidate);
+            Result = candidate;
+            DialogResult = true;
+        }
+        catch (Exception ex) when (EditorUi.IsInputError(ex))
+        {
+            if (ErrorReporter != null) ErrorReporter(ex); else EditorUi.Error(this, ex);
+        }
     }
     private void EnsurePositionValid(MappingPosition position)
     {

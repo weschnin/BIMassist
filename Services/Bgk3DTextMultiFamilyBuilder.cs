@@ -18,6 +18,7 @@ namespace BIMassist.Services
         private const string MarkerName = "BIMassist BGK-3DText";
         private const string MarkerValue = "BIMassist BGK-3DText v2";
         private const string AvaName = "AVA_Anzahl";
+        private const string UnitName = "Einheit";
         // Nur zur sicheren Erkennung bereits vorhandener BGK-Familien mit altem Shared-Parameter.
         private static readonly Guid AvaGuid = new("07aa7e7a-5dca-4367-a572-641a87ef7670");
         private static readonly Guid GeometryOwnerSchemaId = new("7ff5b775-81fa-49ce-b573-e2d83f4bb95f");
@@ -66,6 +67,8 @@ namespace BIMassist.Services
                     throw new InvalidOperationException("Die BGK-Familie gehört nicht zur Kategorie 'Allgemeine Modelle'.");
 
                 FamilyManager manager = familyDoc.FamilyManager;
+                if (isNew && FindParameter(manager, UnitName) != null)
+                    throw new InvalidOperationException($"Die Familienvorlage enthält bereits einen Parameter mit dem Namen '{UnitName}'. Bitte eine Vorlage ohne diesen Parameter verwenden.");
                 FamilyParameter? avaParameter = FindParameter(manager, AvaName);
                 bool legacySharedAva = existing != null && avaParameter?.IsShared == true;
                 bool avaMissing = !ValidateAvaParameter(avaParameter, legacySharedAva);
@@ -164,7 +167,8 @@ namespace BIMassist.Services
                 Dictionary<string, ElementId> textIds = new(StringComparer.OrdinalIgnoreCase);
                 using (Transaction transaction = new Transaction(familyDoc, "BGK-3DText-Typen und Modelltext vorbereiten"))
                 {
-                    transaction.Start();
+                    if (transaction.Start() != TransactionStatus.Started)
+                        throw new InvalidOperationException("Die Transaktion zur Vorbereitung der Familientypen konnte nicht gestartet werden.");
                     if (isNew)
                     {
                         Parameter workPlane = familyDoc.OwnerFamily.get_Parameter(BuiltInParameter.FAMILY_WORK_PLANE_BASED);
@@ -193,6 +197,8 @@ namespace BIMassist.Services
                     }
                     List<FamilyType> allTypes = manager.Types.Cast<FamilyType>().ToList();
                     if (avaMissing) EnsureAvaParameter(manager);
+                    // Kein Standardwert: Einheit wird erst am platzierten Exemplar eingetragen.
+                    if (isNew) manager.AddParameter(UnitName, GroupTypeId.Data, SpecTypeId.String.Text, true);
                     avaParameter = FindParameter(manager, AvaName)
                         ?? throw new InvalidOperationException("AVA_Anzahl fehlt nach dem Anlegen.");
                     foreach (FamilyType type in allTypes)
@@ -249,6 +255,7 @@ namespace BIMassist.Services
                     if (transaction.Commit() != TransactionStatus.Committed)
                         throw new InvalidOperationException("Die Familientypen konnten nicht vorbereitet werden.");
                 }
+                if (isNew) VerifyUnitParameter(manager);
 
                 Dictionary<string, List<Solid>> geometry = new(StringComparer.OrdinalIgnoreCase);
                 if (legacy)
@@ -406,6 +413,7 @@ namespace BIMassist.Services
                     if (!ValidateAvaParameter(FindParameter(manager, AvaName), legacySharedAva))
                         throw new InvalidOperationException("AVA_Anzahl fehlt nach erneutem Öffnen der BGK-Familie.");
                     VerifyAvaDefaults(manager, avaDefaultedTypes);
+                    VerifyUnitParameter(manager);
                 }
                 else
                 {
@@ -420,7 +428,8 @@ namespace BIMassist.Services
                 List<string> loadObservations = new();
                 using (TransactionGroup group = new TransactionGroup(project, "BGK-3DText-Familie erstellen/ergänzen"))
                 {
-                    group.Start();
+                    if (group.Start() != TransactionStatus.Started)
+                        throw new InvalidOperationException("Die Transaktionsgruppe zum Laden der BGK-Familie konnte nicht gestartet werden.");
                     try
                     {
                         List<FamilyType> preparedTypes = manager.Types.Cast<FamilyType>().ToList();
@@ -471,6 +480,7 @@ namespace BIMassist.Services
                         if (!ValidateAvaParameter(FindParameter(manager, AvaName), legacySharedAva))
                             throw new InvalidOperationException("AVA_Anzahl fehlt in der erneut geöffneten BGK-Familie.");
                         VerifyAvaDefaults(manager, avaDefaultedTypes);
+                        if (isNew) VerifyUnitParameter(manager);
                         if (legacySharedAva)
                             VerifyProjectAvaDefinition(project, priorInstances.Count > 0);
                         reloadPhase = "Projekttypen und vorhandene Exemplare prüfen";
@@ -690,6 +700,25 @@ namespace BIMassist.Services
             FamilyParameter added = manager.AddParameter(AvaName, GroupTypeId.Data, SpecTypeId.Number, true);
             if (!ValidateAvaParameter(added, false))
                 throw new InvalidOperationException($"Exemplar-Familienparameter '{AvaName}' konnte nicht in der BGK-Familie gespeichert werden.");
+        }
+
+        private static void VerifyUnitParameter(FamilyManager manager)
+        {
+            FamilyParameter[] matches = manager.GetParameters()
+                .Where(p => string.Equals(p.Definition.Name, UnitName, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (matches.Length != 1)
+                throw new InvalidOperationException($"Der BGK-Familienparameter '{UnitName}' fehlt oder ist nicht eindeutig.");
+
+            FamilyParameter parameter = matches[0];
+            if (parameter.Definition.Name != UnitName || parameter.IsShared || !parameter.IsInstance
+                || parameter.IsReadOnly || !parameter.UserModifiable || parameter.StorageType != StorageType.String
+                || !parameter.Definition.GetDataType().Equals(SpecTypeId.String.Text)
+                || !parameter.Definition.GetGroupTypeId().Equals(GroupTypeId.Data))
+                throw new InvalidOperationException($"'{UnitName}' ist kein editierbarer lokaler Exemplar-Textparameter in der Gruppe 'Daten'.");
+
+            foreach (FamilyType type in manager.Types.Cast<FamilyType>())
+                if (!string.IsNullOrEmpty(type.AsString(parameter)))
+                    throw new InvalidOperationException($"'{UnitName}' muss für den Familientyp '{type.Name}' leer sein.");
         }
 
         private static string ResolveTemplate(UIApplication app)

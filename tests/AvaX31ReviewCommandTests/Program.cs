@@ -17,6 +17,12 @@ internal static class Program
         {
             if (!condition) throw new Exception(message);
         }
+        var cases = new Action[] { QuantityRunWindowTests.MandatoryCatalogColumns, QuantityRunWindowTests.MarksCurrentRevitSelection };
+        var failures = new List<Exception>();
+        foreach (var test in cases)
+            try { test(); }
+            catch (Exception ex) { failures.Add(ex); Console.Error.WriteLine($"FAIL {test.Method.Name}: {ex.Message}"); }
+        if (failures.Count > 0) throw new AggregateException(failures);
         QuantityRunWindowTests.GroupingAlwaysReflectsCurrentChoice();
         QuantityRunWindowTests.SettingsRoundTripAndRefresh();
         QuantityRunWindowTests.SortByHeader();
@@ -307,16 +313,7 @@ internal static class Program
             && measuredX31.Contains("X31Writer.RevitIdForMeasuredRemark(record.RevitElementId)", StringComparison.Ordinal)
             && measuredX31.Contains("AvaQuantityRunExport.SaveX31(temporary, quantityRun)", StringComparison.Ordinal),
             "The fixed numeric X31 path must preflight exact Revit IDs before creating the picker and save exclusively in Revit ID mode.");
-        var templateHost = File.ReadAllText(Path.Combine(root.FullName, "Commands", "AvaTemplateCommand.cs"));
-        var templateOpen = command.IndexOf("AvaTemplateCommand.Open(app, owner)", StringComparison.Ordinal);
-        var activeDocumentCheck = command.IndexOf("!sourceDocument.Equals(activeDocument)", StringComparison.Ordinal);
-        var returnToTakeoff = templateHost.IndexOf("AvaQuantityTakeoffCommand.Open(application)", StringComparison.Ordinal);
-        var modalClose = templateHost.IndexOf("if (!window.TakeoffNavigationRequested)", StringComparison.Ordinal);
-        var returnDocumentCheck = templateHost.IndexOf("!sourceDocument.Equals(activeDocument)", StringComparison.Ordinal);
-        Check(runHost.Contains("Post(handler.SetTemplateRequest)", StringComparison.Ordinal)
-            && activeDocumentCheck >= 0 && templateOpen > activeDocumentCheck
-            && modalClose >= 0 && returnDocumentCheck > modalClose && returnToTakeoff > returnDocumentCheck,
-            "Navigation must use the active-project-checked ExternalEvent, then wait for a successful modal close and revalidate the same document before routing back.");
+
         Check(command.IndexOf("X31ReviewViewCandidates.Find(document, uiDocument.ActiveView, includedIds)", StringComparison.Ordinal)
                 < command.IndexOf("if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)) return;", StringComparison.Ordinal),
             "Candidate snapshot must respect temporary hide/isolate before resetting the view mode.");

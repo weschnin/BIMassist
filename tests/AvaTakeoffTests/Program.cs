@@ -40,6 +40,35 @@ internal static class Program
             Reject<InvalidDataException>(() => editor.ReplaceLv(template.LvCatalog));
         });
         Test("factory captures immutable independent per-element grouping snapshots and legacy JSON", GroupingSnapshotTests.FactoryCopiesIndependentSnapshots);
+        Test("saved rows capture exact matched BGK type metadata, but never invent metadata for older records", () =>
+        {
+            var template = Template();
+            const string description = "  Katalogtyp ä — Original  ";
+            template.BgkCatalog.Entries[0] = new("001", "Group", "Category", [new("02", description)]);
+            template.BgkCatalog.Entries.Add(new("002", "Other", "Category", [new("02", "Not this description")]));
+            // Same LV position and type number in another BGK make reverse lookup from the LV or type unsafe.
+            template.Mappings.Add(new() { BgkKey = "002", TypeNumber = "02", Positions = [Position(Constant(9))] });
+            var result = QuantityTakeoff.Calculate(template,
+                [Element("42", template, bgk: "001 Group"), Element("43", template, bgk: "002")]);
+            Equal(2, result.Rows.Count);
+            var run = AvaQuantityRunFactory.Create(template, result, "Projekt", "", "Gesamtes Modell", Guid.NewGuid(), DateTimeOffset.UnixEpoch);
+            var json = AvaQuantityRunCodec.Serialize(run);
+            var loaded = AvaQuantityRunCodec.FromStorageChunks(AvaQuantityRunCodec.ToStorageChunks(run));
+            var saved = System.Text.Json.Nodes.JsonNode.Parse(AvaQuantityRunCodec.Serialize(loaded))!;
+            Equal("001", saved["Records"]![0]!["Bgk"]?.GetValue<string>());
+            Equal("02", saved["Records"]![0]!["BgkTypeNumber"]?.GetValue<string>());
+            Equal(description, saved["Records"]![0]!["BgkTypeDescription"]?.GetValue<string>());
+            Equal("002", saved["Records"]![1]!["Bgk"]?.GetValue<string>());
+            Equal("Not this description", saved["Records"]![1]!["BgkTypeDescription"]?.GetValue<string>());
+            foreach (var node in saved["Records"]!.AsArray())
+                foreach (var key in new[] { "Bgk", "BgkTypeNumber", "BgkTypeDescription" }) node!.AsObject().Remove(key);
+            var oldRun = AvaQuantityRunCodec.Deserialize(saved.ToJsonString());
+            Equal("B0000001", oldRun.Records[0].BimassistId);
+            Equal(run.TemplateJson, oldRun.TemplateJson); // The catalog alone does not establish a row's rule.
+            if (AvaQuantityRunCodec.Serialize(oldRun).Contains("\"BgkTypeDescription\"", StringComparison.Ordinal))
+                throw new Exception("A legacy run must not gain invented metadata on read/save.");
+            Equal(json, AvaQuantityRunCodec.Serialize(loaded));
+        });
         Test("codec validates grouping dictionaries, labels and values without rejecting empty values", GroupingSnapshotTests.CodecRejectsInvalidSnapshots);
         Test("measured run JSON round-trips every stored field and rejects unsupported schemas", () =>
         {

@@ -78,6 +78,28 @@ public static class AvaQuantityXlsxWriter
 
     private static bool IsResult(AvaQuantityTableColumn column) => column.Key is "Result" or "Ergebnis";
 
+    private static bool IsRevitId(AvaQuantityTableColumn column) => column.Key == "RevitElementId";
+
+    private static bool CanWriteNumericRevitId(string text)
+    {
+        // Excel guarantees only 15 decimal digits. A conservative integer range and
+        // canonical spelling also preserve legacy leading zeros and explicit plus signs.
+        const long maximumExcelId = 999_999_999_999_999L;
+        return long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id)
+            && id >= -maximumExcelId && id <= maximumExcelId
+            && text == id.ToString(CultureInfo.InvariantCulture);
+    }
+
+    internal static int CountTextRevitIds(AvaQuantityTable table)
+    {
+        for (var index = 0; index < table.Columns.Count; index++)
+        {
+            if (!IsRevitId(table.Columns[index])) continue;
+            return table.Rows.Count(row => ScalarText(row[index]) is { Length: > 0 } text && !CanWriteNumericRevitId(text));
+        }
+        return 0;
+    }
+
     private static string? NumericText(object value) => value switch
     {
         decimal number => AvaQuantityDisplay.Round(number).ToString("0.###", CultureInfo.InvariantCulture),
@@ -118,10 +140,11 @@ public static class AvaQuantityXlsxWriter
             {
                 var value = table.Rows[rowIndex][columnIndex];
                 var reference = CellReference(columnIndex, rowIndex + 2);
-                row.Add(IsResult(table.Columns[columnIndex]) && value != null
-                    ? new XElement(S + "c", new XAttribute("r", reference), new XAttribute("s", 2), new XAttribute("t", "n"),
-                        new XElement(S + "v", NumericText(value)!))
-                    : TextCell(reference, ScalarText(value), 0));
+                var column = table.Columns[columnIndex];
+                var text = ScalarText(value);
+                row.Add(IsResult(column) && value != null ? NumberCell(reference, NumericText(value)!, 2)
+                    : IsRevitId(column) && CanWriteNumericRevitId(text) ? NumberCell(reference, text, 3)
+                    : TextCell(reference, text, 0));
             }
             data.Add(row);
         }
@@ -154,6 +177,7 @@ public static class AvaQuantityXlsxWriter
 
     private static XElement ContentType(string name, string type) => new(C + "Override", new XAttribute("PartName", name), new XAttribute("ContentType", type));
     private static XElement Relationship(string id, string kind, string target) => new(P + "Relationship", new XAttribute("Id", id), new XAttribute("Type", R.NamespaceName + "/" + kind), new XAttribute("Target", target));
+    private static XElement NumberCell(string reference, string value, int style) => new(S + "c", new XAttribute("r", reference), new XAttribute("s", style), new XAttribute("t", "n"), new XElement(S + "v", value));
     private static XElement TextCell(string reference, string value, int style) => new(S + "c", new XAttribute("r", reference), new XAttribute("s", style), new XAttribute("t", "inlineStr"),
         new XElement(S + "is", new XElement(S + "t", new XAttribute(XNamespace.Xml + "space", "preserve"), SpreadsheetEscape.Replace(value, "_x005F_").Replace("\r", "_x000D_", StringComparison.Ordinal))));
 
@@ -166,7 +190,7 @@ public static class AvaQuantityXlsxWriter
             new XElement(S + "fill", new XElement(S + "patternFill", new XAttribute("patternType", "solid"), new XElement(S + "fgColor", new XAttribute("rgb", "FFD9EAF7")), new XElement(S + "bgColor", new XAttribute("indexed", 64))))),
         new XElement(S + "borders", new XAttribute("count", 1), new XElement(S + "border", new XElement(S + "left"), new XElement(S + "right"), new XElement(S + "top"), new XElement(S + "bottom"), new XElement(S + "diagonal"))),
         new XElement(S + "cellStyleXfs", new XAttribute("count", 1), Format(0, 0, 0)),
-        new XElement(S + "cellXfs", new XAttribute("count", 3), Format(0, 0, 0), Format(0, 1, 2), Format(164, 0, 0)),
+        new XElement(S + "cellXfs", new XAttribute("count", 4), Format(0, 0, 0), Format(0, 1, 2), Format(164, 0, 0), Format(1, 0, 0)),
         new XElement(S + "cellStyles", new XAttribute("count", 1), new XElement(S + "cellStyle", new XAttribute("name", "Normal"), new XAttribute("xfId", 0), new XAttribute("builtinId", 0)))));
 
     private static XElement Font(bool bold) => new(S + "font", bold ? new XElement(S + "b") : null,

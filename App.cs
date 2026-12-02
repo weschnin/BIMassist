@@ -355,6 +355,12 @@ namespace BIMassist
 
             try
             {
+                AvaTemplateWindowHost.CloseForShutdown();
+            }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceError("Closing AVA template editor at shutdown: {0}", ex); }
+
+            try
+            {
                 AvaQuantityRunWindowHost.CloseForShutdown();
             }
             catch { } // The general window sweep must still run if the AVA close fails.

@@ -57,6 +57,7 @@ internal static class Program
             <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
             <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody>
             <BoQCtgy ID="title1" RNoPart="01"><BoQBody><Itemlist><Item ID="second" RNoPart="0010"><QU>St</QU></Item><Item ID="third" RNoPart="0030"><QU>St</QU></Item></Itemlist></BoQBody></BoQCtgy>
+            <BoQCtgy ID="empty-source" RNoPart="02"><LblTx><p><span>Leer</span></p></LblTx></BoQCtgy>
             </BoQBody></BoQ></GAEB>
             """;
         using var source = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml));
@@ -69,6 +70,13 @@ internal static class Program
         try
         {
             var tree = (TreeView)window.FindName("LvCatalogTree");
+            ((Button)window.FindName("LvCatalogExpandAll")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ((Button)window.FindName("LvCatalogCollapseAll")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var boqRoot = Row(tree, "boq:boq");
+            Check(boqRoot.IsExpanded && !Row(boqRoot, "category:title1").IsExpanded,
+                "Catalog collapse must leave the LV root open and close its descendants");
+            boqRoot.IsSelected = true;
+            Check(window.FindName("LvTitleAdd") is Button { IsEnabled: true }, "The LV root must offer project title creation when the breakdown allows it");
             var add = (Button?)window.FindName("LvSupplementAdd");
             var remove = (Button?)window.FindName("LvSupplementRemove");
             Check(add != null && remove != null, "Missing dedicated project supplement actions in the catalog");
@@ -140,6 +148,39 @@ internal static class Program
                 && anchorIndex >= 0 && anchorIndex + 1 < effectiveEntries.Count
                 && effectiveEntries[anchorIndex + 1].Id == followingSupplement.Id,
                 "Adding after a project supplement must preserve its source-item anchor and position order");
+
+            Row(tree, "boq:boq").IsSelected = true;
+            Check(!add.IsEnabled && add.ToolTip is string hint && hint.Contains("Untertitel"),
+                "An intermediate level must explain why it needs a child title rather than accepting a position");
+            Exception? titleFailure = null;
+            window.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                var child = window.OwnedWindows.OfType<LvProjectTitleEditorWindow>().SingleOrDefault();
+                try
+                {
+                    Check(child != null, "Missing modal project title editor");
+                    ((TextBox)child!.FindName("LvTitleNumber")).Text = "03";
+                    ((TextBox)child.FindName("LvTitleText")).Text = "Projektabschnitt";
+                    ((Button)child.FindName("LvTitleAccept")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(!child.IsVisible, "Valid project title did not close the modal");
+                }
+                catch (Exception ex) { titleFailure = ex; if (child?.IsVisible == true) child.Close(); }
+            }));
+            ((Button)window.FindName("LvTitleAdd")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (titleFailure != null) throw titleFailure;
+            var title = editor.Document.LvProjectTitles!.Single();
+            var projectRow = Row(Row(tree, "boq:boq"), "category:" + title.Id);
+            projectRow.IsSelected = true;
+            Check(add.IsEnabled && projectRow.Header is TextBlock heading && heading.FontWeight == FontWeights.Bold,
+                "A project leaf must be visibly marked and open to position authoring");
+            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0010", "Im Projekttitel");
+            Row(tree, "category:empty-source").IsSelected = true;
+            Check(add.IsEnabled, "Existing source leaf without a BoQBody must be actionable");
+            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0010", "Im leeren Quelltitel");
+            var reopened = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
+            Check(reopened.LvProjectTitles?.Single().Id == title.Id && reopened.EffectiveLvEntries.Any(e => e.Ordinal == "03.0010")
+                && reopened.EffectiveLvEntries.Any(e => e.Ordinal == "02.0010") && reopened.LvCatalog.Source == before.Source,
+                "WPF additions must round-trip with the untouched master");
 
             void DriveEditor(Action action, string number, string text) => Program.DriveEditor(window, action, child =>
             {

@@ -46,6 +46,10 @@ internal static class ShutdownWiringTests
             {
                 internal void Close() => close();
             }
+            internal static class AvaTemplateWindowHost
+            {
+                internal static void CloseForShutdown() { }
+            }
             internal static class AvaQuantityRunWindowHost
             {
                 private static AvaQuantityRunWindow? currentWindow;

@@ -34,7 +34,7 @@ public sealed class TemplateEditor
     public void ReplaceBgk(Catalog<BgkEntry> catalog) => Change(p => p.BgkCatalog = TemplateJson.Copy(catalog));
     public void ReplaceLv(Catalog<LvEntry> catalog)
     {
-        if (Document.LvSupplements is { Count: > 0 })
+        if (Document.LvSupplements is { Count: > 0 } || Document.LvProjectTitles is { Count: > 0 })
             throw new InvalidDataException("Beim Ersetzen des Stamm-LV bitte ausdrücklich über die Projekt-Ergänzungen entscheiden.");
         ReplaceLv(catalog, LvSupplementReplacement.Keep);
     }
@@ -48,18 +48,31 @@ public sealed class TemplateEditor
         {
             var old = p.LvCatalog;
             p.LvCatalog = TemplateJson.Copy(catalog);
-            if (p.LvSupplements is not { Count: > 0 } supplements) return;
+            var supplements = p.LvSupplements ?? [];
             if (choice == LvSupplementReplacement.Discard)
             {
                 RemoveMappedSupplementPositions(p, supplements.Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
                 p.LvSupplements = null;
+                p.LvProjectTitles = null;
                 return;
             }
+            if (supplements.Count == 0 && p.LvProjectTitles is not { Count: > 0 }) return;
             var oldEntries = old.Entries.ToDictionary(l => l.Id, StringComparer.Ordinal);
             var newEntries = p.LvCatalog.Entries.ToDictionary(l => l.Id, StringComparer.Ordinal);
             var placed = new HashSet<(string Title, string Number)>();
-            var oldLayout = LvSourceLayout.From(old);
-            var layout = LvSourceLayout.From(p.LvCatalog);
+            var oldLayout = LvSourceLayout.From(old, p.LvProjectTitles);
+            var layout = LvSourceLayout.From(p.LvCatalog, p.LvProjectTitles);
+            if (p.LvProjectTitles is { } titles)
+            {
+                // Exact ID + OZ parent match only. A matching label or reused OZ cannot relocate a project branch.
+                var placedTitleIds = layout.PlacedProjectTitles.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+                for (int i = 0; i < titles.Count; i++)
+                    if (!placedTitleIds.Contains(titles[i].Id))
+                    {
+                        titles[i] = titles[i] with { IsUnresolved = true };
+                        unresolvedCount++;
+                    }
+            }
             // A previously unresolved draft must not displace a compatible, already placed supplement.
             // Keep the saved list order even though we check the placed supplements first.
             foreach (int i in Enumerable.Range(0, supplements.Count).OrderBy(i => supplements[i].IsUnresolved))
@@ -68,31 +81,34 @@ public sealed class TemplateEditor
                 if (newEntries.ContainsKey(s.Id))
                     throw new InvalidDataException($"Die neue Quelle verwendet die Projekt-ID der Ergänzung {s.ToEntry().Ordinal}. Import abgebrochen, keine Zuordnung wurde geändert.");
                 var migrated = s;
-                if (s.AfterSourceItemId.Length == 0)
-                {
-                    var matchingTitles = layout.Titles.Values.Where(title =>
-                        title.Anchor.BoqId == s.Title.BoqId
-                        && title.Anchor.NumberParts.SequenceEqual(s.Title.NumberParts, StringComparer.Ordinal)).Take(2).ToArray();
-                    if (matchingTitles.Length == 1) migrated = s with { Title = matchingTitles[0].Anchor };
-                }
-                else if (oldEntries.TryGetValue(s.AfterSourceItemId, out var previous)
-                    && oldLayout.PositionTitles.TryGetValue(s.AfterSourceItemId, out var previousTitle))
+                bool anchorFound = s.AfterSourceItemId.Length == 0;
+                if (!anchorFound && oldEntries.TryGetValue(s.AfterSourceItemId, out var previous)
+                    && oldLayout.PositionTitles.TryGetValue(s.AfterSourceItemId, out var previousTitle)
+                    && previousTitle.Anchor.Key == s.Title.Key)
                 {
                     var samePosition = p.LvCatalog.Entries.Where(replacement =>
                         replacement.BoqId == previous.BoqId && replacement.Ordinal == previous.Ordinal
                         && replacement.NumberParts.SequenceEqual(previous.NumberParts, StringComparer.Ordinal)).Take(2).ToArray();
                     if (samePosition.Length == 1 && layout.PositionTitles.TryGetValue(samePosition[0].Id, out var replacementTitle)
-                        && replacementTitle.Anchor.BoqId == previousTitle.Anchor.BoqId
-                        && replacementTitle.Anchor.NumberParts.SequenceEqual(previousTitle.Anchor.NumberParts, StringComparer.Ordinal))
-                        migrated = s with { Title = replacementTitle.Anchor, AfterSourceItemId = samePosition[0].Id };
+                        && replacementTitle.Anchor.Key == s.Title.Key)
+                    {
+                        migrated = s with { AfterSourceItemId = samePosition[0].Id };
+                        anchorFound = true;
+                    }
                 }
-                bool unresolved = layout.XmlIds.Contains(s.Id) || layout.CheckPlacement(migrated, placed) != null;
+                bool unresolved = !anchorFound || layout.XmlIds.Contains(s.Id) || layout.CheckPlacement(migrated, placed) != null;
                 if (unresolved) unresolvedCount++;
-                supplements[i] = migrated with { IsUnresolved = unresolved };
+                supplements[i] = unresolved ? s with { IsUnresolved = true } : migrated with { IsUnresolved = false };
             }
         });
         return unresolvedCount;
     }
+
+    public void AddLvProjectTitle(LvProjectTitle title) => Change(p =>
+    {
+        if (title.IsUnresolved) throw new InvalidDataException("Ein neuer Projekt-Titel benötigt eine gültige Einordnung.");
+        (p.LvProjectTitles ??= []).Add(TemplateJson.Copy(title));
+    });
 
     public void AddLvSupplement(LvSupplement addition, string? afterSupplementId = null) => Change(p =>
     {
@@ -139,7 +155,7 @@ public sealed class TemplateEditor
     private static (List<string> Ordered, int From, int To)? FindSupplementMove(AvaTemplate template, string id, int offset)
     {
         if (offset is not (-1 or 1) || template.LvSupplements?.SingleOrDefault(s => s.Id == id && !s.IsUnresolved) is not { } target) return null;
-        var layout = LvSourceLayout.From(template.LvCatalog);
+        var layout = LvSourceLayout.From(template.LvCatalog, template.LvProjectTitles);
         if (!layout.Titles.TryGetValue(target.Title.Key, out var title)) return null;
         var attached = template.LvSupplements.Where(s => !s.IsUnresolved && s.Title.Key == target.Title.Key)
             .ToLookup(s => s.AfterSourceItemId, StringComparer.Ordinal);

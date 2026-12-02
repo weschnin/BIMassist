@@ -22,7 +22,9 @@ public static class X31Writer
     private static readonly XNamespace BvbsNs = "BVBS";
     private const int RemarkWidth = 9;
 
-    public static string Serialize(AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows)
+    public static string Serialize(AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows) => Serialize(template, rows, measuredOnly: false);
+
+    private static string Serialize(AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows, bool measuredOnly)
     {
         if (template?.LvCatalog?.Entries == null || template.LvCatalog.Source == null || rows == null || rows.Count == 0)
             throw new InvalidDataException("LV und mindestens eine Mengenzeile sind erforderlich.");
@@ -105,6 +107,12 @@ public static class X31Writer
         var outputBoq = new XElement(Ns + "BoQ", new XAttribute("ID", boq.Attribute("ID")!.Value),
             boq.Element(SourceNs + "BoQInfo")!.Elements(SourceNs + "BoQBkdn").Select(Rename),
             Skeleton(boq.Element(SourceNs + "BoQBody")!));
+        if (measuredOnly)
+        {
+            outputBoq.Descendants(Ns + "Item").Where(item => !rowsByItem.ContainsKey(item.Attribute("ID")!.Value)).Remove();
+            foreach (var category in outputBoq.Descendants(Ns + "BoQCtgy").Reverse().ToArray())
+                if (!category.Descendants(Ns + "Item").Any()) category.Remove();
+        }
         var items = outputBoq.Descendants(Ns + "Item").ToDictionary(x => x.Attribute("ID")!.Value, StringComparer.Ordinal);
         int index = 0;
         foreach (var entry in entries)
@@ -145,11 +153,11 @@ public static class X31Writer
     /// <summary>Writes plain measured results only; formula, grouping and review metadata stay in the project run.</summary>
     public static string SerializeMeasured(AvaTemplate template, IReadOnlyList<AvaQuantityRecord> records)
     {
-        return Serialize(template, CreateMeasuredRows(records));
+        return Serialize(template, CreateMeasuredRows(records), measuredOnly: true);
     }
 
     public static void SaveMeasured(string path, AvaTemplate template, IReadOnlyList<AvaQuantityRecord> records) =>
-        Save(path, template, CreateMeasuredRows(records));
+        SaveValidatedXml(path, SerializeMeasured(template, records));
 
     private static QuantityTakeoffRow[] CreateMeasuredRows(IReadOnlyList<AvaQuantityRecord> records)
     {
@@ -177,9 +185,10 @@ public static class X31Writer
 
     /// <summary>Write, flush, re-read and validate a same-directory temporary before atomic publication.
     /// Existing target bytes are never touched if serialization, verification or replacement fails.</summary>
-    public static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows)
+    public static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows) => SaveValidatedXml(path, Serialize(template, rows));
+
+    private static void SaveValidatedXml(string path, string xml)
     {
-        var xml = Serialize(template, rows);
         var bytes = new UTF8Encoding(false, true).GetBytes(xml);
         var fullPath = Path.GetFullPath(path);
         var temporary = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -211,18 +220,58 @@ public static class X31Writer
         var measuredIds = rows.Where(row => row != null).Select(row => row.LvItemId).ToHashSet(StringComparer.Ordinal);
         var selected = supplements.Where(supplement => measuredIds.Contains(supplement.Id)).ToArray();
         if (selected.Length == 0) return [];
-        var layout = LvSourceLayout.From(template.LvCatalog);
+        var layout = LvSourceLayout.From(template.LvCatalog, template.LvProjectTitles);
+        var placedNumbers = new HashSet<(string Title, string Number)>();
+        var declaredTitleIds = (template.LvProjectTitles ?? []).Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var supplement in selected)
+        {
+            if (supplement.IsUnresolved || declaredTitleIds.Contains(supplement.Id))
+                throw new InvalidDataException("LV-Ergänzung ist nicht eindeutig eingeordnet: " + supplement.ToEntry().Ordinal);
+            if (TemplateValidator.SupplementInputError(supplement) is { } problem) throw new InvalidDataException(problem);
+            if (layout.CheckPlacement(supplement, placedNumbers) is { } issue) throw new InvalidDataException(issue.Message);
+        }
         var elements = source.Descendants().Where(element => element.Name == SourceNs + "BoQ"
             || element.Name == SourceNs + "BoQCtgy" || element.Name == SourceNs + "Item")
             .ToLookup(element => (string?)element.Attribute("ID"), StringComparer.Ordinal);
         var usedIds = source.Descendants().Attributes("ID").Select(attribute => attribute.Value).ToHashSet(StringComparer.Ordinal);
+        var projectSections = new Dictionary<string, XElement>(StringComparer.Ordinal);
+        var neededSections = selected.Select(s => s.Title.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var title in layout.PlacedProjectTitles.AsEnumerable().Reverse())
+            if (neededSections.Contains(title.Anchor.Key)) neededSections.Add(title.Parent.Key);
+        XElement Section(LvTitleAnchor anchor) => projectSections.TryGetValue(anchor.Key, out var project) ? project
+            : elements[anchor.CategoryId.Length == 0 ? anchor.BoqId : anchor.CategoryId].SingleOrDefault()
+                ?? throw new InvalidDataException("LV-Titel für den Export nicht gefunden.");
+        XElement Body(XElement section)
+        {
+            if (section.Element(SourceNs + "BoQBody") is { } existing) return existing;
+            if (section.Name != SourceNs + "BoQCtgy") throw new InvalidDataException("Hauptteil für den Export nicht gefunden.");
+            var body = new XElement(SourceNs + "BoQBody");
+            // DA82 defines the optional body immediately after the optional label, before totals/status.
+            if (section.Element(SourceNs + "LblTx") is { } label) label.AddAfterSelf(body);
+            else section.AddFirst(body);
+            return body;
+        }
+        XElement Paragraph(string text) => new(SourceNs + "p", new XElement(SourceNs + "span", text));
+        foreach (var title in layout.PlacedProjectTitles.Where(t => neededSections.Contains(t.Anchor.Key)))
+        {
+            if (!usedIds.Add(title.Id)) throw new InvalidDataException("Doppelte LV-Projekttitel-ID: " + title.Id);
+            var parentBody = Body(Section(title.Parent));
+            if (parentBody.Element(SourceNs + "Itemlist") is { } emptyList)
+            {
+                if (emptyList.HasElements) throw new InvalidDataException("LV-Projekttitel darf keine vorhandenen Positionen verdrängen.");
+                emptyList.Remove();
+            }
+            var section = new XElement(SourceNs + "BoQCtgy", new XAttribute("ID", title.Id), new XAttribute("RNoPart", title.Number),
+                new XElement(SourceNs + "LblTx", Paragraph(title.Text)));
+            parentBody.Add(section);
+            projectSections.Add(title.Anchor.Key, section);
+        }
         var inserted = new List<LvEntry>(selected.Length);
         foreach (var group in selected.GroupBy(supplement => supplement.Title.Key))
         {
             var title = group.First().Title;
-            var section = elements[title.CategoryId.Length == 0 ? title.BoqId : title.CategoryId].SingleOrDefault();
-            var body = section?.Element(SourceNs + "BoQBody");
-            if (body == null || body.Elements(SourceNs + "BoQCtgy").Any())
+            var body = Body(Section(title));
+            if (body.Elements(SourceNs + "BoQCtgy").Any())
                 throw new InvalidDataException("Der Ziel-Titel für LV-Ergänzungen fehlt oder enthält weitere Titel.");
             var list = body.Element(SourceNs + "Itemlist");
             if (list == null)
@@ -235,15 +284,11 @@ public static class X31Writer
                 var previous = groupAtAnchor.Key.Length == 0 ? null : elements[groupAtAnchor.Key].SingleOrDefault();
                 foreach (var supplement in groupAtAnchor)
                 {
-                    if (supplement.IsUnresolved || !layout.CanPlace(supplement))
-                        throw new InvalidDataException("LV-Ergänzung ist nicht eindeutig im Stamm-LV eingeordnet: " + supplement.ToEntry().Ordinal);
-                    if (TemplateValidator.SupplementInputError(supplement) is { } problem) throw new InvalidDataException(problem);
                     if (!usedIds.Add(supplement.Id)) throw new InvalidDataException("Doppelte LV-Ergänzungs-ID: " + supplement.Id);
                     var parts = supplement.Number.Split('.');
                     var item = new XElement(SourceNs + "Item", new XAttribute("ID", supplement.Id), new XAttribute("RNoPart", parts[0]));
                     if (parts.Length == 2) item.SetAttributeValue("RNoIndex", parts[1]);
                     item.Add(new XElement(SourceNs + "QU", supplement.Unit));
-                    XElement Paragraph(string text) => new(SourceNs + "p", new XElement(SourceNs + "span", text));
                     var outline = new XElement(SourceNs + "OutlineText", new XElement(SourceNs + "OutlTxt",
                         new XElement(SourceNs + "TextOutlTxt", Paragraph(supplement.Text))));
                     var description = supplement.Description.Length == 0 ? outline : new XElement(SourceNs + "CompleteText",

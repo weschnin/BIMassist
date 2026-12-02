@@ -13,8 +13,8 @@ internal static class Program
     {
         try
         {
-            LvPickersOpenCollapsed();
-            Console.WriteLine("PASS both LV pickers open collapsed even with an existing position");
+            LvPickerExpansionOnOpen();
+            Console.WriteLine("PASS bulk and new-position LV pickers open collapsed; edit reveals the existing position");
             AddedPositionOpensItsQuantityEditor();
             Console.WriteLine("PASS newly added LV position opens quantity editor without reselecting");
             PickerDisplaysSourceUnit();
@@ -26,7 +26,7 @@ internal static class Program
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
 
-    private static void LvPickersOpenCollapsed()
+    private static void LvPickerExpansionOnOpen()
     {
         var template = Fixture();
         foreach (var existing in new[] { false, true })
@@ -40,13 +40,17 @@ internal static class Program
                 var multiTree = ((DockPanel)picker.Content).Children.OfType<TreeView>().Single();
                 var singleTree = (TreeView)typeof(PositionEditorWindow).GetField("lvTree", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(positionEditor)!;
                 bool Collapsed(ItemsControl parent) => parent.Items.OfType<TreeViewItem>().All(item => !item.IsExpanded && Collapsed(item));
-                Check(Collapsed(multiTree) && Collapsed(singleTree), $"Picker expanded on opening (existing position: {existing})");
-                Check(!existing || (picker.SelectedPositionIds.SequenceEqual(["second"]) && positionEditor.BuildPosition().LvItemId == "second"),
-                    "Collapsed picker lost the existing selection");
+                Check(Collapsed(multiTree), $"Bulk picker expanded on opening (existing position: {existing})");
+                if (!existing) Check(Collapsed(singleTree), "New-position editor expanded on opening");
+                else
+                    Check(picker.SelectedPositionIds.SequenceEqual(["second"])
+                        && singleTree.SelectedItem is TreeViewItem { IsVisible: true }
+                        && positionEditor.BuildPosition().LvItemId == "second", "LV pickers did not restore the existing selection");
                 Click(picker, "Alles aufklappen");
                 Check(((TreeViewItem)multiTree.Items[0]).IsExpanded, "Explicit expand must still open the picker tree");
                 Click(picker, "Alles zuklappen");
-                Check(Collapsed(multiTree), "Explicit collapse must close the picker tree");
+                Check(multiTree.Items.OfType<TreeViewItem>().All(root => root.IsExpanded && Collapsed(root)),
+                    "Explicit collapse must leave the LV root open and close its descendants");
             }
             finally { positionEditor.Close(); picker.Close(); }
         }

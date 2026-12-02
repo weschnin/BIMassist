@@ -16,6 +16,9 @@ internal sealed class CatalogTreeNode(string key, string label, string sourceId 
     public bool IsLvSupplement { get; init; }
     public bool IsUnresolvedLvSupplement { get; init; }
     public bool CanAddLvSupplement { get; set; }
+    public bool IsLvProjectTitle { get; init; }
+    public bool CanAddLvProjectTitle { get; set; }
+    public string? LvPositionPlacementHint { get; set; }
 }
 
 internal static class CatalogTreeModel
@@ -50,21 +53,27 @@ internal static class CatalogTreeModel
     {
         var entries = template.LvCatalog.Entries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
         var roots = TryBuildSnapshot(template, entries) ?? BuildFromEntries(entries.Values);
-        if (includeUnresolved || template.LvSupplements is { Count: > 0 })
+        if (includeUnresolved || template.LvSupplements is { Count: > 0 } || template.LvProjectTitles is { Count: > 0 })
         {
-            var layout = LvSourceLayout.From(template.LvCatalog);
+            var layout = LvSourceLayout.From(template.LvCatalog, template.LvProjectTitles);
+            var projectTitles = layout.PlacedProjectTitles.ToLookup(t => t.Parent.Key);
             var attached = layout.PlacedSupplements(template.LvSupplements ?? [])
                 .ToLookup(s => (s.Title.Key, s.AfterSourceItemId));
             void Merge(CatalogTreeNode node)
             {
                 if (node.Key.StartsWith("item:", StringComparison.Ordinal))
                 {
-                    node.CanAddLvSupplement = layout.PositionTitles.ContainsKey(node.SourceId);
+                    node.CanAddLvSupplement = node.LvTitle is { } anchor && layout.PositionTitles.ContainsKey(node.SourceId)
+                        && layout.PositionPlacementError(anchor) == null;
                     return;
                 }
+                if (node.LvTitle is not { } title) return;
+                node.Children.AddRange(projectTitles[title.Key].Select(ProjectTitleNode));
                 foreach (var child in node.Children) Merge(child);
-                if (node.LvTitle is not { } title || !layout.Titles.ContainsKey(title.Key)) return;
-                node.CanAddLvSupplement = true;
+                node.CanAddLvProjectTitle = layout.ProjectTitleParentError(title) == null;
+                node.LvPositionPlacementHint = layout.PositionPlacementError(title);
+                node.CanAddLvSupplement = node.LvPositionPlacementHint == null;
+                if (!node.CanAddLvSupplement) return;
                 var existing = node.Children.ToArray(); node.Children.Clear();
                 bool inserted = false;
                 void Insert(string after) => node.Children.AddRange(attached[(title.Key, after)].Select(SupplementNode));
@@ -81,15 +90,23 @@ internal static class CatalogTreeModel
             if (includeUnresolved)
             {
                 var unresolved = (template.LvSupplements ?? []).Where(s => s.IsUnresolved).ToArray();
-                if (unresolved.Length > 0)
+                var unresolvedTitles = (template.LvProjectTitles ?? []).Where(t => t.IsUnresolved).ToArray();
+                if (unresolved.Length + unresolvedTitles.Length > 0)
                 {
-                    var branch = new CatalogTreeNode("lv:unresolved", $"Nicht eingeordnete Projekt-Ergänzungen ({unresolved.Length})");
+                    var branch = new CatalogTreeNode("lv:unresolved", $"Nicht eingeordnete Projekt-Ergänzungen ({unresolved.Length + unresolvedTitles.Length})");
+                    branch.Children.AddRange(unresolvedTitles.Select(ProjectTitleNode));
                     branch.Children.AddRange(unresolved.Select(SupplementNode)); roots.Add(branch);
                 }
             }
         }
         return Filter(roots, filter);
     }
+
+    private static CatalogTreeNode ProjectTitleNode(LvProjectTitle title) => new(
+        (title.IsUnresolved ? "unresolved-title:" : "category:") + title.Id,
+        string.Join(".", title.Anchor.NumberParts) + " " + title.Text + " — Projekt-Titel"
+            + (title.IsUnresolved ? " (nicht eingeordnet)" : ""), title.Id)
+    { LvTitle = title.Anchor, IsLvProjectTitle = true };
 
     private static CatalogTreeNode SupplementNode(LvSupplement addition) => new(
         (addition.IsUnresolved ? "unresolved:" : "item:") + addition.Id,
@@ -235,7 +252,9 @@ internal static class CatalogTreeModel
     }
 
     private static CatalogTreeNode CopyWithoutChildren(CatalogTreeNode node) => new(node.Key, node.Label, node.SourceId)
-        { LvTitle = node.LvTitle, IsLvSupplement = node.IsLvSupplement, IsUnresolvedLvSupplement = node.IsUnresolvedLvSupplement, CanAddLvSupplement = node.CanAddLvSupplement };
+        { LvTitle = node.LvTitle, IsLvSupplement = node.IsLvSupplement, IsUnresolvedLvSupplement = node.IsUnresolvedLvSupplement,
+            CanAddLvSupplement = node.CanAddLvSupplement, IsLvProjectTitle = node.IsLvProjectTitle,
+            CanAddLvProjectTitle = node.CanAddLvProjectTitle, LvPositionPlacementHint = node.LvPositionPlacementHint };
 
     private static string ReadText(XElement? element)
     {

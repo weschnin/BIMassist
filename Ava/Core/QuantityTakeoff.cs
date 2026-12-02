@@ -24,7 +24,10 @@ public sealed record TakeoffSkip(string ElementId, string Message);
 public sealed record TakeoffLine(string LvItemId, decimal Value, string Unit, string Explanation, string ElementId = "",
     string? FormulaExpression = null, string? CalculationApproach = null,
     string FormulaWithParameters = "", string FormulaWithValues = "", string ElementUniqueId = "",
-    string FamilyName = "", string TypeName = "");
+    string FamilyName = "", string TypeName = "")
+{
+    public Guid? MatchedRuleId { get; init; }
+}
 /// <summary>Only successfully calculated rows are returned, ordered by input element, mapping, then position.
 /// Unmapped counts marked elements without an exact BGK/type rule, not elements whose conditions are false.</summary>
 public sealed record TakeoffResult(IReadOnlyList<TakeoffLine> Rows, IReadOnlyList<TakeoffIssue> Errors,
@@ -175,7 +178,7 @@ public static class QuantityTakeoff
                         if (!lvById.TryGetValue(position.LvItemId, out var lv))
                             throw new InvalidDataException("Die zugeordnete LV-Ergänzung ist nicht eingeordnet.");
                         rows.Add(CalculateLine(element.Id, element.SourceIdentity, rule.Id, position, lv.Unit, Read,
-                            element.ElementUniqueId, element.FamilyName, element.TypeName));
+                            element.ElementUniqueId, element.FamilyName, element.TypeName) with { MatchedRuleId = rule.Id });
                     }
                     catch (Exception ex) when (ex is InvalidDataException or OverflowException)
                     {

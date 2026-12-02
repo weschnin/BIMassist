@@ -20,6 +20,7 @@ internal static class XlsxTests
         Test("XLSX scalars stay invariant and Result is numeric across supported types", ScalarTypes);
         Test("XLSX headers-only and beyond-Z cell coordinates remain valid", EmptyAndWide);
         Test("XLSX new package has ordered safe text, numeric results, styles freeze filter widths", ValidPackage);
+        Test("XLSX Revit IDs are integer cells only when Excel can keep them exact", RevitIdPrecision);
     }
 
     private static AvaQuantityTable Sample() => new(
@@ -49,6 +50,8 @@ internal static class XlsxTests
         Equal("Revit ElementID,Ergebnis,Formel,Kurztext,Einheit", string.Join(",", Enumerable.Range(0, 5).Select(i => Text(cells[$"{(char)('A' + i)}1"]))));
         Equal("inlineStr", (string?)cells["A2"].Attribute("t"));
         Equal("00012345678901234567", Text(cells["A2"]));
+        Equal("n", (string?)cells["A3"].Attribute("t"));
+        Equal("42", (string?)cells["A3"].Element(Sheet + "v"));
         Equal("n", (string?)cells["B2"].Attribute("t"));
         Equal("1.235", (string?)cells["B2"].Element(Sheet + "v"));
         Equal("-2.346", (string?)cells["B3"].Element(Sheet + "v"));
@@ -70,6 +73,25 @@ internal static class XlsxTests
         Equal("1", (string?)cells["A1"].Attribute("s"));
         Equal(1.234567890123456789m, table.Rows[0][1]);
         Console.WriteLine("XLSX_SAMPLE=" + path);
+    }
+
+    private static void RevitIdPrecision()
+    {
+        var path = Path.Combine(Output, "revit-id-precision.xlsx");
+        object[] ids = ["999999999999999", 2147483648L, "-999999999999999", "1000000000000001", long.MaxValue, "00042", "+42"];
+        AvaQuantityXlsxWriter.Save(path, new([new("RevitElementId", "Revit-ElementID", 160)],
+            ids.Select(id => (IReadOnlyList<object?>)new object?[] { id }).ToArray()));
+        using var zip = ZipFile.OpenRead(path);
+        var cells = Read(zip, "xl/worksheets/sheet1.xml").Descendants(Sheet + "c").Skip(1).ToArray();
+        for (var index = 0; index < ids.Length; index++)
+        {
+            var numeric = index < 3;
+            Equal(numeric ? "n" : "inlineStr", (string?)cells[index].Attribute("t"));
+            Equal(Convert.ToString(ids[index], CultureInfo.InvariantCulture), numeric
+                ? (string?)cells[index].Element(Sheet + "v") : Text(cells[index]));
+        }
+        var styles = Read(zip, "xl/styles.xml").Root!.Element(Sheet + "cellXfs")!.Elements().ToArray();
+        Equal("1", (string?)styles[(int)cells[0].Attribute("s")!].Attribute("numFmtId"));
     }
     private static void InvalidTables()
     {

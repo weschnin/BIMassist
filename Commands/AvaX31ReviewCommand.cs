@@ -99,6 +99,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         private X31SelectionPlan? request;
         private bool isolate;
         private bool missingRequest;
+        private bool readSelectionRequest;
         private bool x31ExportRequest;
 
         private bool x82ExportRequest;
@@ -153,6 +154,13 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             isolate = isolateRequest;
         }
 
+        public void SetReadSelectionRequest()
+        {
+            if (RunWindow == null) throw new InvalidOperationException("Die Mengenermittlungsansicht ist geschlossen.");
+            if (HasRequest) throw new InvalidOperationException("Eine Revit-Anforderung wartet bereits auf Ausführung.");
+            readSelectionRequest = true;
+        }
+
         public void SetX31Request()
         {
             if (quantityRun == null) throw new InvalidOperationException("Für den X31-Export ist kein gespeicherter Lauf verfügbar.");
@@ -169,7 +177,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             x82ExportRequest = true;
         }
 
-        private bool HasRequest => request != null || missingRequest || x31ExportRequest || x82ExportRequest || recalculateRequest
+        private bool HasRequest => request != null || missingRequest || readSelectionRequest || x31ExportRequest || x82ExportRequest || recalculateRequest
             || excelRequest != null || templateRequest || openingTemplate;
 
         public void SetTemplateRequest()
@@ -199,6 +207,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         {
             request = null;
             missingRequest = false;
+            readSelectionRequest = false;
             isolate = false;
             x31ExportRequest = false;
             x82ExportRequest = false;
@@ -214,6 +223,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             var plan = request;
             var isolateRequest = isolate;
             var selectMissing = missingRequest;
+            var readSelection = readSelectionRequest;
             var exportX31 = x31ExportRequest;
             var exportX82 = x82ExportRequest;
             var recalculate = recalculateRequest;
@@ -259,6 +269,12 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     ReportIsolationStatus($"Die X31-Prüfung gehört zu '{sourceDocument.Title}', aktiv ist '{activeDocument.Title}'. Öffnen Sie die Prüfung für das aktive Dokument erneut.");
                     return;
                 }
+                if (readSelection)
+                {
+                    if (RunWindow is { } window)
+                        window.MarkRevitSelection(uiDocument.Selection.GetElementIds().Select(id => id.Value).ToArray());
+                    return;
+                }
                 if (openTemplate)
                 {
                     if (RunWindow is not { IsVisible: true } owner) return;
@@ -301,9 +317,9 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     return;
                 }
 
-                var document = uiDocument.Document;
-                var activeView = uiDocument.ActiveView;
-                if (selectMissing && (activeView.IsTemplate || !FilteredElementCollector.IsViewValidForElementIteration(document, activeView.Id)))
+                var document = activeDocument;
+                if (selectMissing && (uiDocument.ActiveView.IsTemplate
+                    || !FilteredElementCollector.IsViewValidForElementIteration(document, uiDocument.ActiveView.Id)))
                 {
                     ReportIsolationStatus("Die aktive Projektansicht unterstützt keine elementbasierte Auswahl. Bitte eine gültige Modellansicht aktivieren.");
                     return;
@@ -313,8 +329,14 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 var missingCandidates = selectMissing
                     ? X31ReviewViewCandidates.Find(document, uiDocument.ActiveView, includedIds)
                     : Array.Empty<ElementId>();
-                uiDocument.Selection.SetElementIds(Array.Empty<ElementId>());
-                if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)) return;
+                // This window's Select action affects only selection, never the active
+                // view. Keep the existing reset policy for explicit isolation and the legacy X31 review.
+                var preserveView = quantityRun != null && !isolateRequest;
+                if (!preserveView)
+                {
+                    uiDocument.Selection.SetElementIds(Array.Empty<ElementId>());
+                    if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)) return;
+                }
                 var seeds = new List<ElementId>();
                 var missing = new List<string>();
                 if (selectMissing)
@@ -333,6 +355,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 seeds = seeds.Distinct().ToList();
                 if (seeds.Count == 0)
                 {
+                    if (preserveView) uiDocument.Selection.SetElementIds(seeds);
                     ReportIsolationStatus(selectMissing
                         ? "Keine nicht enthaltenen Modellkandidaten im Ansichts- und Zuschneidebereich gefunden (Bounding-Box-Prüfung; keine Garantie für tatsächliche Sichtbarkeit)."
                         : "Keine der ausgewählten ElementIDs ist im aktiven Revit-Dokument vorhanden.");
@@ -532,8 +555,11 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 ReportIsolationStatus("Excel-Export abgebrochen. Die vorhandene Datei bleibt unverändert.");
                 return;
             }
+            var textIds = AvaQuantityXlsxWriter.CountTextRevitIds(table);
             destination.Save(path, temporary => AvaQuantityXlsxWriter.Save(temporary, table));
-            ReportIsolationStatus($"Excel-Datei mit {table.Rows.Count} Zeilen und {table.Columns.Count} sichtbaren Spalten erstellt und geprüft.\n" + path);
+            var precisionNotice = textIds == 0 ? "" : $"\n{textIds} Revit-ID-Zelle(n) als unveränderter Text gespeichert (Excel-Zahlengenauigkeit oder ID-Schreibweise).";
+            ReportIsolationStatus($"Excel-Datei mit {table.Rows.Count} Zeilen und {table.Columns.Count} sichtbaren Spalten erstellt und geprüft."
+                + precisionNotice + "\n" + path);
         }
 
         private static Microsoft.Win32.SaveFileDialog CreateExportPicker(string filter, string title, string extension) => new()

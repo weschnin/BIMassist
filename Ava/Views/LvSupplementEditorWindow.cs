@@ -69,3 +69,36 @@ internal sealed class LvSupplementEditorWindow : Window
 
     internal LvSupplement? Result { get; private set; }
 }
+
+internal sealed class LvProjectTitleEditorWindow : Window
+{
+    internal LvProjectTitleEditorWindow(LvProjectTitle draft, string parentLabel, Action<LvProjectTitle> apply)
+    {
+        Title = "Projekt-Titel hinzufügen";
+        Width = 530; SizeToContent = SizeToContent.Height;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        NameScope.SetNameScope(this, new NameScope());
+        var fields = new W.StackPanel { Margin = new Thickness(14) };
+        fields.Children.Add(EditorUi.Text("Unter: " + parentLabel));
+        var number = EditorUi.Input(""); number.Name = "LvTitleNumber"; RegisterName(number.Name, number);
+        var text = EditorUi.Input(""); text.Name = "LvTitleText"; RegisterName(text.Name, text);
+        EditorUi.Field(fields, "Teil-OZ des neuen Titels", number);
+        EditorUi.Field(fields, "Kurztext", text);
+        var error = EditorUi.Text(""); error.Foreground = System.Windows.Media.Brushes.DarkRed; fields.Children.Add(error);
+        var buttons = new W.WrapPanel(); fields.Children.Add(buttons);
+        var accept = EditorUi.Button("Titel übernehmen", () =>
+        {
+            try
+            {
+                apply(draft with { Number = number.Text.Trim(), Text = text.Text.Trim() });
+                DialogResult = true;
+            }
+            catch (Exception ex) when (EditorUi.IsInputError(ex)) { error.Text = ex.Message; }
+        });
+        accept.Name = "LvTitleAccept"; RegisterName(accept.Name, accept);
+        accept.IsDefault = true; buttons.Children.Add(accept);
+        var cancel = EditorUi.Button("Abbrechen", () => DialogResult = false); cancel.IsCancel = true; buttons.Children.Add(cancel);
+        Content = fields;
+        Loaded += (_, _) => number.Focus();
+    }
+}

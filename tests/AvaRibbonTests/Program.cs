@@ -1,6 +1,5 @@
 using BIMassist.Commands;
 using Autodesk.Revit.UI;
-using Autodesk.Revit.Attributes;
 using System.Text.RegularExpressions;
 using BIMassist.Ava.Revit;
 using BIMassist.Ava.Views;
@@ -11,70 +10,139 @@ var command = new AvaTemplateCommand();
 var app = new UIApplication();
 var data = new ExternalCommandData { Application = app };
 string message = "";
-var result = command.Execute(data, ref message, new Autodesk.Revit.DB.ElementSet());
+var result = command.Execute(data, ref message, new ElementSet());
 if (result != Result.Succeeded || !ReferenceEquals(app, BIMassist.Views.WpfOwner.LastOwner)
-    || BIMassist.Views.WpfOwner.LastWindow == null)
-    throw new Exception("AVA command must show the template editor owned by this Revit application.");
+    || BIMassist.Views.WpfOwner.LastWindow is not { IsVisible: true, TakeoffNavigationEnabled: false } fileEditor || !WpfOwner.ShownModeless)
+    throw new Exception("Ribbon must show a modeless editor owned by this Revit application.");
+Check(AvaQuantityTakeoffCommand.OpenCalls == 0, "Opening a file-only editor must not start a takeoff.");
+fileEditor.Close();
 BIMassist.Views.WpfOwner.ThrowOnShow = true;
-result = command.Execute(data, ref message, new Autodesk.Revit.DB.ElementSet());
-if (result != Result.Failed || !message.Contains("test window failure", StringComparison.Ordinal))
-    throw new Exception("Window failure must return Failed with the real error, not false success.");
+result = command.Execute(data, ref message, new ElementSet());
+Check(result == Result.Failed && message.Contains("test window failure", StringComparison.Ordinal)
+    && ExternalEvent.LastCreated?.DisposeCalls == 1, "A failed Show must report the original error and release its event.");
 WpfOwner.ThrowOnShow = false;
-var attribute = (TransactionAttribute?)Attribute.GetCustomAttribute(typeof(AvaTemplateCommand), typeof(TransactionAttribute));
-if (attribute?.Mode != TransactionMode.Manual)
-    throw new Exception("Returning to takeoff from the editor must permit the shared workflow to persist a first run.");
-if (WpfOwner.LastWindow!.TakeoffNavigationEnabled || AvaQuantityTakeoffCommand.OpenCalls != 0)
-    throw new Exception("File-only editor opening requires no active project and must not start a takeoff.");
 
 var source = new Document(1);
 app.ActiveUIDocument = new(source);
-WpfOwner.ShowEditor = window =>
-{
-    if (!window.TakeoffNavigationEnabled || AvaQuantityTakeoffCommand.OpenCalls != 0)
-        throw new Exception("The editor must offer return in a project without running takeoff during its modal lifetime.");
-    app.ActiveUIDocument = new(new Document(1)); // A separate wrapper, same document.
-    window.TakeoffNavigationRequested = true;
-};
-result = command.Execute(data, ref message, new ElementSet());
-if (result != Result.Succeeded || AvaQuantityTakeoffCommand.OpenCalls != 1)
-    throw new Exception("A successful modal navigation must open takeoff for the same document even when its wrapper changed.");
-
+var editor = OpenEditor();
+var request = ExternalEvent.LastCreated!;
+Check(WpfOwner.ShowCalls == 2 && editor.TakeoffNavigationEnabled, "Opening in a project must expose navigation.");
 var owner = new AvaQuantityRunWindow();
-owner.ShowEditor = window =>
-{
-    if (!ReferenceEquals(window.Owner, owner)) throw new Exception("Opened editor must be owned by the originating takeoff window.");
-    app.ActiveUIDocument = new(new Document(2));
-    window.TakeoffNavigationRequested = true;
-};
-result = AvaTemplateCommand.Open(app, owner);
-if (result != Result.Cancelled || AvaQuantityTakeoffCommand.OpenCalls != 1 || owner.Status?.Contains("nicht aktiv") != true)
-    throw new Exception("A different active document must not receive the pending navigation.");
+editor.WindowState = System.Windows.WindowState.Minimized;
+Check(ReferenceEquals(editor, OpenEditor(owner)) && WpfOwner.ShowCalls == 2 && editor.Activations == 1
+    && editor.WindowState == System.Windows.WindowState.Normal && ReferenceEquals(request, ExternalEvent.LastCreated),
+    "Ribbon and quantity entry points must restore and reuse the same editor without replacing the draft.");
+
+request.NextRaise = ExternalEventRequest.Denied;
+Post(editor);
+request.Dispatch(app);
+Check(editor.IsVisible && editor.ClosePrompts == 0 && editor.Status?.Contains("nicht angenommen") == true,
+    "A denied raise must clear the request and leave the editor available for an explicit retry.");
+request.NextRaise = ExternalEventRequest.Pending;
+Post(editor);
+Post(editor);
+Check(request.RaiseCalls == 2 && editor.ClosePrompts == 0 && AvaQuantityTakeoffCommand.OpenCalls == 0,
+    "WPF posts without model access, does not prompt, and coalesces repeated clicks.");
+app.ActiveUIDocument = new(new Document(2));
+request.Dispatch(app);
+Check(editor.IsVisible && editor.ClosePrompts == 0 && editor.Status?.Contains("nicht aktiv") == true,
+    "A switched project must not consume the editor or prompt to save.");
+
+app.ActiveUIDocument = new(new Document(1)); // Different wrapper, same document.
+var revitOwner = app.MainWindowHandle;
+Post(editor);
+app.MainWindowHandle = IntPtr.Zero;
+request.Dispatch(app);
+Check(editor.IsVisible && editor.ClosePrompts == 0, "A stale Revit host HWND must not receive the click.");
+app.MainWindowHandle = revitOwner;
+
+Post(editor);
+owner.IsVisible = false;
+request.Dispatch(app);
+Check(editor.IsVisible && editor.ClosePrompts == 0, "A closed quantity owner must invalidate pending return navigation.");
+Check(AvaTemplateCommand.Open(app, owner) == Result.Cancelled, "A closed quantity owner cannot initiate an opening.");
+OpenEditor(); // Explicit ribbon open detaches the obsolete owner.
+
+Post(editor);
+app.ActiveUIDocument = new(new Document(2));
+Check(ReferenceEquals(editor, OpenEditor()), "Switching contexts must retain the file draft.");
+request.Dispatch(app);
+Check(editor.IsVisible && editor.ClosePrompts == 0, "A rebound editor must not replay a queued click in the new project.");
+app.ActiveUIDocument = new(new Document(1));
+OpenEditor();
+
+editor.CancelClose = true;
+Post(editor);
+request.Dispatch(app);
+request.Dispatch(app);
+Check(editor.IsVisible && editor.ClosePrompts == 1 && AvaQuantityTakeoffCommand.OpenCalls == 0 && request.DisposeCalls == 0,
+    "Cancel must retain the editor and never replay the prompt or start takeoff.");
+Check(ReferenceEquals(editor, OpenEditor()), "Reopening after cancelled navigation must retain the draft.");
+editor.CancelClose = false;
+Post(editor);
+request.Dispatch(app);
+Check(!editor.IsVisible && AvaQuantityTakeoffCommand.OpenCalls == 1, "A successful guarded close must route in the callback for an equal document wrapper.");
+editor.Dispatcher.Drain();
+Check(request.DisposeCalls == 1 && editor.PostTakeoffNavigation == null, "Successful navigation must detach and dispose after the callback.");
 
 app.ActiveUIDocument = new(source);
-owner.ShowEditor = window =>
-{
-    source.IsValidObject = false;
-    app.ActiveUIDocument = new(new Document(1));
-    window.TakeoffNavigationRequested = true;
-};
-if (AvaTemplateCommand.Open(app, owner) != Result.Cancelled || AvaQuantityTakeoffCommand.OpenCalls != 1)
-    throw new Exception("A closed originating document must not be re-used.");
+editor = OpenEditor();
+request = ExternalEvent.LastCreated!;
+Post(editor);
+source.IsValidObject = false;
+app.ActiveUIDocument = new(new Document(1));
+request.Dispatch(app);
+Check(editor.ClosePrompts == 0 && editor.IsVisible, "A closed originating document cannot route even when the new wrapper compares equal.");
 
-owner.ShowEditor = window => { owner.IsVisible = false; window.TakeoffNavigationRequested = true; };
-if (AvaTemplateCommand.Open(app, owner) != Result.Cancelled || AvaQuantityTakeoffCommand.OpenCalls != 1)
-    throw new Exception("Closing the owner must invalidate pending return navigation.");
-owner.IsVisible = true;
-owner.ShowEditor = window => { AvaQuantityRunWindowHost.IsShuttingDown = true; window.TakeoffNavigationRequested = true; };
-if (AvaTemplateCommand.Open(app, owner) != Result.Cancelled || AvaQuantityTakeoffCommand.OpenCalls != 1)
-    throw new Exception("Returning from an editor during shutdown must not reopen takeoff.");
-owner.ShowEditor = _ => throw new Exception("Shutdown opened a modal editor.");
-if (AvaTemplateCommand.Open(app, owner) != Result.Cancelled)
-    throw new Exception("Shutdown must reject new editor openings.");
+OpenEditor();
+Post(editor);
+editor.OnGuardedClose = () => app.ActiveUIDocument = new(new Document(2));
+request.Dispatch(app);
+editor.Dispatcher.Drain();
+Check(!editor.IsVisible && AvaQuantityTakeoffCommand.OpenCalls == 1 && request.DisposeCalls == 1,
+    "The active project must be revalidated after the guarded close as prompts can yield.");
+
+editor = OpenEditor();
+request = ExternalEvent.LastCreated!;
+Post(editor);
+editor.Close();
+request.Dispatch(app);
+Check(request.DisposeCalls == 1 && editor.PostTakeoffNavigation == null && AvaQuantityTakeoffCommand.OpenCalls == 1,
+    "An ordinary close must discard the queued click and release the event exactly once.");
+
+editor = OpenEditor();
+request = ExternalEvent.LastCreated!;
+Post(editor);
+AvaTemplateWindowHost.CloseForShutdown();
+request.Dispatch(app);
+Check(!editor.IsVisible && editor.IsStopping && editor.ClosePrompts == 0 && request.DisposeCalls == 1
+    && AvaQuantityTakeoffCommand.OpenCalls == 1 && AvaTemplateCommand.Open(app) == Result.Cancelled,
+    "App shutdown must close silently, dispose, and reject pending callbacks and new openings.");
+
+AvaTemplateWindow OpenEditor(AvaQuantityRunWindow? origin = null)
+{
+    Check(AvaTemplateCommand.Open(app, origin) == Result.Succeeded, "Template editor open failed.");
+    return WpfOwner.LastWindow!;
+}
+void Post(AvaTemplateWindow window)
+{
+    app.AllowDocumentRead = false;
+    try { window.PostTakeoffNavigation!(); }
+    finally { app.AllowDocumentRead = true; }
+}
+static void Check(bool success, string failure)
+{
+    if (!success) throw new Exception(failure);
+}
 
 string? root = AppContext.BaseDirectory;
 while (root != null && !File.Exists(Path.Combine(root, "App.cs"))) root = Directory.GetParent(root)?.FullName;
 if (root == null) throw new Exception("Repository root not found.");
 string ribbon = File.ReadAllText(Path.Combine(root, "App.cs"));
+int appShutdown = ribbon.IndexOf("public Result OnShutdown(", StringComparison.Ordinal);
+Check(appShutdown >= 0 && Regex.IsMatch(ribbon[appShutdown..],
+    @"try\s*\{\s*AvaTemplateWindowHost\.CloseForShutdown\(\);\s*\}\s*catch\s*(\(Exception\s+\w+\)\s*)?\{[^}]*\}[\s\S]*?CloseModelessWindows\(\);"),
+    "Production shutdown must close the editor through its dedicated guarded host before the general sweep.");
 var ava = Regex.Match(ribbon, "new\\s+PulldownButtonData\\(\\s*\"AVA\"\\s*,\\s*\"BGK/GAEB\"\\s*\\)");
 int info = ribbon.IndexOf("new PushButtonData(\"BIMassist Info\"", StringComparison.Ordinal);
 if (!ava.Success || info <= ava.Index) throw new Exception("AVA group must precede Info.");
@@ -103,6 +171,12 @@ int review = segment.IndexOf("new PushButtonData(\"AVA Mengenermittlung kontroll
 if (takeoff < 0 || review >= 0)
     throw new Exception("BGK/GAEB must expose one unified Mengenermittlung action instead of a separate X31 review button.");
 string reviewCommand = File.ReadAllText(Path.Combine(root, "Commands", "AvaX31ReviewCommand.cs"));
+string runHost = File.ReadAllText(Path.Combine(root, "Ava", "Revit", "AvaQuantityRunWindowHost.cs"));
+int activeProjectCheck = reviewCommand.IndexOf("!sourceDocument.Equals(activeDocument)", StringComparison.Ordinal);
+int openEditorFromQuantity = reviewCommand.IndexOf("AvaTemplateCommand.Open(app, owner)", StringComparison.Ordinal);
+Check(runHost.Contains("Post(handler.SetTemplateRequest)", StringComparison.Ordinal)
+    && activeProjectCheck >= 0 && openEditorFromQuantity > activeProjectCheck,
+    "The Mengenermittlung button must post to its existing project-validated ExternalEvent before calling the shared editor entry point.");
 if (!reviewCommand.Contains("sourceDocument.Equals(activeDocument)", StringComparison.Ordinal)
     || reviewCommand.Contains("ReferenceEquals(uiDocument.Document, sourceDocument)", StringComparison.Ordinal))
     throw new Exception("X31 review must compare Revit documents by their API equality, not managed wrapper reference identity.");
@@ -144,4 +218,4 @@ if (reviewCommand.IndexOf("app.Idling += OnIsolationTransactionIdling", StringCo
 if (reviewCommand.Contains("window?.ShowStatus(", StringComparison.Ordinal)
     || !reviewCommand.Contains("Revit hat die Isolation übernommen;", StringComparison.Ordinal))
     throw new Exception("A closing status window must not throw into Revit, and a cleanup error must not misreport a confirmed commit as failure.");
-Console.WriteLine("PASS AVA ribbon placement and template navigation: modal ownership, equal wrappers, document switch/close, owner close and shutdown (API doubles, not Revit runtime)");
+Console.WriteLine("PASS AVA ribbon placement and modeless template navigation: reuse, guarded close, ExternalEvent, document/owner checks and shutdown (API doubles, not Revit runtime)");

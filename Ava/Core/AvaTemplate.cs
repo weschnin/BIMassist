@@ -49,21 +49,17 @@ public sealed class RuleCondition
 internal static class ConditionNumberComparison
 {
     // Only absorb floating-point conversion noise in the explicitly declared unit.
-    internal const decimal ConversionNoise = 0.000000001m;
+    private const decimal ConversionNoise = 0.000000001m;
+
+    internal static decimal EqualityTolerance(string spec) => spec is "LENGTH" or "ANGLE" ? ConversionNoise : 0m;
 
     internal static int Compare(decimal actual, decimal expected, string spec)
     {
         int comparison = actual.CompareTo(expected);
-        if (comparison == 0 || spec is not ("LENGTH" or "ANGLE")) return comparison;
-        try { return Math.Abs(actual - expected) <= ConversionNoise ? 0 : comparison; }
+        var tolerance = EqualityTolerance(spec);
+        if (comparison == 0 || tolerance == 0) return comparison;
+        try { return Math.Abs(actual - expected) <= tolerance ? 0 : comparison; }
         catch (OverflowException) { return comparison; }
-    }
-
-    internal static bool ProvablyDifferent(decimal first, decimal second, string spec)
-    {
-        if (spec is not ("LENGTH" or "ANGLE")) return first != second;
-        try { return Math.Abs(first - second) > 2 * ConversionNoise; }
-        catch (OverflowException) { return true; }
     }
 }
 public sealed class FormulaVariable
@@ -108,6 +104,14 @@ public sealed record LvTitleAnchor(string BoqId, string CategoryId, List<string>
     [JsonIgnore] internal string Key => BoqId + "\0" + CategoryId + "\0" + string.Join(".", NumberParts);
 }
 
+/// <summary>Project LV category with its own stable ID and exact parent anchor.</summary>
+public sealed record LvProjectTitle(string Id, LvTitleAnchor Parent, string Number, string Text)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsUnresolved { get; init; }
+    [JsonIgnore] public LvTitleAnchor Anchor => new(Parent.BoqId, Id, [.. Parent.NumberParts, Number]);
+}
+
 /// <summary>Project-local metadata; never part of the imported source stamp or entries.</summary>
 public sealed record LvSupplement(string Id, LvTitleAnchor Title, string AfterSourceItemId,
     string Number, string Text, string Unit, string Description)
@@ -135,7 +139,9 @@ public sealed class AvaTemplate
     [JsonRequired] public Catalog<LvEntry> LvCatalog { get; set; } = new(new("", "", ""), []);
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<LvSupplement>? LvSupplements { get; set; }
-    [JsonIgnore] public IReadOnlyList<LvEntry> EffectiveLvEntries => LvSourceLayout.EffectiveEntries(LvCatalog, LvSupplements);
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<LvProjectTitle>? LvProjectTitles { get; set; }
+    [JsonIgnore] public IReadOnlyList<LvEntry> EffectiveLvEntries => LvSourceLayout.EffectiveEntries(this);
     [JsonRequired] public Catalog<SharedParameter> ParameterCatalog { get; set; } = new(new("", "", ""), []);
     [JsonRequired] public List<MappingRule> Mappings { get; set; } = [];
     // View metadata only: hiding unused mapping branches must never modify the catalog or takeoff rules.

@@ -739,6 +739,116 @@ internal static class Program
             Reject(() => X82QuantityWriter.Serialize(template, rows, includeRebDetails: false));
             Reject(() => X31Writer.Serialize(template, rows));
         });
+        Test("Nested project titles round-trip and export only measured branches under exact parents", () =>
+        {
+            var source = Fixture.Replace("<BoQBody><BoQCtgy ID=\"OriginalCategory\"", "<BoQBody><BoQCtgy ID=\"EmptyParent\" RNoPart=\"02\"><LblTx><p><span>Leer</span></p></LblTx></BoQCtgy><BoQCtgy ID=\"OriginalCategory\"", StringComparison.Ordinal)
+                .Replace("<BoQBkdn><Type>Item</Type>", "<BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn><BoQBkdn><Type>Item</Type>", StringComparison.Ordinal)
+                .Replace("<BoQBody><Itemlist>", "<BoQBody><BoQCtgy ID=\"OriginalLeaf\" RNoPart=\"01\"><LblTx><p><span>Bestand</span></p></LblTx><BoQBody><Itemlist>", StringComparison.Ordinal)
+                .Replace("</Itemlist></BoQBody></BoQCtgy>", "</Itemlist></BoQBody></BoQCtgy></BoQBody></BoQCtgy>", StringComparison.Ordinal);
+            var template = Read(source);
+            var json = JsonNode.Parse(TemplateJson.Serialize(template))!.AsObject();
+            json["LvProjectTitles"] = JsonNode.Parse("""
+                [
+                  {"Id":"ProjectParent","Parent":{"BoqId":"OriginalBoQ","CategoryId":"EmptyParent","NumberParts":["02"]},"Number":"3","Text":"Projektabschnitt"},
+                  {"Id":"UnusedParent","Parent":{"BoqId":"OriginalBoQ","CategoryId":"EmptyParent","NumberParts":["02"]},"Number":"04","Text":"Ohne Messung"}
+                ]
+                """);
+            template = TemplateJson.Deserialize(json.ToJsonString());
+            var supplement = new LvSupplement("ProjectMeasured", new("OriginalBoQ", "ProjectParent", ["02", "3"]), "", "0015", "Neu", "m2", "Erster Absatz\n\nLetzter Absatz");
+            var editor = new TemplateEditor();
+            editor.ImportJson(TemplateJson.Serialize(template));
+            Reject(() => editor.AddLvProjectTitle(new("DuplicateTitle", new("OriginalBoQ", "EmptyParent", ["02"]), "03", "Kollision")));
+            Reject(() => editor.AddLvProjectTitle(new("TooDeep", supplement.Title, "1", "Zu tief")));
+            Reject(() => editor.AddLvSupplement(supplement with { Title = new("OriginalBoQ", "EmptyParent", ["02"]) }));
+            editor.AddLvSupplement(supplement);
+            template = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
+            Equal("02.3.0015", template.EffectiveLvEntries.Single(e => e.Id == supplement.Id).Ordinal);
+            var rows = new[] { new QuantityTakeoffRow(supplement.Id, 1.234m, "m2", "", "42") };
+            var x82 = XDocument.Parse(X82QuantityWriter.Serialize(template, rows, includeRebDetails: false)); ValidateX82(x82);
+            var item = x82.Descendants(SourceNs + "Item").Single();
+            Require(item.Ancestors(SourceNs + "BoQCtgy").Select(e => (string?)e.Attribute("ID")).SequenceEqual(["ProjectParent", "EmptyParent"]), "Wrong DA82 ancestors");
+            Equal("3", (string?)item.Parent!.Parent!.Parent!.Attribute("RNoPart"));
+            Equal("Projektabschnitt", item.Ancestors(SourceNs + "BoQCtgy").First().Element(SourceNs + "LblTx")!.Value);
+            Require(item.Descendants(SourceNs + "DetailTxt").Single().Descendants(SourceNs + "p").Select(e => e.Value)
+                .SequenceEqual(["Erster Absatz", "", "Letzter Absatz"]), "Supplement paragraphs were lost");
+            var measured = new AvaQuantityRecord(Guid.NewGuid(), "B0000001", supplement.Id, "02.3.0015", supplement.Text,
+                supplement.Unit, "42", "", "", "", "", "", "", rows.Single().Value);
+            var x31 = X31Writer.SerializeMeasured(template, [measured]); Validate(x31);
+            var measuredDoc = XDocument.Parse(x31);
+            Require(measuredDoc.Descendants(Ns + "BoQCtgy").Select(e => (string?)e.Attribute("ID")).SequenceEqual(["EmptyParent", "ProjectParent"]), "Wrong DA31 ancestors or unmeasured title exported");
+            Equal(supplement.Id, (string?)measuredDoc.Descendants(Ns + "Item").Single().Attribute("ID"));
+            Equal(Read(source).LvCatalog.Source, template.LvCatalog.Source);
+        });
+        Test("Schema-valid empty leaf variants can supply the only measured position", () =>
+        {
+            foreach (var body in new[] { "", "<BoQBody/>", "<BoQBody><Itemlist/></BoQBody>" })
+            {
+                var input = XDocument.Parse(Fixture);
+                var leaf = input.Descendants(SourceNs + "BoQCtgy").Single();
+                leaf.Element(SourceNs + "BoQBody")!.Remove();
+                if (body.Length > 0) {
+                    var element = XElement.Parse(body);
+                    foreach (var node in element.DescendantsAndSelf()) node.Name = SourceNs + node.Name.LocalName;
+                    leaf.Add(element);
+                }
+                ValidateX82(input);
+                var template = Read(input.ToString());
+                var editor = new TemplateEditor();
+                editor.ImportJson(TemplateJson.Serialize(template));
+                var added = new LvSupplement("InEmptyLeaf", new("OriginalBoQ", "OriginalCategory", ["01"]), "", "0010", "Neu", "m2", "");
+                editor.AddLvSupplement(added);
+                var rows = new[] { new QuantityTakeoffRow(added.Id, 1m, "m2", "") };
+                Validate(X31Writer.Serialize(editor.Document, rows));
+                ValidateX82(XDocument.Parse(X82QuantityWriter.Serialize(editor.Document, rows, includeRebDetails: false)));
+                Require(editor.Document.LvCatalog.Entries.Count == 0, "Empty master should remain empty");
+                Equal(template.LvCatalog.Source, editor.Document.LvCatalog.Source);
+            }
+        });
+        Test("Legacy supplement in an occupied source leaf remains valid when another branch may use a deeper breakdown", () =>
+        {
+            var source = Fixture.Replace("<BoQBkdn><Type>Item</Type>",
+                "<BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn><BoQBkdn><Type>Item</Type>", StringComparison.Ordinal);
+            source = source.Replace("<BoQBody><BoQCtgy ID=\"OriginalCategory\"",
+                "<BoQBody><BoQCtgy ID=\"ParentCategory\" RNoPart=\"01\"><LblTx><p><span>Übergeordneter Titel</span></p></LblTx><BoQBody><BoQCtgy ID=\"OriginalCategory\"", StringComparison.Ordinal)
+                .Replace("</Itemlist></BoQBody></BoQCtgy></BoQBody>",
+                    "</Itemlist></BoQBody></BoQCtgy></BoQBody></BoQCtgy></BoQBody>", StringComparison.Ordinal);
+            var old = Read(source);
+            old.LvSupplements = [new("AlreadyPlaced", new("OriginalBoQ", "OriginalCategory", ["01", "01"]), "FirstItem", "0015", "Bestandszusatz", "m2", "")];
+            var reopened = TemplateJson.Deserialize(TemplateJson.Serialize(old));
+            Equal("AlreadyPlaced", reopened.EffectiveLvEntries[1].Id);
+            var rows = new[] { new QuantityTakeoffRow("AlreadyPlaced", 1m, "m2", "") };
+            Validate(X31Writer.Serialize(reopened, rows));
+            ValidateX82(XDocument.Parse(X82QuantityWriter.Serialize(reopened, rows, includeRebDetails: false)));
+        });
+        Test("Replacement does not infer a new parent for a project branch with matching text and OZ", () =>
+        {
+            var old = Read(Fixture);
+            old.BgkCatalog.Entries.Add(new("01", "BGK", "", [new("100", "Typ")]));
+            var editor = new TemplateEditor();
+            editor.ImportJson(TemplateJson.Serialize(old));
+            var title = new LvProjectTitle("ProjectTitle", new("OriginalBoQ", "", []), "02", "Projekt-Titel");
+            editor.AddLvProjectTitle(title);
+            var addition = new LvSupplement("ProjectPosition", title.Anchor, "", "0010", "Position", "m2", "Langtext");
+            editor.AddLvSupplement(addition);
+            editor.UpsertMapping(new() { BgkKey = "01", TypeNumber = "100", Positions = [new() { LvItemId = addition.Id,
+                Quantity = new() { Kind = QuantityKind.Constant, ConstantValue = 1, Source = null, Unit = "m2" } }] });
+            string mapping = System.Text.Json.JsonSerializer.Serialize(editor.Document.Mappings.Single());
+            var sameParent = Read(Fixture.Replace("Source only", "Name geändert", StringComparison.Ordinal)).LvCatalog;
+            Equal(0, editor.ReplaceLv(sameParent, LvSupplementReplacement.Keep));
+            Equal(addition.Id, editor.Document.EffectiveLvEntries.Last().Id);
+            var differentParent = Read(Fixture.Replace("OriginalBoQ", "OtherBoQ", StringComparison.Ordinal)).LvCatalog;
+            Equal(2, editor.ReplaceLv(differentParent, LvSupplementReplacement.Keep));
+            var reopened = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
+            var retained = reopened.LvProjectTitles!.Single();
+            Require(retained.IsUnresolved && retained.Id == title.Id && retained.Parent.BoqId == title.Parent.BoqId
+                && retained.Number == title.Number && retained.Text == title.Text, "Title metadata was changed during replacement");
+            Require(reopened.LvSupplements!.Single() is { IsUnresolved: true, Unit: "m2", Id: "ProjectPosition", Description: "Langtext" }
+                && reopened.EffectiveLvEntries.All(e => e.Id != addition.Id), "Unsafe replacement changed or activated the project position");
+            Equal(mapping, System.Text.Json.JsonSerializer.Serialize(reopened.Mappings.Single()));
+            var rows = new[] { new QuantityTakeoffRow(addition.Id, 1m, "m2", "") };
+            Reject(() => X31Writer.Serialize(reopened, rows));
+            Reject(() => X82QuantityWriter.Serialize(reopened, rows, includeRebDetails: false));
+        });
         Test("Serialize fails closed on official-schema-invalid output structure", () =>
         {
             Reject(() => X31Writer.Serialize(Read(Fixture.Replace("RNoPart=\"0010\"", "RNoPart=\"bad!\"")), [new("FirstItem", 1m, "m2", "")]));

@@ -6,6 +6,7 @@ namespace Autodesk.Revit.DB
     {
         public bool IsValidObject { get; set; } = true;
         public bool IsFamilyDocument { get; init; }
+        public bool IsLinked { get; init; }
         private int Identity { get; } = identity;
         public override bool Equals(object? other) => other is Document document && Identity == document.Identity;
         public override int GetHashCode() => Identity;
@@ -25,7 +26,14 @@ namespace Autodesk.Revit.UI
     public enum Result { Succeeded, Failed, Cancelled }
     public sealed class UIApplication
     {
-        public UIDocument? ActiveUIDocument { get; set; }
+        private UIDocument? activeUIDocument;
+        public bool AllowDocumentRead { get; set; } = true;
+        public UIDocument? ActiveUIDocument
+        {
+            get => AllowDocumentRead ? activeUIDocument : throw new InvalidOperationException("Revit document read from WPF.");
+            set => activeUIDocument = value;
+        }
+        public IntPtr MainWindowHandle { get; set; } = new(101);
     }
     public sealed record UIDocument(Autodesk.Revit.DB.Document Document);
     public static class TaskDialog
@@ -41,6 +49,45 @@ namespace Autodesk.Revit.UI
     {
         Result Execute(ExternalCommandData data, ref string message, Autodesk.Revit.DB.ElementSet elements);
     }
+    public enum ExternalEventRequest { Accepted, Pending, Denied, TimedOut }
+    public interface IExternalEventHandler
+    {
+        void Execute(UIApplication application);
+        string GetName();
+    }
+    public sealed class ExternalEvent(IExternalEventHandler handler) : IDisposable
+    {
+        public static ExternalEvent? LastCreated { get; private set; }
+        public static bool InCallback { get; private set; }
+        public static ExternalEvent Create(IExternalEventHandler handler) => LastCreated = new(handler);
+        public ExternalEventRequest NextRaise { get; set; } = ExternalEventRequest.Accepted;
+        public int RaiseCalls { get; private set; }
+        public int DisposeCalls { get; private set; }
+        public ExternalEventRequest Raise()
+        {
+            if (DisposeCalls != 0) throw new InvalidOperationException("Raised a disposed event.");
+            RaiseCalls++;
+            var result = NextRaise;
+            NextRaise = ExternalEventRequest.Accepted;
+            return result;
+        }
+        // May deliberately invoke a stale callback to prove the production handler is inert.
+        public void Dispatch(UIApplication application)
+        {
+            InCallback = true;
+            try { handler.Execute(application); }
+            finally { InCallback = false; }
+        }
+        public void Dispose()
+        {
+            if (InCallback) throw new InvalidOperationException("Disposed the event during its callback.");
+            DisposeCalls++;
+        }
+    }
+}
+namespace System.Windows
+{
+    public enum WindowState { Normal, Minimized, Maximized }
 }
 namespace BIMassist.Ava.Views
 {
@@ -48,7 +95,6 @@ namespace BIMassist.Ava.Views
     {
         internal bool IsVisible { get; set; } = true;
         internal string? Status { get; private set; }
-        internal Action<AvaTemplateWindow>? ShowEditor { get; set; }
         internal void ShowStatus(string message) => Status = message;
     }
     public sealed class AvaTemplateWindow
@@ -56,10 +102,36 @@ namespace BIMassist.Ava.Views
         public AvaTemplateWindow() { }
         public AvaTemplateWindow(IReadOnlyList<string> manualUnitChoices) { }
         public Func<string?>? BgkManagerCatalogPathProvider { get; set; }
-        internal AvaQuantityRunWindow? Owner { get; set; }
         internal bool TakeoffNavigationEnabled { get; set; }
-        internal bool TakeoffNavigationRequested { get; set; }
-        internal void ShowDialog() => Owner?.ShowEditor?.Invoke(this);
+        internal Action? PostTakeoffNavigation { get; set; }
+        internal bool IsVisible { get; set; }
+        internal bool IsStopping { get; private set; }
+        internal System.Windows.WindowState WindowState { get; set; }
+        internal string? Status { get; private set; }
+        internal int Activations { get; private set; }
+        internal int ClosePrompts { get; private set; }
+        internal bool CancelClose { get; set; }
+        internal Action? OnGuardedClose { get; set; }
+        internal event EventHandler? Closed;
+        internal TestDispatcher Dispatcher { get; } = new();
+        internal void Activate() => Activations++;
+        internal void ShowStatus(string message) => Status = message;
+        internal bool TryCloseForTakeoff()
+        {
+            ClosePrompts++;
+            OnGuardedClose?.Invoke();
+            if (CancelClose) return false;
+            Close();
+            return true;
+        }
+        internal void Close() { IsVisible = false; Closed?.Invoke(this, EventArgs.Empty); }
+        internal void CloseForShutdown() { IsStopping = true; Close(); }
+    }
+    internal sealed class TestDispatcher
+    {
+        private readonly Queue<Action> work = new();
+        public void BeginInvoke(Action action) => work.Enqueue(action);
+        public void Drain() { while (work.TryDequeue(out var action)) action(); }
     }
 }
 namespace BIMassist.Properties
@@ -88,6 +160,8 @@ namespace BIMassist.Commands
         internal static int OpenCalls { get; private set; }
         internal static Autodesk.Revit.UI.Result Open(Autodesk.Revit.UI.UIApplication application)
         {
+            if (!Autodesk.Revit.UI.ExternalEvent.InCallback)
+                throw new InvalidOperationException("Takeoff ran outside the Revit callback.");
             OpenCalls++;
             return Autodesk.Revit.UI.Result.Succeeded;
         }
@@ -98,16 +172,18 @@ namespace BIMassist.Views
     public static class WpfOwner
     {
         public static bool ThrowOnShow { get; set; }
-        public static Action<BIMassist.Ava.Views.AvaTemplateWindow>? ShowEditor { get; set; }
+        public static int ShowCalls { get; private set; }
         public static BIMassist.Ava.Views.AvaTemplateWindow? LastWindow { get; private set; }
         public static Autodesk.Revit.UI.UIApplication? LastOwner { get; private set; }
-        public static bool? ShowDialog(BIMassist.Ava.Views.AvaTemplateWindow window, Autodesk.Revit.UI.UIApplication owner)
+        public static bool ShownModeless { get; private set; }
+        public static void ShowModeless(BIMassist.Ava.Views.AvaTemplateWindow window, Autodesk.Revit.UI.UIApplication owner)
         {
             if (ThrowOnShow) throw new InvalidOperationException("test window failure");
             LastWindow = window;
             LastOwner = owner;
-            ShowEditor?.Invoke(window);
-            return null;
+            ShownModeless = true;
+            ShowCalls++;
+            window.IsVisible = true;
         }
     }
 }

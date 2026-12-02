@@ -17,11 +17,23 @@ public static class AvaQuantityRunFactory
 
         var records = new List<AvaQuantityRecord>(takeoff.Rows.Count);
         var lvById = template.EffectiveLvEntries.ToLookup(entry => entry.Id, StringComparer.Ordinal);
+        var rulesById = template.Mappings.ToLookup(rule => rule.Id);
+        var catalogTypes = template.BgkCatalog.Entries.SelectMany(entry => entry.Types.Select(type => (entry.Key, Type: type)))
+            .ToLookup(entry => (entry.Key, entry.Type.Number), entry => entry.Type);
         for (var index = 0; index < takeoff.Rows.Count; index++)
         {
             var row = takeoff.Rows[index];
             var lv = lvById[row.LvItemId].SingleOrDefault()
                 ?? throw new InvalidDataException($"LV-Position '{row.LvItemId}' fehlt beim Erstellen des Mengenermittlungslaufs.");
+            MappingRule? rule = null;
+            BgkType? bgkType = null;
+            if (row.MatchedRuleId is { } ruleId)
+            {
+                rule = rulesById[ruleId].SingleOrDefault()
+                    ?? throw new InvalidDataException($"Die ermittelte Zuordnung '{ruleId}' fehlt im Mengenermittlungslauf.");
+                bgkType = catalogTypes[(rule.BgkKey, rule.TypeNumber)].SingleOrDefault()
+                    ?? throw new InvalidDataException($"BGK '{rule.BgkKey}' / Typ '{rule.TypeNumber}' fehlt im Quellkatalog.");
+            }
             var groupingValue = "";
             if (!string.IsNullOrWhiteSpace(groupingParameter)
                 && (groupingValues == null || !groupingValues.TryGetValue(row.ElementId, out groupingValue!)))
@@ -30,6 +42,9 @@ public static class AvaQuantityRunFactory
                 row.LvItemId, lv.Ordinal, lv.Text, lv.Unit, row.ElementId,
                 row.FormulaWithParameters, row.FormulaWithValues, groupingParameter, groupingValue, row.FamilyName, row.TypeName, row.Value)
             {
+                Bgk = rule?.BgkKey,
+                BgkTypeNumber = bgkType?.Number,
+                BgkTypeDescription = bgkType?.Description,
                 GroupingValues = groupingSnapshots?.ToDictionary(snapshot => snapshot.Key,
                     snapshot => snapshot.Value.TryGetValue(row.ElementId, out var value) ? value : "", StringComparer.Ordinal)
                     ?? new Dictionary<string, string>(StringComparer.Ordinal)

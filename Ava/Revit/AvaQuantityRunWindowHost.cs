@@ -69,6 +69,7 @@ internal static class AvaQuantityRunWindowHost
                     catch (Exception ex) { window?.ShowStatus("Fenster-Einstellungen konnten nicht vorgemerkt werden: " + ex.Message); }
                 },
                 postMissing: isolate => Post(() => handler.SetMissingRequest(isolate)),
+                postReadSelection: () => Post(handler.SetReadSelectionRequest),
                 postExcel: table => Post(() => handler.SetExcelRequest(table)),
                 openX31Viewer: () => fileViewers?.OpenX31(),
                 openX82Viewer: () => fileViewers?.OpenX82(),

@@ -131,7 +131,7 @@ internal sealed class LvPositionPickerWindow : Window
             check.Click += (_, _) => OnCheckChanged(check, check.IsChecked != false);
             header.Children.Add(check);
         }
-        header.Children.Add(new W.TextBlock { Text = node.Label, FontWeight = node.IsLvSupplement ? FontWeights.Bold : FontWeights.Normal,
+        header.Children.Add(new W.TextBlock { Text = node.Label, FontWeight = node.IsLvSupplement || node.IsLvProjectTitle ? FontWeights.Bold : FontWeights.Normal,
             TextWrapping = TextWrapping.Wrap, MaxWidth = 850,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 4, 2, 4) });
         item.Header = header;
@@ -195,7 +195,7 @@ internal sealed class LvPositionPickerWindow : Window
         {
             foreach (W.TreeViewItem item in parent.Items)
             {
-                item.IsExpanded = expand;
+                item.IsExpanded = expand || ReferenceEquals(parent, tree);
                 Apply(item);
             }
         }

@@ -125,6 +125,102 @@ internal static class Program
                 Check(!TemplateValidator.Validate(template).Any(d => d.Code == "MULTIPLE_RULES"),
                     "Clearly separated angles must remain disjoint");
             });
+            Test("BGK 13-05 / Typ 120 Dicke ranges meeting at an open boundary do not overlap", () => {
+                var template = DickeRules(
+                    [Dicke(ConditionOperator.LessOrEqual, 0.3m)],
+                    [Dicke(ConditionOperator.Greater, 0.3m), Dicke(ConditionOperator.LessOrEqual, 0.6m)]);
+                var diagnostics = TemplateValidator.Validate(template);
+                Check(!diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error), string.Join("; ", diagnostics));
+                Check(!diagnostics.Any(d => d.Code == "MULTIPLE_RULES"),
+                    "Dicke <= 0.3 m and Dicke > 0.3 m AND <= 0.6 m cannot both match");
+            });
+            Test("Ordered bounds use exact decimal comparison and only two closed ends share a boundary", () => {
+                foreach (var (upper, lower, boundaryMatches) in new[] {
+                    (ConditionOperator.Less, ConditionOperator.Greater, 0),
+                    (ConditionOperator.Less, ConditionOperator.GreaterOrEqual, 1),
+                    (ConditionOperator.LessOrEqual, ConditionOperator.Greater, 1),
+                    (ConditionOperator.LessOrEqual, ConditionOperator.GreaterOrEqual, 2)
+                }) {
+                    var template = DickeRules([Dicke(upper, 0.3m)], [Dicke(lower, 0.3m)]);
+                    foreach (var (value, matches) in new[] { (0.2999999999m, 1), (0.3m, boundaryMatches), (0.3000000001m, 1) })
+                        Check(MatchingDickeRules(template, _ => value) == matches, $"Unexpected takeoff at {upper}/{lower}, {value}");
+                    Check(HasMultipleRules(template) == (boundaryMatches == 2), $"Incorrect warning for {upper}/{lower}");
+                    template.Mappings.Reverse();
+                    Check(HasMultipleRules(template) == (boundaryMatches == 2), $"Order changed warning for {upper}/{lower}");
+                }
+                var overlap = DickeRules([Dicke(ConditionOperator.Less, 0.3000000001m)], [Dicke(ConditionOperator.Greater, 0.2999999999m)]);
+                Check(HasMultipleRules(overlap) && MatchingDickeRules(overlap, _ => 0.3m) == 2, "Open ranges with interior overlap must warn");
+            });
+            Test("Equality's closed tolerance band agrees with takeoff at each ordered boundary", () => {
+                foreach (var (op, threshold, overlaps) in new[] {
+                    (ConditionOperator.Greater, 0.3000000009m, true),
+                    (ConditionOperator.GreaterOrEqual, 0.300000001m, true),
+                    (ConditionOperator.Greater, 0.300000001m, false),
+                    (ConditionOperator.LessOrEqual, 0.299999999m, true),
+                    (ConditionOperator.Less, 0.299999999m, false)
+                }) {
+                    var template = DickeRules([Dicke(ConditionOperator.Equal, 0.3m)], [Dicke(op, threshold)]);
+                    var bandEdge = op is ConditionOperator.Greater or ConditionOperator.GreaterOrEqual ? 0.300000001m : 0.299999999m;
+                    Check(HasMultipleRules(template) == overlaps, $"Incorrect Length warning for equality and {op} {threshold}");
+                    Check((MatchingDickeRules(template, _ => bandEdge) == 2) == overlaps, $"Unexpected takeoff at tolerance edge {bandEdge}");
+                }
+                var area = DickeRules([Dicke(ConditionOperator.Equal, 0.3m, "m²")], [Dicke(ConditionOperator.Greater, 0.3m, "m²")]);
+                foreach (var condition in area.Mappings.SelectMany(rule => rule.Conditions)) condition.Source.Spec = "AREA";
+                Check(!HasMultipleRules(area) && MatchingDickeRules(area, _ => 0.3000000001m) == 1, "AREA equality must stay exact");
+            });
+            Test("Extreme equality bounds need not be rounded or shifted beyond decimal limits", () => {
+                var template = DickeRules(
+                    [Dicke(ConditionOperator.Equal, decimal.MinValue)], [Dicke(ConditionOperator.Equal, decimal.MaxValue)]);
+                Check(!HasMultipleRules(template) && MatchingDickeRules(template, _ => decimal.MinValue) == 1,
+                    "Clearly separated equality bands remain disjoint even if their distance overflows decimal");
+            });
+            Test("Range separation requires the same resolved parameter source and scope", () => {
+                foreach (var (label, change) in new (string, Action<RuleCondition>)[] {
+                    ("name", c => c.Source.Name = "dicke"),
+                    ("scope", c => c.Source.Scope = ParameterScope.Type),
+                    ("kind", c => c.Source.Kind = ParameterKind.LocalFamily),
+                    ("spec", c => { c.Source.Spec = "AREA"; c.Unit = "m²"; })
+                }) {
+                    var other = Dicke(ConditionOperator.Greater, 0.3m);
+                    change(other);
+                    Check(HasMultipleRules(DickeRules([Dicke(ConditionOperator.LessOrEqual, 0.3m)], [other])), $"Different {label} must warn");
+                }
+                var template = DickeRules([Dicke(ConditionOperator.LessOrEqual, 0.3m)], [Dicke(ConditionOperator.Greater, 0.3m)]);
+                var sources = template.Mappings.Select(rule => rule.Conditions.Single().Source).ToArray();
+                var id = Guid.NewGuid();
+                foreach (var source in sources) { source.Kind = ParameterKind.SharedGuid; source.SharedGuid = id; }
+                Check(HasMultipleRules(template), "Same missing GUID must not be used as evidence");
+                template.ParameterCatalog.Entries.Add(new(id, "Dicke", "LENGTH", "group"));
+                Check(!HasMultipleRules(template), "Same catalog-verified GUID and scope must prove separation");
+                sources[1].SharedGuid = Guid.NewGuid();
+                template.ParameterCatalog.Entries.Add(new(sources[1].SharedGuid, "Dicke", "LENGTH", "group"));
+                Check(HasMultipleRules(template), "Different catalog-verified GUIDs with the same name must warn");
+            });
+            Test("A numeric proof never equates independently read or incompatible units", () => {
+                var template = DickeRules([Dicke(ConditionOperator.LessOrEqual, 0.3m)], [Dicke(ConditionOperator.Greater, 300m, "mm")]);
+                Check(HasMultipleRules(template), "Decimal normalization must not prove a mixed-unit touching boundary disjoint");
+                Check(MatchingDickeRules(template, unit => unit == "m" ? 0.3m : 300.000000000001m) == 2,
+                    "Independent reads on either side of a converted threshold can match both rules");
+                template.Mappings[1].Conditions[0].Unit = "m²";
+                var diagnostics = TemplateValidator.Validate(template);
+                Check(diagnostics.Any(d => d.Code == "CONDITION_UNIT") && diagnostics.Any(d => d.Code == "MULTIPLE_RULES"),
+                    "An incompatible unit cannot prove disjointness");
+            });
+            Test("OR-of-AND rules suppress the warning only when every viable branch pair is disjoint", () => {
+                var template = DickeRules(
+                    [Dicke(ConditionOperator.LessOrEqual, 0.1m), Dicke(ConditionOperator.Greater, 0.3m, join: ConditionJoin.Or), Dicke(ConditionOperator.LessOrEqual, 0.4m)],
+                    [Dicke(ConditionOperator.Greater, 0.1m), Dicke(ConditionOperator.LessOrEqual, 0.3m),
+                     Dicke(ConditionOperator.Greater, 0.4m, join: ConditionJoin.Or), Dicke(ConditionOperator.Less, 0.4m)]);
+                Check(!HasMultipleRules(template), "Each viable OR branch pair is separated by exact bounds");
+                Check(MatchingDickeRules(template, _ => 0.1m) == 1 && MatchingDickeRules(template, _ => 0.3m) == 1
+                    && MatchingDickeRules(template, _ => 0.4m) == 1, "Takeoff must interpret OR as separated AND branches");
+                template.Mappings[1].Conditions[1].Number = 0.4m;
+                Check(HasMultipleRules(template) && MatchingDickeRules(template, _ => 0.4m) == 2,
+                    "One overlapping alternative must warn even when all other pairs are disjoint or impossible");
+                template.Mappings[1].Conditions[1].Number = 0.3m;
+                template.Mappings[1].Conditions[2].Source.Name = "AndereQuelle";
+                Check(HasMultipleRules(template), "An unproven alternative might overlap; do not discard it");
+            });
             Test("Positions require identities references and nonempty lists with transactional upsert", () => {
                 var template = ValidTemplate(); var group = template.Mappings[0];
                 var editor = new TemplateEditor(); editor.ImportJson(TemplateJson.Serialize(template));
@@ -343,6 +439,39 @@ internal static class Program
             new() { LvItemId = "length", Quantity = new() { Source = new() { Kind = ParameterKind.LocalFamily, Name = "Length", Spec = "LENGTH", Scope = ParameterScope.Instance }, Unit = "m" } }
         ] });
         return template;
+    }
+    static AvaTemplate DickeRules(List<RuleCondition> firstConditions, List<RuleCondition> secondConditions)
+    {
+        var template = ValidTemplate();
+        template.BgkCatalog.Entries.Clear();
+        template.BgkCatalog.Entries.Add(new("13-05", "BGK", "", [new("120", "Typ")]));
+        var first = template.Mappings.Single();
+        first.BgkKey = "13-05";
+        first.TypeNumber = "120";
+        first.Conditions = firstConditions;
+        var second = TemplateJson.Copy(first);
+        second.Id = Guid.NewGuid();
+        foreach (var position in second.Positions) position.Id = Guid.NewGuid();
+        second.Conditions = secondConditions;
+        template.Mappings.Add(second);
+        return template;
+    }
+    static RuleCondition Dicke(ConditionOperator op, decimal threshold, string unit = "m", ConditionJoin join = ConditionJoin.And) => new() {
+        Source = new() { Kind = ParameterKind.ByName, Name = "Dicke", Spec = "LENGTH", Scope = ParameterScope.Instance },
+        Operand = OperandKind.Numeric, Operator = op, Number = threshold, Unit = unit, JoinWithPrevious = join
+    };
+    static bool HasMultipleRules(AvaTemplate template) => TemplateValidator.Validate(template).Any(d => d.Code == "MULTIPLE_RULES");
+    static int MatchingDickeRules(AvaTemplate template, Func<string, decimal> readDicke)
+    {
+        var takeoff = QuantityTakeoff.Calculate(template, [new("1", (source, unit) => source.Name switch {
+            "Baugruppenkennzeichen" => new(Text: "13-05"),
+            "Typnummer" => new(Text: "120"),
+            "Dicke" => new(Number: readDicke(unit)),
+            "Length" => new(Number: 1),
+            _ => throw new Exception("Unexpected source " + source)
+        })]);
+        Check(takeoff.Errors.Count == 0 && takeoff.Rows.Count % 2 == 0, "Expected two complete positions per matching rule");
+        return takeoff.Rows.Count / 2;
     }
     static AvaTemplate FormulaTemplate()
     {

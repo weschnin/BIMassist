@@ -1,4 +1,5 @@
 using BIMassist.Core;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 static void Equal<T>(T expected, T actual)
@@ -124,6 +125,41 @@ if (!builder.Contains("!avaDefaultsMissing", StringComparison.Ordinal)
     || !builder.Contains("manager.Set(avaParameter, 1.0)", StringComparison.Ordinal)
     || !builder.Contains("VerifyAvaDefaults(manager, avaDefaultedTypes)", StringComparison.Ordinal))
     throw new Exception("Set AVA_Anzahl to 1 for new or unassigned types, preserve existing assigned values and verify family readback.");
+
+// Host-free source contract for the FamilyManager workflow; not a Revit runtime test.
+const string addUnit = "manager.AddParameter(UnitName, GroupTypeId.Data, SpecTypeId.String.Text, true)";
+const string verifyUnit = "VerifyUnitParameter(manager)";
+int prepare = builder.IndexOf("new Transaction(familyDoc, \"BGK-3DText-Typen und Modelltext vorbereiten\")", StringComparison.Ordinal);
+int prepareCommit = builder.IndexOf("transaction.Commit() != TransactionStatus.Committed", prepare, StringComparison.Ordinal);
+int afterPrepare = builder.IndexOf("Dictionary<string, List<Solid>> geometry", prepareCommit, StringComparison.Ordinal);
+int reopen = builder.IndexOf("app.Application.OpenDocumentFile(familyPath)", StringComparison.Ordinal);
+int reopenLoaded = builder.IndexOf("project.EditFamily(loaded)", projectReload, StringComparison.Ordinal);
+int finalizeLoad = builder.IndexOf("group.Assimilate()", reopenLoaded, StringComparison.Ordinal);
+int loadGroup = builder.IndexOf("using (TransactionGroup group", reopen, StringComparison.Ordinal);
+const string newOnly = @"if\s*\(isNew\)\s*";
+if (!builder.Contains("UnitName = \"Einheit\"", StringComparison.Ordinal)
+    || !Regex.IsMatch(builder[prepare..prepareCommit], newOnly + Regex.Escape(addUnit)))
+    throw new Exception("Only newly generated BGK families must add the local instance text parameter 'Einheit' in Data, inside the family transaction.");
+if (!Regex.IsMatch(builder[..prepare], @"if\s*\(isNew && FindParameter\(manager, UnitName\) != null\)\s*throw"))
+    throw new Exception("A conflicting family-template parameter must be rejected before the family transaction.");
+if (!builder[loadGroup..projectReload].Contains("group.Start() != TransactionStatus.Started", StringComparison.Ordinal))
+    throw new Exception("Do not load a family without a started transaction group: failed 'Einheit' read-back must be able to roll it back.");
+if (!Regex.IsMatch(builder[prepareCommit..afterPrepare], newOnly + Regex.Escape(verifyUnit))
+    || !Regex.IsMatch(builder[reopen..projectReload], Regex.Escape(verifyUnit) + @";\s*\}\s*else")
+    || !Regex.IsMatch(builder[reopenLoaded..finalizeLoad], newOnly + Regex.Escape(verifyUnit)))
+    throw new Exception("Verify 'Einheit' after the family commit, after opening the .rfa, and after reopening the loaded family before finalizing the project transaction group.");
+int validatorStart = builder.IndexOf("void VerifyUnitParameter(", familyResult, StringComparison.Ordinal);
+int validatorEnd = builder.IndexOf("private static ", validatorStart, StringComparison.Ordinal);
+string unitValidator = builder[validatorStart..validatorEnd];
+if (!unitValidator.Contains(".GetGroupTypeId().Equals(GroupTypeId.Data)", StringComparison.Ordinal)
+    || !unitValidator.Contains(".GetDataType().Equals(SpecTypeId.String.Text)", StringComparison.Ordinal)
+    || !unitValidator.Contains(".IsInstance", StringComparison.Ordinal)
+    || !unitValidator.Contains(".IsShared", StringComparison.Ordinal)
+    || !unitValidator.Contains(".UserModifiable", StringComparison.Ordinal)
+    || !unitValidator.Contains(".IsReadOnly", StringComparison.Ordinal)
+    || !Regex.IsMatch(unitValidator, @"string\.IsNullOrEmpty\(type\.AsString\(\w+\)\)"))
+    throw new Exception("'Einheit' read-back must check its group, text spec, local instance scope, editability and empty defaults.");
+
 if (!builder.Contains("p.Id.Value > 0 || !p.IsReadOnly", StringComparison.Ordinal))
     throw new Exception("Relevant read-only user instance parameters must be included in preservation snapshots.");
 if (!builder.Contains("string reloadPhase", StringComparison.Ordinal)

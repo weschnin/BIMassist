@@ -26,7 +26,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         return ExecuteCore(commandData.Application, null, null, out _);
     }
 
-    // Shared host-boundary entry point for navigation from the modal AVA editor.
+    // Shared host-boundary entry point for the AVA editor's ExternalEvent.
     internal static Result Open(UIApplication application)
         => ExecuteCore(application, null, null, out _);
 
