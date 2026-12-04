@@ -30,9 +30,8 @@ public static class BgkManagerCatalogWriter
             var typeNumbers = new HashSet<string>(StringComparer.Ordinal);
             foreach (var type in entry.Types)
             {
-                if (type == null || string.IsNullOrWhiteSpace(type.Number)
-                    || !int.TryParse(type.Number, NumberStyles.None, CultureInfo.InvariantCulture, out _))
-                    throw new InvalidDataException($"BGK-Manager erwartet ganzzahlige Typnummern. Ungültige Typnummer bei BGK {entry.Key}: {type?.Number ?? "(leer)"}.");
+                if (type == null || string.IsNullOrWhiteSpace(type.Number))
+                    throw new InvalidDataException($"Fehlende Typnummer bei BGK {entry.Key}.");
                 if (!typeNumbers.Add(type.Number))
                     throw new InvalidDataException($"Doppelte Typnummer {type.Number} bei BGK {entry.Key}.");
             }
@@ -73,7 +72,7 @@ public static class BgkManagerCatalogWriter
             Indent = true,
             OmitXmlDeclaration = false,
             NewLineChars = "\r\n",
-            NewLineHandling = NewLineHandling.Replace
+            NewLineHandling = NewLineHandling.Entitize
         }))
         {
             document.Save(writer);
@@ -84,16 +83,66 @@ public static class BgkManagerCatalogWriter
         return xml;
     }
 
-    public static void Save(string path, Catalog<BgkEntry> catalog)
+    public static void Save(string path, Catalog<BgkEntry> catalog, IEnumerable<string?>? protectedPaths = null)
     {
         if (string.IsNullOrWhiteSpace(path)) throw new InvalidDataException("Kein BGK-Exportpfad ausgewählt.");
-        var xml = Serialize(catalog);
-        var fullPath = Path.GetFullPath(path);
-        var directory = Path.GetDirectoryName(fullPath);
-        if (string.IsNullOrEmpty(directory)) throw new InvalidDataException("Der BGK-Exportpfad enthält keinen Zielordner.");
-        Directory.CreateDirectory(directory);
-        var temporaryPath = Path.Combine(directory, Path.GetFileName(fullPath) + "." + Guid.NewGuid().ToString("N") + ".tmp");
-        try
+        var destination = AvaExportDestination.NewFile(path, protectedPaths ?? []);
+        WriteChecked(destination, path, Serialize(catalog));
+    }
+
+    /// <summary>Replace only the existing, unlocked Manager file covered by this confirmation.</summary>
+    internal static bool ReplaceConfigured(string path, string xml, IEnumerable<string?> protectedPaths,
+        Action ensureManagerReady, Func<string, bool> confirm)
+    {
+        EnsureCanReplace(path, protectedPaths, ensureManagerReady);
+        // The AVA XML stores lexical keys, but Typmarkierung.Typnummer in the live Manager
+        // is an Int32. A parse alone can silently collapse distinct keys (e.g. 001 and 1).
+        using (var input = new MemoryStream(Encoding.UTF8.GetBytes(xml)))
+        {
+            foreach (var entry in CatalogReaders.ReadBgk(input, path).Entries)
+            foreach (var type in entry.Types)
+            {
+                if (!int.TryParse(type.Number, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int number)
+                    || !string.Equals(type.Number, number.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+                    throw new InvalidDataException($"Der BGK-Manager kann die Typnummer „{type.Number}“ bei BGK {entry.Key} nicht unverändert übernehmen. Speichern Sie den Katalog extern als XML.");
+            }
+        }
+        bool confirmed = false;
+        var destination = AvaExportDestination.Choose(path, protectedPaths, target =>
+        {
+            // Choose captures the existing bytes before confirmation. Inspect locks on disk as well
+            // as in the Manager: an external edit may not yet be represented in the loaded tree.
+            using (var input = File.OpenRead(target)) EnsureUnlockedManagerXml(input);
+            return confirmed = confirm(target);
+        });
+        if (destination == null) return false;
+        if (!confirmed) throw new IOException("Die konfigurierte BGK-Datei ist nicht mehr vorhanden.");
+        ensureManagerReady(); // A modal confirmation can pump project/window/settings changes.
+        WriteChecked(destination, path, xml);
+        return true;
+    }
+
+    internal static void EnsureCanReplace(string path, IEnumerable<string?> protectedPaths, Action ensureManagerReady)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            throw new InvalidDataException("Keine bestehende BGK-Manager-XML konfiguriert. Wählen Sie zuerst einen Katalog im BGK-Manager oder speichern Sie den AVA-Katalog extern.");
+        AvaExportDestination.EnsureNotProtected(path, protectedPaths);
+        ensureManagerReady();
+    }
+
+    private static void EnsureUnlockedManagerXml(Stream input)
+    {
+        var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = CatalogReaders.MaxBytes };
+        using var reader = XmlReader.Create(input, settings);
+        var existing = XDocument.Load(reader);
+        if (existing.Root?.Name != "Baugruppe") throw new InvalidDataException("Die konfigurierte Datei ist keine BGK-Manager-XML.");
+        if (existing.Descendants("NodeProtection").Any(node => XmlConvert.ToBoolean(node.Value.Trim())))
+            throw new InvalidDataException("Die gespeicherte BGK-Manager-Datei enthält geschützte Knoten. Der Katalog kann nicht ersetzt werden.");
+    }
+
+    private static void WriteChecked(AvaExportDestination destination, string path, string xml)
+    {
+        destination.Save(path, temporaryPath =>
         {
             using (var output = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var text = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true))
@@ -104,15 +153,10 @@ public static class BgkManagerCatalogWriter
             }
 
             using (var check = File.OpenRead(temporaryPath))
-                _ = CatalogReaders.ReadBgk(check, fullPath);
-
-            if (File.Exists(fullPath)) File.Replace(temporaryPath, fullPath, null);
-            else File.Move(temporaryPath, fullPath);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
-        }
+                _ = CatalogReaders.ReadBgk(check, path);
+        });
+        if (File.ReadAllText(path, Encoding.UTF8) != xml)
+            throw new IOException("Der veröffentlichte BGK-Katalog konnte nicht unverändert zurückgelesen werden.");
     }
 
     private static XElement WriteEntry(BgkEntry entry, int level, bool isRoot, BgkEntry[]? rootChildren,
@@ -129,7 +173,7 @@ public static class BgkManagerCatalogWriter
             new XElement("Description", entry.Description ?? ""),
             new XElement("NodeProtection", false),
             new XElement("RootNode", isRoot),
-            new XElement("ExpandNode", false),
+            new XElement("ExpandNode", isRoot),
             new XElement("IsSelectedNode", false),
             new XElement("Level", level),
             new XElement("Category", entry.Category ?? ""),

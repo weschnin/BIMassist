@@ -20,7 +20,8 @@ internal static class QuantityRunWindowTests
     internal static AvaQuantityRun Run(params AvaQuantityRecord[] records) => new(1, Guid.NewGuid(),
         DateTimeOffset.UtcNow, "Testprojekt", "", "aktive Ansicht", "{}", records);
 
-    internal static IEnumerable<WrapPanel> Toolbars(AvaQuantityRunWindow window) => ((Grid)window.Content).Children.OfType<WrapPanel>();
+    internal static IEnumerable<StackPanel> Toolbars(AvaQuantityRunWindow window) => ((Grid)window.Content).Children
+        .OfType<StackPanel>().Where(panel => panel.Orientation == Orientation.Horizontal);
     internal static DataGrid Grid(AvaQuantityRunWindow window) => ((Grid)window.Content).Children.OfType<DataGrid>().Single();
     internal static ComboBox Grouping(AvaQuantityRunWindow window) => Toolbars(window).SelectMany(panel => panel.Children.OfType<ComboBox>())
         .Single(combo => combo.DisplayMemberPath == "DisplayName");
@@ -90,7 +91,7 @@ internal static class QuantityRunWindowTests
         try
         {
             window.Show();
-            var button = Button(window, "Revit-Auswahl in Tabelle markieren");
+            var button = Button(window, "Revit-Auswahl markieren");
             var grid = Grid(window);
             var family = OpenCellMenu(grid, "FamilyName");
             Toggle(family, "Hide");
@@ -262,15 +263,14 @@ internal static class QuantityRunWindowTests
         try
         {
             var toolbars = Toolbars(window).OrderBy(System.Windows.Controls.Grid.GetRow).ToArray();
-            Check(toolbars.Length == 3, "The window must retain distinct model/export rows and a third file-viewer row.");
-            Check(toolbars[0].Children.OfType<Control>().Take(4).Select(control => control is ComboBox ? "Gruppierung" : ((Button)control).Content?.ToString())
-                .SequenceEqual(["Gruppierung", "Neu berechnen", "Selektieren", "Isolieren"]),
-                "Row one must start with grouping, recalculate, select, isolate in that order.");
-            Check(toolbars[1].Children.OfType<Control>().Select(control => (control as Button)?.Content?.ToString())
-                .SequenceEqual(["X31 exportieren", "X82 exportieren", "Excel exportieren"]),
-                "Row two must contain X31 (fixed Revit ElementID), X82 and Excel exports in that order.");
-            Check(toolbars[2].Children.OfType<Button>().Select(button => button.Content?.ToString()).SequenceEqual(["X31 Viewer", "X82 Viewer"]),
-                "Row three must contain the independent file viewers, not model/preflight actions.");
+            Check(toolbars.Length == 2, "The window must use only a calculation/model row and a file row.");
+            Check(toolbars[0].Children.OfType<Control>().Take(5).Select(control => control switch
+                { ComboBox => "Gruppierung", CheckBox => "Bereich", Button button => button.Content?.ToString(), _ => null })
+                .SequenceEqual(["Gruppierung", "Bereich", "Neu berechnen", "Selektieren", "Isolieren"]),
+                "Row one must start with grouping, scope, recalculation, selection and isolation.");
+            Check(toolbars[1].Children.OfType<Button>().Select(button => button.Content?.ToString())
+                .SequenceEqual(["Filter zurücksetzen", "X31 exportieren", "X82 exportieren", "Excel exportieren", "X31 Viewer", "X82 Viewer"]),
+                "Row two must put the table filter next to the file exports and independent viewers.");
             Check(missing == null, "Initialization must not post missing actions.");
             Button(window, "Fehlende selektieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Check(missing == false, "Missing select must post false without any row selection.");
@@ -295,7 +295,7 @@ internal static class QuantityRunWindowTests
         var savedScope = WithSettings(Run(Record()) with { VisibleOnly = true }, new() { VisibleOnly = false }, _ => { });
         try { Check(!Capture(savedScope).VisibleOnly, "Stored view settings must override run scope, including an explicit false."); }
         finally { savedScope.Close(); }
-        Console.WriteLine("PASS: ordered model/export rows plus file-viewer row, missing callbacks, scope defaults, and settings controls (real WPF).");
+        Console.WriteLine("PASS: two ordered toolbar rows, missing callbacks, scope defaults, and settings controls (real WPF).");
     }
 
     internal static void ExcelCapturesCurrentPresentation()

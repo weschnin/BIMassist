@@ -1,131 +1,238 @@
 using System.IO;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
+using static BIMassist.Ava.Core.AvaExportWindows;
 
 namespace BIMassist.Ava.Core;
 
-/// <summary>A checked export choice. Replacement requires an explicit host confirmation.</summary>
+/// <summary>Single-use consent to export to an exact local directory and, for replacement, an exact file.</summary>
 public sealed class AvaExportDestination
 {
+    private const string ProtectedMessage = "Die Exportdatei darf das Revit-Projekt, eine AVA-Vorlage, Arbeitsbereich-Einstellungen oder ein Quell-LV nicht überschreiben.";
+    private const string StaleMessage = "Die Zieldatei oder ihr Ordner wurde seit der Auswahl geändert. Wählen und bestätigen Sie die Datei erneut.";
     private readonly string path;
-    private readonly bool replaceExisting;
+    private readonly FileId directoryId;
     private readonly string[] protectedPaths;
-    private readonly FileState? approvedState;
+    private readonly Func<IEnumerable<string?>>? currentProtectedPaths;
+    private readonly SourceStamp? source;
+    private readonly FileState? approved;
     private int consumed;
 
-    private AvaExportDestination(string path, bool replaceExisting, string[] protectedPaths, FileState? approvedState = null)
+    private AvaExportDestination(string path, FileId directoryId, string[] protectedPaths, SourceStamp? source, FileState? approved,
+        Func<IEnumerable<string?>>? currentProtectedPaths)
     {
         this.path = path;
-        this.replaceExisting = replaceExisting;
+        this.directoryId = directoryId;
         this.protectedPaths = protectedPaths;
-        this.approvedState = approvedState;
+        this.currentProtectedPaths = currentProtectedPaths;
+        this.source = source;
+        this.approved = approved;
     }
 
     /// <summary>Returns null on cancellation; a file picker confirmation is not overwrite consent.</summary>
     public static AvaExportDestination? Choose(string path, IEnumerable<string?> protectedPaths, Func<string, bool> confirmOverwrite,
-        SourceStamp? source = null)
+        SourceStamp? source = null, Func<IEnumerable<string?>>? currentProtectedPaths = null)
     {
         ArgumentNullException.ThrowIfNull(confirmOverwrite);
-        var fullPath = Normalize(path);
-        var protectedSnapshot = protectedPaths.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => Normalize(value!)).ToArray();
-        EnsureNotProtected(fullPath, protectedSnapshot);
-        // Capture BEFORE asking: a confirmation must not authorize a file changed during the prompt.
-        FileState? state;
-        try { state = Capture(fullPath); }
-        catch (FileNotFoundException) { state = null; }
-        EnsureNotSource(fullPath, source, state);
-        if (state != null && !confirmOverwrite(fullPath)) return null;
-        return new AvaExportDestination(fullPath, state != null, protectedSnapshot, state);
+        var choice = Inspect(path, protectedPaths, source, allowExisting: true, currentProtectedPaths: currentProtectedPaths);
+        // Take the snapshot before the prompt, but do not hold handles through the prompt.
+        return choice.approved != null && !confirmOverwrite(choice.path) ? null : choice;
     }
 
-    public static AvaExportDestination NewFile(string path) => new(Normalize(path), false, []);
+    public static AvaExportDestination NewFile(string path) => NewFile(path, []);
+    public static AvaExportDestination NewFile(string path, IEnumerable<string?> protectedPaths) =>
+        Inspect(path, protectedPaths, null, allowExisting: false);
 
-    public static AvaExportDestination NewFile(string path, IEnumerable<string?> protectedPaths)
+    internal static string[] UserSettingsPaths()
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string Resolve(string variable, string fileName) => Path.GetFullPath(
+            Environment.GetEnvironmentVariable(variable) is { Length: > 0 } configured
+                ? configured : Path.Combine(local, "BIMassist", fileName));
+        return [Resolve("BIMASSIST_AVA_WORKSPACE_SETTINGS", "ava-workspace.json"),
+            Resolve("BIMASSIST_AVA_PARAMETER_CHOICES", "ava-parameter-choices.json")];
+    }
+
+    public static void EnsureNotProtected(string path, IEnumerable<string?> protectedPaths) =>
+        Inspect(path, protectedPaths, null, allowExisting: true, snapshot: false);
+
+    private static AvaExportDestination Inspect(string path, IEnumerable<string?> protectedPaths, SourceStamp? source,
+        bool allowExisting, bool snapshot = true, Func<IEnumerable<string?>>? currentProtectedPaths = null)
     {
         var fullPath = Normalize(path);
-        var protectedSnapshot = protectedPaths.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => Normalize(value!)).ToArray();
-        EnsureNotProtected(fullPath, protectedSnapshot);
-        if (File.Exists(fullPath) || Directory.Exists(fullPath))
+        var paths = ProtectedPaths(protectedPaths, source);
+        RejectDirectPath(fullPath, paths);
+        using var directory = OpenDirectory(fullPath);
+        using var target = directory.OpenTarget(Path.GetFileName(fullPath), forRename: false, metadataOnly: !snapshot);
+        CheckProtected(fullPath, directory, target, paths);
+        if (target != null && !allowExisting)
             throw new IOException("Der Name ist bereits belegt. Wählen Sie einen neuen Dateinamen; vorhandene Dateien werden nicht ersetzt.");
-        return new AvaExportDestination(fullPath, false, protectedSnapshot);
+        var state = target == null || !snapshot ? null : Capture(target);
+        CheckSource(fullPath, source, state);
+        return new AvaExportDestination(fullPath, directory.DirectoryId, paths, source, state, currentProtectedPaths);
     }
 
-    public static void EnsureNotProtected(string path, IEnumerable<string?> protectedPaths)
+    private static string[] ProtectedPaths(IEnumerable<string?> paths, SourceStamp? source) => paths
+        .Append(source != null && Path.IsPathFullyQualified(source.FileName) ? source.FileName : null)
+        .Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => Normalize(value!))
+        .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    private static void RejectDirectPath(string path, string[] paths)
     {
-        var fullPath = Normalize(path);
-        if (protectedPaths.Where(value => !string.IsNullOrWhiteSpace(value))
-            .Any(value => string.Equals(fullPath, Normalize(value!), StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidDataException("Die Exportdatei darf das Revit-Projekt, eine AVA-Vorlage, Arbeitsbereich-Einstellungen oder ein Quell-LV nicht überschreiben.");
+        if (paths.Contains(path, StringComparer.OrdinalIgnoreCase)) throw new InvalidDataException(ProtectedMessage);
     }
 
-    /// <summary>Portable source stamps keep a basename, not the original directory. Protect bytes and ambiguous names.</summary>
-    public static void EnsureNotSource(string path, SourceStamp source)
+    private static void CheckProtected(string path, AvaExportWindows directory, SafeFileHandle? target, string[] paths)
     {
-        var fullPath = Normalize(path);
-        FileState state;
-        try { state = Capture(fullPath); }
-        catch (FileNotFoundException) { return; }
-        EnsureNotSource(fullPath, source, state);
+        var id = target == null ? (FileId?)null : Identity(target);
+        foreach (var protectedPath in paths)
+        {
+            using var protectedFile = OpenProtected(protectedPath);
+            if (protectedFile != null && id.HasValue && Identity(protectedFile) == id.Value)
+                throw new InvalidDataException(ProtectedMessage);
+            // A protected pathname can be temporarily absent, including via an aliased parent.
+            if (!SamePath(Path.GetFileName(path), Path.GetFileName(protectedPath))) continue;
+            using var protectedParent = OpenProtected(Path.GetDirectoryName(protectedPath)!);
+            if (protectedParent != null && Identity(protectedParent) == directory.DirectoryId)
+                throw new InvalidDataException(ProtectedMessage);
+        }
     }
 
-    private static void EnsureNotSource(string fullPath, SourceStamp? source, FileState? state)
+    private static void CheckSource(string path, SourceStamp? source, FileState? state)
     {
-        if (source == null || state == null) return;
-        if (string.Equals(state.Sha256, source.Sha256, StringComparison.OrdinalIgnoreCase)
-            || (!Path.IsPathFullyQualified(source.FileName)
-                && string.Equals(Path.GetFileName(fullPath), Path.GetFileName(source.FileName), StringComparison.OrdinalIgnoreCase)))
+        // Portable stamps store only a basename; don't resolve it relative to Revit's working directory.
+        if (state != null && source != null && (SamePath(state.Sha256, source.Sha256)
+            || (!Path.IsPathFullyQualified(source.FileName) && SamePath(Path.GetFileName(path), Path.GetFileName(source.FileName)))))
             throw new InvalidDataException("Die vorhandene Datei ist ein Quell-LV oder kann wegen des portablen Quelldateinamens nicht sicher davon unterschieden werden. Wählen Sie einen neuen, anderen Dateinamen für den Export; das Quell-LV bleibt unverändert.");
-        if (Path.IsPathFullyQualified(source.FileName)) EnsureNotProtected(fullPath, [source.FileName]);
     }
 
-    /// <summary>Prepare and validate a sibling file before atomically publishing it. Never deletes the destination.</summary>
+    /// <summary>Adapter for legacy producers which write a private temporary path.</summary>
     public void Save(string path, Action<string> prepare)
     {
         ArgumentNullException.ThrowIfNull(prepare);
-        var fullPath = Normalize(path);
-        if (!string.Equals(this.path, fullPath, StringComparison.OrdinalIgnoreCase))
+        SaveCore(path, (directory, output) =>
+        {
+            var name = UniqueName("producer", ".tmp");
+            var temporary = Path.Combine(directory.DisplayPath, name);
+            try
+            {
+                prepare(temporary);
+                using var inputHandle = directory.OpenTarget(name, forRename: false)
+                    ?? throw new IOException("Die vorbereitete Exportdatei fehlt.");
+                using var input = BorrowReadStream(inputHandle);
+                input.CopyTo(output);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }, [], null);
+    }
+
+    /// <summary>Write and verify staging bytes on the same exclusive handle used for publication.</summary>
+    internal void SavePrepared(string path, Action<FileStream> prepare, IEnumerable<string?>? additionalProtectedPaths = null,
+        SourceStamp? additionalSource = null)
+    {
+        ArgumentNullException.ThrowIfNull(prepare);
+        SaveCore(path, (_, stream) => prepare(stream), additionalProtectedPaths ?? [], additionalSource);
+    }
+
+    private void SaveCore(string path, Action<AvaExportWindows, FileStream> prepare, IEnumerable<string?> additionalPaths, SourceStamp? additionalSource)
+    {
+        if (!SamePath(this.path, Normalize(path)))
             throw new InvalidDataException("Die Überschreibbestätigung gilt nicht für diesen Dateipfad.");
-        EnsureNotProtected(fullPath, protectedPaths);
+        var paths = ProtectedPaths(protectedPaths.Concat(additionalPaths), additionalSource);
+        RejectDirectPath(this.path, paths);
         if (Interlocked.Exchange(ref consumed, 1) != 0)
             throw new IOException("Die Exportbestätigung wurde bereits verwendet. Wählen und bestätigen Sie die Datei erneut.");
-        var temporary = Path.Combine(Path.GetDirectoryName(fullPath)!, ".ava-export-" + Guid.NewGuid().ToString("N") + ".tmp");
+        using var directory = OpenDirectory(this.path);
+        if (directory.DirectoryId != directoryId) throw new IOException(StaleMessage);
+        using var handle = directory.CreateStaging(UniqueName("export", ".tmp"));
+        using var output = new FileStream(handle, FileAccess.ReadWrite);
+        var published = false;
         try
         {
-            prepare(temporary);
-            if (replaceExisting)
+            prepare(directory, output);
+            output.Flush(flushToDisk: true);
+            if (currentProtectedPaths != null)
+                paths = ProtectedPaths(paths.Concat(currentProtectedPaths()), additionalSource);
+            RejectDirectPath(this.path, paths);
+            var name = Path.GetFileName(this.path);
+            using var original = directory.OpenTarget(name, forRename: approved != null);
+            CheckProtected(this.path, directory, original, paths);
+            var current = original == null ? null : Capture(original);
+            CheckSource(this.path, source, current);
+            CheckSource(this.path, additionalSource, current);
+            if (current != approved) throw new IOException(StaleMessage);
+            void Publish()
             {
-                // Deny concurrent writes while checking/publishing; allow deletion so Windows can atomically replace.
-                using var guard = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-                if (Capture(fullPath, guard) != approvedState || Capture(fullPath) != approvedState)
-                    throw new IOException("Die Zieldatei wurde seit der Überschreibbestätigung geändert. Export abgebrochen; wählen und bestätigen Sie die Datei erneut.");
-                File.Replace(temporary, fullPath, null);
+                directory.RenameSibling(handle, name);
+                directory.VerifyPublishedPath(handle, name);
             }
-            else File.Move(temporary, fullPath, overwrite: false);
+            if (original == null) Publish();
+            else
+            {
+                CheckReplacementMetadata(original, current!, output);
+                // Not a transaction or CAS. Move only the verified original, then publish with no
+                // replacement. If another file takes the name, don't touch it, even on rollback.
+                var recovery = UniqueName("recovery", ".bak");
+                var recoveryPath = Path.Combine(directory.DisplayPath, recovery);
+                PublishReplacement(() => directory.RenameSibling(original, recovery), Publish,
+                    () => directory.RenameSibling(original, name), recoveryPath);
+                published = true;
+                if (!MarkForDeletion(original))
+                    throw new IOException("Export veröffentlicht; die ursprüngliche Datei verbleibt unter „" + recoveryPath + "“.");
+            }
+            published = true;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally { if (!published) _ = MarkForDeletion(handle); }
     }
+
+    private static void CheckReplacementMetadata(SafeFileHandle original, FileState state, FileStream output)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        // Don't silently replace new-inherited permissions for the original's owner/group/DACL,
+        // or drop special attributes or named data streams that ReplaceFile could have preserved.
+        using var existing = BorrowReadStream(original);
+        const AccessControlSections security = AccessControlSections.Access | AccessControlSections.Owner | AccessControlSections.Group;
+        if ((state.Attributes & ~(FileAttributes.Archive | FileAttributes.Normal)) != 0
+            || existing.GetAccessControl().GetSecurityDescriptorSddlForm(security) != output.GetAccessControl().GetSecurityDescriptorSddlForm(security)
+            || HasNamedStream(original))
+            throw new IOException("Die vorhandene Datei hat besondere Attribute, Zugriffsrechte oder Datenströme. Wählen Sie einen neuen Exportdateinamen.");
+    }
+
+    internal static void PublishReplacement(Action recover, Action publish, Action restore, string recoveryPath)
+    {
+        recover();
+        try { publish(); }
+        catch (IOException publicationError)
+        {
+            try { restore(); }
+            catch (IOException restoreError)
+            {
+                throw new IOException("Export nicht veröffentlicht. Die ursprüngliche Datei bleibt zur Wiederherstellung unter „"
+                    + recoveryPath + "“ erhalten.", new AggregateException(publicationError, restoreError));
+            }
+            throw;
+        }
+    }
+
+    private static string UniqueName(string purpose, string extension) => ".ava-" + purpose + "-" + Guid.NewGuid().ToString("N") + extension;
 
     private static string Normalize(string path)
     {
         var fullPath = Path.GetFullPath(path);
         var relative = fullPath[(Path.GetPathRoot(fullPath)?.Length ?? 0)..];
-        if (fullPath.StartsWith("\\\\?\\", StringComparison.Ordinal) || fullPath.StartsWith("\\\\.\\", StringComparison.Ordinal)
-            || relative.Contains(':') || relative.Split(['\\', '/']).Any(part => part.EndsWith('.') || part.EndsWith(' ')))
+        if (fullPath.StartsWith(@"\\?\", StringComparison.Ordinal) || fullPath.StartsWith(@"\\.\", StringComparison.Ordinal)
+            || string.IsNullOrEmpty(Path.GetFileName(fullPath)) || relative.Contains(':')
+            || relative.Split(['\\', '/']).Any(part => part.EndsWith('.') || part.EndsWith(' ')))
             throw new InvalidDataException("Der Exportpfad enthält einen mehrdeutigen Windows-Dateinamen oder Datenstrom. Wählen Sie einen normalen Dateipfad.");
         return fullPath;
     }
 
-    private sealed record FileState(long Length, DateTime CreationUtc, DateTime WriteUtc, string Sha256);
-
-    private static FileState Capture(string path)
+    private sealed record FileState(FileId Id, long Length, DateTime CreationUtc, DateTime WriteUtc, FileAttributes Attributes, string Sha256);
+    private static FileState Capture(SafeFileHandle handle)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        return Capture(path, stream);
-    }
-
-    private static FileState Capture(string path, FileStream stream)
-    {
-        var info = new FileInfo(path);
-        return new FileState(stream.Length, info.CreationTimeUtc, info.LastWriteTimeUtc,
-            Convert.ToHexString(SHA256.HashData(stream)));
+        using var stream = BorrowReadStream(handle);
+        return new FileState(Identity(handle), stream.Length, File.GetCreationTimeUtc(handle), File.GetLastWriteTimeUtc(handle),
+            GetAttributes(handle), Convert.ToHexString(SHA256.HashData(stream)));
     }
 }

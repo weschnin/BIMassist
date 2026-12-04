@@ -9,7 +9,7 @@ namespace BIMassist.Core
     /// Hilfsklasse zur Verarbeitung und Erstellung von Familien-Geometrien in Revit.
     /// Enthält Methoden zum Auslesen, Umwandeln, Vereinen und Einfügen von 3D-Geometrien in Familien.
     /// </summary>
-    internal static class FamilyGeometryTools
+    internal static partial class FamilyGeometryTools
     {
         /// <summary>
         /// Liest die Geometrie-Objekte (Solids) einer Liste von Elementen aus einer Familie aus.
@@ -79,6 +79,38 @@ namespace BIMassist.Core
                 Autodesk.Revit.UI.TaskDialog.Show("Fehler", "Es wurden keine (gültigen) Geometrien erkannt");
                 return null;
             }
+        }
+
+        internal static List<SelectedGeometryPart> ReadSeparateGeometryForNewFamily(Document doc, IEnumerable<ElementId> ids)
+        {
+            // Whole elements, not the shapes clipped or simplified by the active view.
+            using var options = new Options { DetailLevel = ViewDetailLevel.Fine };
+            var parts = new List<SelectedGeometryPart>();
+            var visited = new HashSet<ElementId>();
+            foreach (ElementId id in ids)
+            {
+                if (doc.GetElement(id) is not Element element)
+                    continue;
+
+                foreach (GeometryObject geometry in GetAllGeometryObjects(element, options, visited))
+                {
+                    if (geometry is Solid solid && SelectedGeometryPart.HasPositiveVolume(solid))
+                    {
+                        parts.AddRange(SelectedGeometryPart.FromSolidVolumes(solid, id));
+                    }
+                    else if (geometry is Mesh mesh && mesh.NumTriangles > 0)
+                    {
+                        if (TryConvertMeshToSeparateSolids(mesh, doc.Application.ShortCurveTolerance, out List<Solid> bodies))
+                        {
+                            foreach (Solid body in bodies)
+                                parts.Add(new SelectedGeometryPart(body, mesh.MaterialElementId));
+                        }
+                        else
+                            parts.Add(new SelectedGeometryPart(mesh, mesh.MaterialElementId));
+                    }
+                }
+            }
+            return parts;
         }
 
         private const double MinMeshVertexTolerance = 1e-6;
@@ -240,6 +272,88 @@ namespace BIMassist.Core
             return true;
         }
 
+
+        private static bool TryConvertMeshToSeparateSolids(Mesh mesh, double shortCurveTolerance, out List<Solid> solids)
+        {
+            solids = new List<Solid>();
+            if (!TryReadSelectedMeshTriangles(mesh, GetEffectiveMeshWeldTolerance(shortCurveTolerance), out var triangles))
+                return false;
+            var edgeMap = BuildEdgeTriangleMap(triangles);
+            if (edgeMap.Values.Any(incident => incident.Count != 2))
+                return false;
+            var components = FindConnectedTriangleComponents(triangles.Count, edgeMap);
+
+            // A nested shell can be a cavity, not a second positive body. When that cannot be
+            // decided conservatively, retain the original mesh rather than filling the cavity.
+            var bounds = components.Select(component => GetMeshComponentBounds(triangles, component)).ToList();
+            for (int i = 0; i < bounds.Count; i++)
+                for (int j = 0; j < bounds.Count; j++)
+                    if (i != j && MayContainShell(bounds[i], bounds[j]))
+                        return false;
+
+            foreach (var component in components)
+            {
+                if (!TryBuildSolidFromComponent(triangles, component, edgeMap, shortCurveTolerance, out Solid body, out _, requireComplete: true)
+                    || !SelectedGeometryPart.HasPositiveVolume(body))
+                    return false; // Never drop one failed component and report success.
+                solids.Add(body);
+            }
+            return true;
+        }
+
+        private static bool TryReadSelectedMeshTriangles(Mesh mesh, double weldTolerance, out List<MeshTriangleInfo> triangles)
+        {
+            triangles = new List<MeshTriangleInfo>(mesh.NumTriangles);
+            var verticesByWeldKey = new Dictionary<MeshVertexKey, uint>();
+            var faces = new HashSet<MeshTriangleSetKey>();
+
+            bool RegisterVertex(uint index, XYZ point)
+            {
+                var weldKey = MeshVertexKey.FromXyz(point, weldTolerance);
+                if (verticesByWeldKey.TryGetValue(weldKey, out uint other))
+                    return other == index;
+                verticesByWeldKey.Add(weldKey, index);
+                return true;
+            }
+
+            // Use source topology, not welded topology. Reject any weld collision instead of
+            // moving vertices, connecting different shells, or dropping a triangle to make a solid.
+            for (int i = 0; i < mesh.NumTriangles; i++)
+            {
+                MeshTriangle triangle = mesh.get_Triangle(i);
+                uint ai = triangle.get_Index(0), bi = triangle.get_Index(1), ci = triangle.get_Index(2);
+                XYZ a = triangle.get_Vertex(0), b = triangle.get_Vertex(1), c = triangle.get_Vertex(2);
+                var ak = new MeshVertexKey(ai, 0, 0);
+                var bk = new MeshVertexKey(bi, 0, 0);
+                var ck = new MeshVertexKey(ci, 0, 0);
+                double area = GetTriangleArea(a, b, c);
+                if (!double.IsFinite(area) || area <= 0 || !faces.Add(MeshTriangleSetKey.Create(ak, bk, ck))
+                    || !RegisterVertex(ai, a) || !RegisterVertex(bi, b) || !RegisterVertex(ci, c))
+                    return false;
+                triangles.Add(new MeshTriangleInfo(ak, bk, ck, a, b, c));
+            }
+            return triangles.Count > 0;
+        }
+
+        private static (XYZ Min, XYZ Max) GetMeshComponentBounds(List<MeshTriangleInfo> triangles, List<int> component)
+        {
+            double minX = double.PositiveInfinity, minY = minX, minZ = minX;
+            double maxX = double.NegativeInfinity, maxY = maxX, maxZ = maxX;
+            foreach (int i in component)
+            {
+                var triangle = triangles[i];
+                foreach (XYZ vertex in new[] { triangle.A, triangle.B, triangle.C })
+                {
+                    minX = Math.Min(minX, vertex.X); minY = Math.Min(minY, vertex.Y); minZ = Math.Min(minZ, vertex.Z);
+                    maxX = Math.Max(maxX, vertex.X); maxY = Math.Max(maxY, vertex.Y); maxZ = Math.Max(maxZ, vertex.Z);
+                }
+            }
+            return (new XYZ(minX, minY, minZ), new XYZ(maxX, maxY, maxZ));
+        }
+
+        private static bool MayContainShell((XYZ Min, XYZ Max) outer, (XYZ Min, XYZ Max) inner) =>
+            outer.Min.X <= inner.Min.X && outer.Min.Y <= inner.Min.Y && outer.Min.Z <= inner.Min.Z &&
+            outer.Max.X >= inner.Max.X && outer.Max.Y >= inner.Max.Y && outer.Max.Z >= inner.Max.Z;
 
         internal static bool TryConvertMeshesToSolid(IEnumerable<Mesh> meshes, double shortCurveTolerance, out Solid solid, out string failureReason)
         {
@@ -656,7 +770,7 @@ namespace BIMassist.Core
             return components;
         }
 
-        private static bool TryBuildSolidFromComponent(List<MeshTriangleInfo> triangles, List<int> component, Dictionary<MeshEdgeKey, List<int>> edgeToTriangles, double shortCurveTolerance, out Solid solid, out string reason)
+        private static bool TryBuildSolidFromComponent(List<MeshTriangleInfo> triangles, List<int> component, Dictionary<MeshEdgeKey, List<int>> edgeToTriangles, double shortCurveTolerance, out Solid solid, out string reason, bool requireComplete = false)
         {
             solid = null;
             reason = string.Empty;
@@ -734,6 +848,7 @@ namespace BIMassist.Core
                 }
             }
 
+            XYZ componentCenter = GetComponentCenter(triangles, component);
             double signedVolume = 0;
             foreach (int triIndex in component)
             {
@@ -742,7 +857,26 @@ namespace BIMassist.Core
                 XYZ a = vertices[0];
                 XYZ b = vertices[1];
                 XYZ c = vertices[2];
+                if (requireComplete)
+                {
+                    a -= componentCenter;
+                    b -= componentCenter;
+                    c -= componentCenter;
+                }
                 signedVolume += a.DotProduct(b.CrossProduct(c)) / 6.0;
+            }
+
+            if (requireComplete && (!double.IsFinite(signedVolume) || signedVolume == 0))
+            {
+                reason = "Die Mesh-Komponente hat kein gültiges eingeschlossenes Volumen.";
+                return false;
+            }
+
+            bool MatchesSourceShell(Solid candidate)
+            {
+                double sourceVolume = Math.Abs(signedVolume);
+                return candidate != null && candidate.Faces.Size == component.Count
+                    && Math.Abs(candidate.Volume - sourceVolume) <= sourceVolume * 1e-6;
             }
 
             bool invertAll = signedVolume < 0;
@@ -751,7 +885,6 @@ namespace BIMassist.Core
             int shortEdgeTriangles = 0;
             int tinyAreaTriangles = 0;
             double minObservedEdgeLength = double.MaxValue;
-            XYZ componentCenter = GetComponentCenter(triangles, component);
 
             foreach (int triIndex in component)
             {
@@ -803,10 +936,21 @@ namespace BIMassist.Core
                     var tessFace = new TessellatedFace(prepared, ElementId.InvalidElementId);
                     if (builder.DoesFaceHaveEnoughLoopsAndVertices(tessFace))
                         builder.AddFace(tessFace);
+                    else if (requireComplete)
+                        return false;
                 }
 
                 builder.CloseConnectedFaceSet();
                 builder.Build();
+                if (requireComplete)
+                {
+                    using var result = builder.GetBuildResult();
+                    if (result.HasInvalidData || result.GetGeometricalObjects() is not [Solid complete])
+                        return false;
+                    builtSolid = RestoreSolidToOriginalSpace(complete, componentCenter, activeScaleFactor);
+                    return MatchesSourceShell(builtSolid);
+                }
+
                 builtSolid = builder.GetBuildResult().GetGeometricalObjects().OfType<Solid>().FirstOrDefault(s => s.Volume > 0);
                 if (builtSolid == null)
                     return false;
@@ -846,7 +990,8 @@ namespace BIMassist.Core
                 new { Invert = !invertAll, FaceReversed = true, Name = "invertierte Orientierung + FaceReversed" }
             })
             {
-                if (TryBuildSolidWithBRepBuilder(triangles, component, orientation, attempt.Invert, attempt.FaceReversed, shortCurveTolerance, brepScaleFactor, out solid, out string brepReason))
+                if (TryBuildSolidWithBRepBuilder(triangles, component, orientation, attempt.Invert, attempt.FaceReversed, shortCurveTolerance, brepScaleFactor, out solid, out string brepReason,
+                    requireComplete ? MatchesSourceShell : null))
                     return true;
 
                 brepErrors.Add($"{attempt.Name}: {brepReason}");
@@ -861,7 +1006,7 @@ namespace BIMassist.Core
             return false;
         }
 
-        private static bool TryBuildSolidWithBRepBuilder(List<MeshTriangleInfo> triangles, List<int> component, Dictionary<int, bool> orientation, bool invertAll, bool faceReversed, double shortCurveTolerance, double scaleFactor, out Solid solid, out string reason)
+        private static bool TryBuildSolidWithBRepBuilder(List<MeshTriangleInfo> triangles, List<int> component, Dictionary<int, bool> orientation, bool invertAll, bool faceReversed, double shortCurveTolerance, double scaleFactor, out Solid solid, out string reason, Func<Solid, bool>? matchesSourceShell)
         {
             solid = null;
             reason = string.Empty;
@@ -953,6 +1098,12 @@ namespace BIMassist.Core
                     return false;
                 }
 
+                if (matchesSourceShell != null && addedFaces != component.Count)
+                {
+                    reason = "BRepBuilder-Fallback konnte nicht alle Mesh-Dreiecke übernehmen.";
+                    return false;
+                }
+
                 var outcome = brep.Finish();
                 if (outcome != BRepBuilderOutcome.Success)
                 {
@@ -968,6 +1119,11 @@ namespace BIMassist.Core
                 }
 
                 solid = RestoreSolidToOriginalSpace(solid, componentCenter, scaleFactor);
+                if (matchesSourceShell != null && !matchesSourceShell(solid))
+                {
+                    reason = "BRepBuilder-Fallback hat die Mesh-Komponente verändert.";
+                    return false;
+                }
                 return solid != null && solid.Volume > 0;
             }
             catch (Exception ex)
@@ -981,12 +1137,14 @@ namespace BIMassist.Core
         /// Liefert alle Geometrieobjekte (Solids, Meshes, Instanzen und Sub-Komponenten) eines Elements rekursiv zurück.
         /// NEU: Geht auch beliebig tief in verschachtelte GeometryInstance (z.B. Blockreferenzen aus CAD).
         /// </summary>
-        internal static List<GeometryObject> GetAllGeometryObjects(Element element, Options opt)
+        internal static List<GeometryObject> GetAllGeometryObjects(Element element, Options opt, HashSet<ElementId>? visited = null)
         {
             List<GeometryObject> geometryObjects = new List<GeometryObject>();
+            if (visited != null && !visited.Add(element.Id))
+                return geometryObjects;
             GeometryElement geometryElement = element.get_Geometry(opt);
 
-            if (geometryElement == null)
+            if (geometryElement == null && visited == null)
                 return geometryObjects;
 
             // --- LOKALE rekursive Funktion, damit du beliebig tief in GeometryInstances (Blocks) gehst ---
@@ -1010,7 +1168,8 @@ namespace BIMassist.Core
                 }
             }
 
-            ExtractRecursive(geometryElement);
+            if (geometryElement != null)
+                ExtractRecursive(geometryElement);
 
             // Zusätzlich: Für FamilyInstance auch Sub-Komponenten rekursiv durchsuchen (wie gehabt)
             if (element is FamilyInstance famInst)
@@ -1019,7 +1178,7 @@ namespace BIMassist.Core
                 {
                     Element subComponent = element.Document.GetElement(subComponentId);
                     if (subComponent != null)
-                        geometryObjects.AddRange(GetAllGeometryObjects(subComponent, opt));
+                        geometryObjects.AddRange(GetAllGeometryObjects(subComponent, opt, visited));
                 }
             }
 
@@ -1074,43 +1233,10 @@ namespace BIMassist.Core
         /// </summary>
         internal static void CreateNewFamily(UIApplication uiapp, Document dc, IList<GeometryObject> geos, string famName, XYZ position = null)
         {
-            // Standard-Vorlagendatei für Familien bestimmen
-            string templatePath = Properties.Settings.Default.PfadVorlageAllgemeineFamilie;
-            if (string.IsNullOrEmpty(templatePath))
-                templatePath = uiapp.Application.FamilyTemplatePath + "\\Allgemeine Familie.rft";
-
-            Document familyDoc = null;
+            Document? familyDoc = OpenGeometryFamilyTemplate(uiapp);
+            if (familyDoc == null)
+                return;
             Family family;
-
-            // Vorlagen-Datei laden/auswählen falls nicht vorhanden
-            while (familyDoc == null)
-            {
-                try
-                {
-                    familyDoc = uiapp.Application.NewFamilyDocument(templatePath);
-                }
-                catch
-                {
-                    Autodesk.Revit.UI.TaskDialog.Show("Fehler", "Vorlagendatei 'Allgemeine Familie.rft' konnte nicht gefunden werden. Bitte wählen Sie die Datei aus.");
-
-                    Microsoft.Win32.OpenFileDialog openFileDialog = new Microsoft.Win32.OpenFileDialog()
-                    {
-                        Filter = "Revit-Familienvorlage (*.rft)|*.rft|Alle Dateien (*.*)|*.*",
-                        FilterIndex = 1,
-                        DefaultExt = ".rft",
-                        CheckFileExists = true,
-                        InitialDirectory = uiapp.Application.FamilyTemplatePath
-                    };
-                    if (openFileDialog.ShowDialog() == true)
-                    {
-                        templatePath = openFileDialog.FileName;
-                        Properties.Settings.Default.PfadVorlageAllgemeineFamilie = templatePath;
-                        Properties.Settings.Default.Save();
-                    }
-                    else
-                        return; // Abbruch durch Nutzer
-                }
-            }
 
             // Geometrien einfügen
             FamilyManager fammanage = familyDoc.FamilyManager;
@@ -1172,6 +1298,40 @@ namespace BIMassist.Core
             {
                 Autodesk.Revit.UI.TaskDialog.Show("Hinweis", "Familie wurde erstellt. Instanziierung im Familien-Dokument ist nicht möglich.");
             }
+        }
+
+        private static Document? OpenGeometryFamilyTemplate(UIApplication uiapp)
+        {
+            string templatePath = Properties.Settings.Default.PfadVorlageAllgemeineFamilie;
+            if (string.IsNullOrEmpty(templatePath))
+                templatePath = uiapp.Application.FamilyTemplatePath + "\\Allgemeine Familie.rft";
+
+            Document? familyDoc = null;
+            while (familyDoc == null)
+            {
+                try
+                {
+                    familyDoc = uiapp.Application.NewFamilyDocument(templatePath);
+                }
+                catch
+                {
+                    TaskDialog.Show("Fehler", "Vorlagendatei 'Allgemeine Familie.rft' konnte nicht gefunden werden. Bitte wählen Sie die Datei aus.");
+                    Microsoft.Win32.OpenFileDialog openFileDialog = new Microsoft.Win32.OpenFileDialog()
+                    {
+                        Filter = "Revit-Familienvorlage (*.rft)|*.rft|Alle Dateien (*.*)|*.*",
+                        FilterIndex = 1,
+                        DefaultExt = ".rft",
+                        CheckFileExists = true,
+                        InitialDirectory = uiapp.Application.FamilyTemplatePath
+                    };
+                    if (openFileDialog.ShowDialog() != true)
+                        return null;
+                    templatePath = openFileDialog.FileName;
+                    Properties.Settings.Default.PfadVorlageAllgemeineFamilie = templatePath;
+                    Properties.Settings.Default.Save();
+                }
+            }
+            return familyDoc;
         }
 
         /// <summary>

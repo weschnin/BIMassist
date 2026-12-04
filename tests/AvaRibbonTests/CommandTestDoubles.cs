@@ -7,6 +7,7 @@ namespace Autodesk.Revit.DB
         public bool IsValidObject { get; set; } = true;
         public bool IsFamilyDocument { get; init; }
         public bool IsLinked { get; init; }
+        public string PathName { get; } = Path.Combine(Path.GetTempPath(), $"BIMassist-project-{identity}.rvt");
         private int Identity { get; } = identity;
         public override bool Equals(object? other) => other is Document document && Identity == document.Identity;
         public override int GetHashCode() => Identity;
@@ -101,7 +102,8 @@ namespace BIMassist.Ava.Views
     {
         public AvaTemplateWindow() { }
         public AvaTemplateWindow(IReadOnlyList<string> manualUnitChoices) { }
-        public Func<string?>? BgkManagerCatalogPathProvider { get; set; }
+        internal bool BgkManagerTransferEnabled { get; set; }
+        internal Action<string, string?[]>? PostBgkManagerTransfer { get; set; }
         internal bool TakeoffNavigationEnabled { get; set; }
         internal Action? PostTakeoffNavigation { get; set; }
         internal bool IsVisible { get; set; }
@@ -155,6 +157,21 @@ namespace BIMassist.Ava.Revit
 }
 namespace BIMassist.Commands
 {
+    internal static class BGKManagerCommandStartup
+    {
+        internal static Func<Func<bool>, bool>? ConfirmTransfer { get; set; }
+        internal static List<string> TransferredXml { get; } = [];
+        internal static string?[] TransferredProtectedPaths { get; private set; } = [];
+        internal static bool TransferCatalog(Autodesk.Revit.UI.UIApplication application, string xml, string?[] paths, Func<bool> isCurrent)
+        {
+            if (!Autodesk.Revit.UI.ExternalEvent.InCallback || !isCurrent())
+                throw new InvalidOperationException("Transfer ran outside the original Revit context.");
+            if (ConfirmTransfer?.Invoke(isCurrent) == false) return false;
+            TransferredProtectedPaths = paths;
+            TransferredXml.Add(xml);
+            return true;
+        }
+    }
     internal static class AvaQuantityTakeoffCommand
     {
         internal static int OpenCalls { get; private set; }

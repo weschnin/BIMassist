@@ -105,10 +105,11 @@ internal static class Program
                 && duplicate.Conditions.Single().Number == 200
                 && duplicate.Positions.Single(p => p.LvItemId == "length").Quantity?.Expression == "2 * AVA_Laenge + 0.5",
                 "Duplicating a rule did not preserve its conditions/quantities with independent IDs");
-            var group = new MappingEditorWindow(t, rule); group.UpsertPosition(second);
+            var group = new MappingEditorWindow(t, rule);
             Check(((TabControl)((DockPanel)group.Content).Children.OfType<TabControl>().Single()).SelectedIndex == 2
                 && Field<DataGrid>(group, "positions").SelectedIndex == 0,
                 "Opening an existing mapping must focus its assigned positions and select the first one");
+            group.UpsertPosition(second);
             Check(group.BuildRule().Positions.Count == 2 && rule.Positions.Count == 1, "child add mutates original/loses sibling");
             var change = TemplateJson.Copy(second); change.Quantity!.Expression = "3 * AVA_Laenge"; group.UpsertPosition(change);
             Check(group.BuildRule().Positions.Count == 2 && group.BuildRule().Positions[1].Id == second.Id, "child edit duplicates identity");
@@ -125,7 +126,7 @@ internal static class Program
             var newAssignment = new MappingEditorWindow(t, null);
             var assignmentRoot = (TreeViewItem)Field<TreeView>(newAssignment, "bgk").Items[0];
             ((TreeViewItem)assignmentRoot.Items[0]).IsSelected = true;
-            newAssignment.AddPositions(["pieces"]);
+            newAssignment.UpsertPosition(new MappingPosition { LvItemId = "pieces" });
             Check(newAssignment.BuildRule().BgkKey == "44-40" && newAssignment.BuildRule().TypeNumber == "110",
                 "Selecting a type in the hierarchical BGK tree did not populate the new assignment");
             newAssignment.Close();
@@ -258,17 +259,7 @@ internal static class Program
             Check(filteredPicker.SetNodeChecked(filteredTopTitle, true) && filteredConfirmationCount == 2,
                 "Filtering the LV caused title selection to omit hidden descendant positions");
             Check(CatalogTreeModel.GetPositionIds(nestedTitle).SequenceEqual(new[] { "nested" }), "Nested title descendant selection is incorrect");
-            var bulk = new MappingEditorWindow(t, rule);
-            Check(bulk.AddPositions(new[] { "pieces", "length", "nested", "length" }) == 2
-                && bulk.BuildRule().Positions.Count == 3
-                && bulk.BuildRule().Positions.Single(p => p.LvItemId == "pieces").Quantity?.Kind == QuantityKind.Constant,
-                "Bulk position add duplicated existing selections or changed existing quantities");
-            bulk.Close();
-            var mainBulk = AvaTemplateWindow.AddSelectedPositions(rule,
-                new[] { "pieces", "length", "nested", "length", "not-in-catalog" }, t.LvCatalog.Entries.Select(entry => entry.Id));
-            Check(mainBulk.Positions.Count == 3 && rule.Positions.Count == 1
-                && mainBulk.Positions.Single(p => p.LvItemId == "pieces").Quantity?.Kind == QuantityKind.Constant,
-                "Main-window bulk add duplicated LV positions, mutated the source rule, or changed an existing quantity");
+
             var temp = Path.Combine(Path.GetTempPath(), "ava-group-ui-" + Guid.NewGuid() + ".json");
             try
             {
@@ -352,16 +343,18 @@ internal static class Program
                     "editing BGK descriptions did not refresh mapped labels while preserving the existing mapping and its positions");
                 var catalogTree = (TreeView)main.FindName("CatalogTree");
                 editorTabs.SelectedIndex = Array.FindIndex(headers, h => h!.Contains("BGK-Katalog", StringComparison.Ordinal)); Layout(main);
-                var bgkActions = ((DockPanel)editorTabs.SelectedContent).Children.OfType<WrapPanel>().First().Children.OfType<Button>().Select(button => button.Content?.ToString()).ToArray();
-                Check(new[] { "BGK hinzufügen…", "BGK bearbeiten…", "BGK / Typ entfernen…", "BGK-Manager-XML exportieren…" }.All(label => bgkActions.Contains(label))
+                var bgkActions = ((DockPanel)editorTabs.SelectedContent).Children.OfType<WrapPanel>().SelectMany(panel => panel.Children.OfType<Button>()).Select(button => button.Content?.ToString()).ToArray();
+                Check(new[] { "BGK hinzufügen…", "BGK bearbeiten…", "BGK / Typ entfernen…", "BGK-Katalog in Revit BGK-Manager übertragen", "BGK-Katalog extern speichern" }.All(label => bgkActions.Contains(label))
+                    && !bgkActions.Contains("BGK-Manager-XML exportieren…")
                     && !bgkActions.Contains("AVA-JSON-Vorlage mit BGK-Katalog exportieren…"),
-                    "BGK catalog should provide only its XML export; full JSON export belongs in the main toolbar");
+                    "BGK must provide independent manager transfer and external save; full JSON export belongs in the main toolbar");
                 Check(((TreeViewItem)catalogTree.Items[0]).Items.Count == 1, "BGK catalog is not displayed as a hierarchy");
                 var bgkRoot = (TreeViewItem)catalogTree.Items[0]; var bgkType = (TreeViewItem)bgkRoot.Items[0];
+                Check(bgkRoot.IsExpanded && !bgkType.IsExpanded, "BGK catalog must initially expose its first level without expanding it");
                 bgkType.IsExpanded = false; ((Button)main.FindName("BgkCatalogExpandAll")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(bgkType.IsExpanded, "BGK expand-all did not expand types");
                 ((Button)main.FindName("BgkCatalogCollapseAll")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(!bgkType.IsExpanded, "BGK collapse-all did not collapse types");
+                Check(bgkRoot.IsExpanded && !bgkType.IsExpanded, "BGK collapse-all did not restore the first-level view");
                 editorTabs.SelectedIndex = Array.FindIndex(headers, h => h!.Contains("LV-Katalog", StringComparison.Ordinal)); Layout(main);
                                 var mainLvTree = (TreeView)main.FindName("LvCatalogTree");
                                                 var lvRoot = (TreeViewItem)mainLvTree.Items[0];

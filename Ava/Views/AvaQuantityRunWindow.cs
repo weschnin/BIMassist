@@ -66,12 +66,11 @@ internal sealed class AvaQuantityRunWindow : Window
         Title = "Mengenermittlung";
         Width = 1560;
         Height = 760;
-        MinWidth = 900;
+        MinWidth = 1140;
         MinHeight = 500;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var layout = new Grid { Margin = new Thickness(12) };
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -92,10 +91,11 @@ internal sealed class AvaQuantityRunWindow : Window
         Grid.SetRow(heading, 0);
         layout.Children.Add(heading);
 
-        var toolbar = new WrapPanel { Margin = new Thickness(0, 0, 0, 8), VerticalAlignment = VerticalAlignment.Center };
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         toolbar.Children.Add(new TextBlock { Text = "Gruppierung:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
-        groupingSelector = new ComboBox { MinWidth = 230, MinHeight = 28, Margin = new Thickness(0, 0, 12, 0), DisplayMemberPath = "DisplayName",
-            IsEnabled = true };
+        groupingSelector = new ComboBox { Width = 160, MinHeight = 28, Margin = new Thickness(0, 0, 12, 0),
+            VerticalAlignment = VerticalAlignment.Center, DisplayMemberPath = "DisplayName" };
+        groupingSelector.SetBinding(ToolTipProperty, new Binding("SelectedItem.DisplayName") { Source = groupingSelector });
 
         groupingSelector.SelectionChanged += (_, _) =>
         {
@@ -108,40 +108,40 @@ internal sealed class AvaQuantityRunWindow : Window
         };
         toolbar.Children.Add(groupingSelector);
 
-        visibleOnly = new CheckBox { Content = "Nur sichtbare Elemente berücksichtigen", VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0), IsThreeState = false, IsChecked = run.VisibleOnly };
+        visibleOnly = new CheckBox { Content = "Nur sichtbare Elemente", VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "Bei der Neuberechnung nur sichtbare Elemente der aktiven Ansicht berücksichtigen.",
+            Margin = new Thickness(0, 0, 8, 0), IsThreeState = false, IsChecked = run.VisibleOnly };
 
-        var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true), 112);
-        var selectButton = Button("Selektieren", () => ApplySelection(false), 100);
-        var isolateButton = Button("Isolieren", () => ApplySelection(true), 100);
-        var markSelectionButton = Button("Revit-Auswahl in Tabelle markieren", () => postReadSelection?.Invoke(), 210);
+        var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true), 100);
+        var selectButton = Button("Selektieren", () => ApplySelection(false), 80);
+        var isolateButton = Button("Isolieren", () => ApplySelection(true), 70);
+        var markSelectionButton = Button("Revit-Auswahl markieren", () => postReadSelection?.Invoke(), 150);
         markSelectionButton.IsEnabled = selectionActionsEnabled && postReadSelection != null;
         markSelectionButton.ToolTip = "Markiert alle passenden, nicht ausgefilterten Zeilen. Die Revit-Auswahl und -Ansicht bleiben unverändert.";
         var x31Button = Button("X31 exportieren", this.postX31, 120);
         x31Button.ToolTip = "Die X31-Bemerkung enthält die unveränderte Revit-ElementID (maximal neun Ziffern).";
         var x82Button = Button("X82 exportieren", this.postX82, 120);
         x82Button.ToolTip = "Ermittelte LV-Positionen und Mengen als X82 ohne eingebettetes Aufmaß exportieren.";
-        var selectMissing = Button("Fehlende selektieren", () => postMissing?.Invoke(false), 145);
-        var isolateMissing = Button("Fehlende isolieren", () => postMissing?.Invoke(true), 140);
+        var selectMissing = Button("Fehlende selektieren", () => postMissing?.Invoke(false), 120);
+        var isolateMissing = Button("Fehlende isolieren", () => postMissing?.Invoke(true), 110);
         selectMissing.ToolTip = missingExplanation;
         isolateMissing.ToolTip = missingExplanation;
         selectMissing.IsEnabled = selectionActionsEnabled && postMissing != null;
         isolateMissing.IsEnabled = selectionActionsEnabled && postMissing != null;
+        toolbar.Children.Add(visibleOnly);
         toolbar.Children.Add(recalculateButton);
         toolbar.Children.Add(selectButton);
         toolbar.Children.Add(isolateButton);
         toolbar.Children.Add(markSelectionButton);
         toolbar.Children.Add(selectMissing);
         toolbar.Children.Add(isolateMissing);
-        toolbar.Children.Add(visibleOnly);
         clearFiltersButton = Button("Filter zurücksetzen", ClearFilters, 120);
         clearFiltersButton.IsEnabled = false;
-        toolbar.Children.Add(clearFiltersButton);
-        if (openTemplate != null)
-            toolbar.Children.Add(Button("AVA-Vorlage öffnen", openTemplate, 150));
-        var exports = new WrapPanel { Margin = new Thickness(0, 0, 0, 8), VerticalAlignment = VerticalAlignment.Center };
-        exports.Children.Add(x31Button);
-        exports.Children.Add(x82Button);
+        var files = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+        files.Children.Add(clearFiltersButton);
+        files.Children.Add(ToolbarLabel("Exportieren:"));
+        files.Children.Add(x31Button);
+        files.Children.Add(x82Button);
         var excelButton = Button("Excel exportieren", () =>
         {
             var table = CaptureTable();
@@ -150,7 +150,7 @@ internal sealed class AvaQuantityRunWindow : Window
             postExcel?.Invoke(table);
         }, 120);
         excelButton.IsEnabled = postExcel != null;
-        exports.Children.Add(excelButton);
+        files.Children.Add(excelButton);
         if (!actionsEnabled)
         {
             recalculateButton.IsEnabled = false;
@@ -166,19 +166,19 @@ internal sealed class AvaQuantityRunWindow : Window
         }
         Grid.SetRow(toolbar, 1);
         layout.Children.Add(toolbar);
-        Grid.SetRow(exports, 2);
-        layout.Children.Add(exports);
-
-        var viewers = new WrapPanel { Margin = new Thickness(0, 0, 0, 8), VerticalAlignment = VerticalAlignment.Center };
-        viewers.Children.Add(new TextBlock { Text = "Dateiansicht (schreibgeschützt):", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
-        var x31Viewer = Button("X31 Viewer", () => openX31Viewer?.Invoke(), 110);
-        var x82Viewer = Button("X82 Viewer", () => openX82Viewer?.Invoke(), 110);
+        files.Children.Add(ToolbarLabel("Öffnen:"));
+        var x31Viewer = Button("X31 Viewer", () => openX31Viewer?.Invoke(), 90);
+        var x82Viewer = Button("X82 Viewer", () => openX82Viewer?.Invoke(), 90);
         x31Viewer.IsEnabled = openX31Viewer != null;
         x82Viewer.IsEnabled = openX82Viewer != null;
         x31Viewer.ToolTip = "X31-Datei ohne Modellprüfung öffnen; keine Zeilenauswahl erforderlich.";
         x82Viewer.ToolTip = "X82-Datei im bestehenden LV-Viewer öffnen; keine Zeilenauswahl erforderlich.";
-        viewers.Children.Add(x31Viewer); viewers.Children.Add(x82Viewer);
-        Grid.SetRow(viewers, 3); layout.Children.Add(viewers);
+        files.Children.Add(x31Viewer);
+        files.Children.Add(x82Viewer);
+        if (openTemplate != null)
+            files.Children.Add(Button("AVA-Vorlage öffnen", openTemplate, 125));
+        Grid.SetRow(files, 2);
+        layout.Children.Add(files);
 
         grid = new QuantityGrid
         {
@@ -237,11 +237,11 @@ internal sealed class AvaQuantityRunWindow : Window
         rowsView.Filter = item => item is RunRow row && columnFilters.All(filter => filter.Value.Contains(FilterValue(row, filter.Key)));
         grid.ItemsSource = rowsView;
         grid.Sorting += SortColumn;
-        Grid.SetRow(grid, 4);
+        Grid.SetRow(grid, 3);
         layout.Children.Add(grid);
 
         status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
-        Grid.SetRow(status, 5);
+        Grid.SetRow(status, 4);
         layout.Children.Add(status);
         Content = layout;
         SetRun(run);
@@ -625,6 +625,11 @@ internal sealed class AvaQuantityRunWindow : Window
         button.Click += (_, _) => click();
         return button;
     }
+
+    private static TextBlock ToolbarLabel(string text) => new()
+    {
+        Text = text, Margin = new Thickness(8, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center
+    };
 
     private sealed record GroupingChoice(string DisplayName, GroupingParameterOption? Option, string GroupingProperty);
 

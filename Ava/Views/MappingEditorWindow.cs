@@ -17,7 +17,7 @@ internal sealed class MappingEditorWindow : Window
     private readonly W.TreeView bgk = new();
     private readonly W.Button bgkExpandAll;
     private readonly W.Button bgkCollapseAll;
-    private readonly HashSet<string> expandedBgkKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> bgkExpansion = new(StringComparer.Ordinal);
     private readonly W.ListBox conditions = new();
     private readonly W.DataGrid positions = new() { AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false, SelectionMode = W.DataGridSelectionMode.Single };
     private readonly W.TextBox bgkSearch = EditorUi.Input();
@@ -32,7 +32,7 @@ internal sealed class MappingEditorWindow : Window
         this.manualUnitChoices = manualUnitChoices ?? UnitCatalog.AllUnits;
         draft = existing == null ? new() : TemplateJson.Copy(existing);
         selectedBgkKey = draft.BgkKey; selectedTypeNumber = draft.TypeNumber;
-        foreach (var entry in template.BgkCatalog.Entries) expandedBgkKeys.Add("bgk:" + entry.Key);
+
         bgkExpandAll = EditorUi.Button("Alles aufklappen", () => ExpandBgk(true)); bgkExpandAll.Name = "BgkExpandAll";
         bgkCollapseAll = EditorUi.Button("Alles zuklappen", () => ExpandBgk(false)); bgkCollapseAll.Name = "BgkCollapseAll";
         Title = existing == null ? "AVA-Zuordnung hinzufügen" : "AVA-Zuordnung bearbeiten";
@@ -151,10 +151,12 @@ internal sealed class MappingEditorWindow : Window
         void EditPosition(bool edit)
         {
             var selected = positions.SelectedItem as PositionRow; if (edit && selected == null) return;
-            var dialog = new PositionEditorWindow(template, edit ? selected!.Position : null) { Owner = this };
+            var current = edit ? selected!.Position : null;
+            var unavailable = draft.Positions.Where(p => p.Id != current?.Id).Select(p => p.LvItemId).ToHashSet(StringComparer.Ordinal);
+            var dialog = new PositionEditorWindow(template, current, unavailable) { Owner = this };
             if (dialog.ShowDialog() == true && dialog.Result is { } result) UpsertPosition(result);
         }
-        positionButtons.Children.Add(EditorUi.Button("Leistungsposition(en) hinzufügen…", AddPositionsFromCatalog));
+        positionButtons.Children.Add(EditorUi.Button("Leistungsposition hinzufügen…", () => EditPosition(false)));
         positionButtons.Children.Add(EditorUi.Button("Position / Menge bearbeiten…", () => EditPosition(true)));
         positionButtons.Children.Add(EditorUi.Button("Position entfernen", () => { if (positions.SelectedItem is PositionRow row) RemovePosition(row.Position.Id); }));
         positions.MouseDoubleClick += (_, e) =>
@@ -179,39 +181,8 @@ internal sealed class MappingEditorWindow : Window
         int index = draft.Positions.FindIndex(p => p.Id == position.Id);
         if (index < 0) draft.Positions.Add(TemplateJson.Copy(position)); else draft.Positions[index] = TemplateJson.Copy(position);
         RefreshPositions();
-    }
-    internal int AddPositions(IEnumerable<string> lvItemIds)
-    {
-        var knownIds = template.EffectiveLvEntries.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
-        var existingIds = draft.Positions.Select(position => position.LvItemId).ToHashSet(StringComparer.Ordinal);
-        int added = 0;
-        foreach (var id in lvItemIds.Distinct(StringComparer.Ordinal))
-        {
-            if (!knownIds.Contains(id) || !existingIds.Add(id)) continue;
-            draft.Positions.Add(new MappingPosition { LvItemId = id });
-            added++;
-        }
-        if (added > 0) RefreshPositions();
-        return added;
-    }
-    private void AddPositionsFromCatalog()
-    {
-        var dialog = new LvPositionPickerWindow(template) { Owner = this };
-        if (dialog.ShowDialog() != true) return;
-        var existingIds = draft.Positions.Select(position => position.LvItemId).ToHashSet(StringComparer.Ordinal);
-        if (AddPositions(dialog.SelectedPositionIds) == 0) return;
-        var lvById = template.EffectiveLvEntries.ToDictionary(item => item.Id, StringComparer.Ordinal);
-        foreach (var added in draft.Positions.Where(position => !existingIds.Contains(position.LvItemId)).ToArray())
-        {
-            var lv = lvById[added.LvItemId];
-            // The default exists only in the editor until accepted; cancelling keeps this position unquantified.
-            var initial = new MappingPosition { Id = added.Id, LvItemId = added.LvItemId,
-                Quantity = new QuantitySource { Kind = QuantityKind.Constant, Source = null, ConstantValue = 1, Unit = lv.Unit } };
-            var editor = new PositionEditorWindow(template, initial) { Owner = this };
-            ((W.DockPanel)editor.Content).Children.OfType<W.TabControl>().Single().SelectedIndex = 1;
-            if (editor.ShowDialog() == true && editor.Result is { } result) UpsertPosition(result);
-            positions.SelectedItem = positions.Items.Cast<PositionRow>().Single(row => row.Position.Id == added.Id);
-        }
+        positions.SelectedItem = positions.Items.Cast<PositionRow>().Single(row => row.Position.Id == position.Id);
+        positions.ScrollIntoView(positions.SelectedItem);
     }
     internal void RemovePosition(Guid id) { draft.Positions.RemoveAll(p => p.Id == id); RefreshPositions(); }
     private void RefreshPositions()
@@ -240,17 +211,17 @@ internal sealed class MappingEditorWindow : Window
     {
         var nodes = CatalogTreeModel.BuildBgk(template, string.Join(" ", new[] { bgkSearch.Text, typeSearch.Text }.Where(x => !string.IsNullOrWhiteSpace(x))));
         bgk.Items.Clear();
-        W.TreeViewItem Create(CatalogTreeNode node)
+        W.TreeViewItem Create(CatalogTreeNode node, bool root)
         {
             var item = new W.TreeViewItem { Tag = node, Header = new W.TextBlock { Text = node.Label, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 },
-                IsExpanded = expandedBgkKeys.Contains(node.Key) };
+                IsExpanded = bgkExpansion.GetValueOrDefault(node.Key, root) };
             EditorUi.SelectTreeItemOnClick(item);
-            item.Expanded += (_, _) => expandedBgkKeys.Add(node.Key);
-            item.Collapsed += (_, _) => expandedBgkKeys.Remove(node.Key);
-            foreach (var child in node.Children) item.Items.Add(Create(child));
+            item.Expanded += (_, e) => { if (ReferenceEquals(e.OriginalSource, item)) bgkExpansion[node.Key] = true; };
+            item.Collapsed += (_, e) => { if (ReferenceEquals(e.OriginalSource, item)) bgkExpansion[node.Key] = false; };
+            foreach (var child in node.Children) item.Items.Add(Create(child, false));
             return item;
         }
-        foreach (var node in nodes) bgk.Items.Add(Create(node));
+        foreach (var node in nodes) bgk.Items.Add(Create(node, true));
         var selected = FindBgkNode(selectedBgkKey, selectedTypeNumber);
         if (selected != null) selected.IsSelected = true;
     }
@@ -274,9 +245,7 @@ internal sealed class MappingEditorWindow : Window
         {
             foreach (W.TreeViewItem item in parent.Items)
             {
-                item.IsExpanded = expand;
-                if (expand) expandedBgkKeys.Add(((CatalogTreeNode)item.Tag).Key);
-                else expandedBgkKeys.Remove(((CatalogTreeNode)item.Tag).Key);
+                item.IsExpanded = bgkExpansion[((CatalogTreeNode)item.Tag).Key] = expand || ReferenceEquals(bgk, parent);
                 Apply(item);
             }
         }

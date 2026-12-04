@@ -110,6 +110,8 @@ request.Dispatch(app);
 Check(request.DisposeCalls == 1 && editor.PostTakeoffNavigation == null && AvaQuantityTakeoffCommand.OpenCalls == 1,
     "An ordinary close must discard the queued click and release the event exactly once.");
 
+BgkTransferBoundaryTests.Run(app);
+
 editor = OpenEditor();
 request = ExternalEvent.LastCreated!;
 Post(editor);
@@ -139,6 +141,18 @@ string? root = AppContext.BaseDirectory;
 while (root != null && !File.Exists(Path.Combine(root, "App.cs"))) root = Directory.GetParent(root)?.FullName;
 if (root == null) throw new Exception("Repository root not found.");
 string ribbon = File.ReadAllText(Path.Combine(root, "App.cs"));
+var viewsGroup = Regex.Match(ribbon, @"new\s+PulldownButtonData\(\s*""Ansichten""\s*,\s*""Ansichten""\s*\)");
+Check(viewsGroup.Success, "The Ansichten pulldown is missing.");
+string viewsStart = Regex.Split(ribbon[(viewsGroup.Index + viewsGroup.Length)..], @"new\s+PulldownButtonData\(|panel\.AddSeparator\(")[0];
+var firstViewCommand = Regex.Match(viewsStart, @"new\s+PushButtonData\([^;]+?""(BIMassist\.Commands\.\w+)""");
+Check(firstViewCommand.Groups[1].Value == "BIMassist.Commands.RestoreSectionBoxCommand",
+    "Schnittbereich verwalten must be the first command in Ansichten.");
+var geometryGroup = Regex.Match(ribbon, @"new\s+PulldownButtonData\(\s*""Geometrien""\s*,\s*""Geometrien""\s*\)");
+Check(geometryGroup.Success, "The Geometrien pulldown is missing.");
+var geometryStart = Regex.Split(ribbon[(geometryGroup.Index + geometryGroup.Length)..], @"new\s+PulldownButtonData\(")[0];
+foreach (string commandName in new[] { "SplitWallLayersCommand", "SplitFloorLayersCommand" })
+    Check(Regex.Matches(geometryStart, @"new\s+PushButtonData\([^;]+?""BIMassist\.Commands\." + commandName + @"""\s*\)[^;]*;\s*pulldownGroup\.AddPushButton\(btnData\)").Count == 1,
+        $"Geometrien must register {commandName} exactly once.");
 int appShutdown = ribbon.IndexOf("public Result OnShutdown(", StringComparison.Ordinal);
 Check(appShutdown >= 0 && Regex.IsMatch(ribbon[appShutdown..],
     @"try\s*\{\s*AvaTemplateWindowHost\.CloseForShutdown\(\);\s*\}\s*catch\s*(\(Exception\s+\w+\)\s*)?\{[^}]*\}[\s\S]*?CloseModelessWindows\(\);"),

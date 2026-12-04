@@ -172,7 +172,7 @@ internal sealed class LvX82ViewerWindow : Window
 
     private static TreeViewItem BuildNode(ViewerNode node)
     {
-        var item = new TreeViewItem { IsExpanded = true };
+        var item = new TreeViewItem();
         if (node.Position is { } position)
         {
             item.Tag = position;

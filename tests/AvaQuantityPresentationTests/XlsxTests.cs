@@ -126,7 +126,7 @@ internal static class XlsxTests
             Reject<InvalidDataException>(() => AvaQuantityXlsxWriter.Save(nonexistent, table));
             Equal(false, File.Exists(nonexistent));
         }
-        Equal(0, Directory.GetFiles(Output, ".ava-quantity-*.tmp").Length);
+        Equal(0, Directory.GetFiles(Output, ".ava-export-*.tmp").Length);
     }
 
     private static void FailureSafety()
@@ -139,9 +139,9 @@ internal static class XlsxTests
         var directory = Path.Combine(Output, "directory.xlsx");
         Directory.CreateDirectory(directory);
         try { AvaQuantityXlsxWriter.Save(directory, Sample()); throw new Exception("Expected filesystem failure"); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { }
         Equal(true, Directory.Exists(directory));
-        Equal(0, Directory.GetFiles(Output, ".ava-quantity-*.tmp").Length);
+        Equal(0, Directory.GetFiles(Output, ".ava-export-*.tmp").Length);
     }
 
     private static void ScalarTypes()

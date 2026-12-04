@@ -87,7 +87,9 @@ internal static class Program
                     // The production position dialog is intentionally internal; test the real
                     // artifact without widening its API merely for the external smoke harness.
                     var positionType = typeof(AvaTemplateWindow).Assembly.GetType("BIMassist.Ava.Views.PositionEditorWindow", throwOnError: true)!;
-                    var position = (Window)Activator.CreateInstance(positionType, roundtrip, roundtrip.Mappings[0].Positions[0])!;
+                    // Reflection does not supply optional constructor arguments. An existing
+                    // position is edited without the add workflow's already-assigned exclusions.
+                    var position = (Window)Activator.CreateInstance(positionType, roundtrip, roundtrip.Mappings[0].Positions[0], null)!;
                     try { Require(((MappingPosition)positionType.GetMethod("BuildPosition", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(position, null)!).Quantity!.ConstantValue == 1, "WPF quantity edit changed value"); }
                     finally { position.Close(); }
                 }

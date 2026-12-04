@@ -187,8 +187,8 @@ internal static class Program
         try
         {
             var runLayout = (Grid)runWindow.Content;
-            var runToolbar = runLayout.Children.OfType<WrapPanel>().OrderBy(Grid.GetRow).First();
-            var runButtons = runLayout.Children.OfType<WrapPanel>().SelectMany(panel => panel.Children.OfType<Button>())
+            var runToolbar = QuantityRunWindowTests.Toolbars(runWindow).OrderBy(Grid.GetRow).First();
+            var runButtons = QuantityRunWindowTests.Toolbars(runWindow).SelectMany(panel => panel.Children.OfType<Button>())
                 .ToDictionary(button => button.Content?.ToString() ?? string.Empty);
             var grouping = runToolbar.Children.OfType<ComboBox>().Single(combo => combo.DisplayMemberPath == "DisplayName");
             Check(grouping.IsEnabled, "Saved-run grouping must be selectable without another Revit transaction.");
@@ -212,7 +212,7 @@ internal static class Program
                 "Isolate must be a separate action using the selected row's Revit IDs.");
             runWindow.Show();
             runWindow.UpdateLayout();
-            Check(runLayout.Children.OfType<WrapPanel>().OrderBy(Grid.GetRow).ElementAt(1).Children.OfType<ComboBox>().Count() == 0,
+            Check(QuantityRunWindowTests.Toolbars(runWindow).OrderBy(Grid.GetRow).ElementAt(1).Children.OfType<ComboBox>().Count() == 0,
                 "The X31 export toolbar must not offer an identity choice, even with default legacy settings.");
             runButtons["X31 exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(requestedX31, "X31 must post through its independent callback without an identity argument.");
@@ -226,7 +226,7 @@ internal static class Program
         try
         {
             var layout = (Grid)calculatingWindow.Content;
-            var toolbar = layout.Children.OfType<WrapPanel>().OrderBy(Grid.GetRow).First();
+            var toolbar = QuantityRunWindowTests.Toolbars(calculatingWindow).OrderBy(Grid.GetRow).First();
             var visibility = toolbar.Children.OfType<CheckBox>().Single();
             visibility.IsChecked = true;
             var calculate = toolbar.Children.OfType<Button>().Single(button => Equals(button.Content, "Neu berechnen"));
@@ -236,7 +236,7 @@ internal static class Program
             var refreshed = savedRun with { ProjectTitle = "Aktualisiertes Projekt", CreatedUtc = savedRun.CreatedUtc.AddMinutes(1),
                 Records = [runRecord with { GroupingParameter = "", GroupingValue = "", Result = 9m }] };
             calculatingWindow.SetRun(refreshed);
-            var heading = layout.Children.OfType<StackPanel>().Single();
+            var heading = layout.Children.OfType<StackPanel>().Single(panel => Grid.GetRow(panel) == 0);
             Check(heading.Children.OfType<TextBlock>().Any(text => text.Text.Contains("Aktualisiertes Projekt")),
                 "Refreshing a calculated run must also update project and timestamp metadata.");
             var selector = toolbar.Children.OfType<ComboBox>().Single(combo => combo.DisplayMemberPath == "DisplayName");
@@ -252,7 +252,7 @@ internal static class Program
         try
         {
             var layout = (Grid)snapshotWindow.Content;
-            var toolbar = layout.Children.OfType<WrapPanel>().OrderBy(Grid.GetRow).First();
+            var toolbar = QuantityRunWindowTests.Toolbars(snapshotWindow).OrderBy(Grid.GetRow).First();
             var selector = toolbar.Children.OfType<ComboBox>().Single(combo => combo.DisplayMemberPath == "DisplayName");
             var grid = layout.Children.OfType<DataGrid>().Single();
             Check(selector.Items.Count == 5, "Every captured grouping parameter must be offered without querying the live document.");
@@ -311,7 +311,7 @@ internal static class Program
         Check(measuredX31.IndexOf("CreateExportPicker(", StringComparison.Ordinal) >
                 measuredX31.IndexOf("X31Writer.RevitIdForMeasuredRemark(record.RevitElementId)", StringComparison.Ordinal)
             && measuredX31.Contains("X31Writer.RevitIdForMeasuredRemark(record.RevitElementId)", StringComparison.Ordinal)
-            && measuredX31.Contains("AvaQuantityRunExport.SaveX31(temporary, quantityRun)", StringComparison.Ordinal),
+            && measuredX31.Contains("AvaQuantityRunExport.SaveX31(", StringComparison.Ordinal),
             "The fixed numeric X31 path must preflight exact Revit IDs before creating the picker and save exclusively in Revit ID mode.");
 
         Check(command.IndexOf("X31ReviewViewCandidates.Find(document, uiDocument.ActiveView, includedIds)", StringComparison.Ordinal)

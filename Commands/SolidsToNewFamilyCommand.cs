@@ -15,33 +15,37 @@ namespace BIMassist.Commands
             Document doc = uiapp.ActiveUIDocument.Document;
             UIDocument uidoc = uiapp.ActiveUIDocument;
 
-            IList<ElementId> solidsElementIds = new List<ElementId>();
             try
             {
-                if (uidoc.Selection.GetElementIds().Count > 0)
+                ICollection<ElementId> selectedIds = uidoc.Selection.GetElementIds();
+                IEnumerable<ElementId> ids = selectedIds.Count > 0
+                    ? selectedIds
+                    : uidoc.Selection.PickObjects(ObjectType.Element, "Auswählen von Geometrien").Select(x => x.ElementId);
+
+                var parts = FamilyGeometryTools.ReadSeparateGeometryForNewFamily(doc, ids);
+                if (parts.Count == 0)
                 {
-                    solidsElementIds = uidoc.Selection.GetElementIds().ToList();
+                    TaskDialog.Show("Neue Familie aus Geometrien", "Es wurden keine (gültigen) Geometrien erkannt.");
+                    return Result.Cancelled;
                 }
-                else
-                    solidsElementIds = uidoc.Selection.PickObjects(ObjectType.Element, "Auswählen von Geometrien").Select(x => x.ElementId).ToList();
 
-                var family = doc.GetElement(solidsElementIds[0]) as FamilyInstance;
+                string familyName = Microsoft.VisualBasic.Interaction.InputBox(
+                    "Bitte einen neuen Familiennamen eingeben:", "Texteingabe", "").Trim();
+                if (familyName.Length == 0)
+                    return Result.Cancelled;
 
-                IList<GeometryObject> geos = FamilyGeometryTools.ReadGeometryFromFamily(doc, solidsElementIds);
-                if (geos?.Count > 0)
-                {
-                    string Textinput = Microsoft.VisualBasic.Interaction.InputBox("Bitte einen neuen Familienamen eingeben:",
-                        "Texteingabe", "");
-
-                    FamilyGeometryTools.CreateNewFamily(uiapp, doc, geos, Textinput);
-                }
+                return FamilyGeometryTools.CreateNewFamilyFromSelectedGeometry(uiapp, doc, parts, familyName)
+                    ? Result.Succeeded : Result.Cancelled;
             }
-            catch (Exception msg)
+            catch (Autodesk.Revit.Exceptions.OperationCanceledException)
             {
-                Autodesk.Revit.UI.TaskDialog.Show("Error", msg.Message);
+                return Result.Cancelled;
             }
-
-            return Result.Succeeded;
+            catch (Exception ex)
+            {
+                message = ex.Message;
+                return Result.Failed;
+            }
         }
         
     }

@@ -157,7 +157,11 @@ public static class X31Writer
     }
 
     public static void SaveMeasured(string path, AvaTemplate template, IReadOnlyList<AvaQuantityRecord> records) =>
-        SaveValidatedXml(path, SerializeMeasured(template, records));
+        SaveMeasured(path, template, records, destination: null);
+
+    public static void SaveMeasured(string path, AvaTemplate template, IReadOnlyList<AvaQuantityRecord> records,
+        AvaExportDestination? destination) => SaveChecked(path, template, destination,
+            () => SerializeMeasured(template, records));
 
     private static QuantityTakeoffRow[] CreateMeasuredRows(IReadOnlyList<AvaQuantityRecord> records)
     {
@@ -183,32 +187,36 @@ public static class X31Writer
         return id;
     }
 
-    /// <summary>Write, flush, re-read and validate a same-directory temporary before atomic publication.
-    /// Existing target bytes are never touched if serialization, verification or replacement fails.</summary>
-    public static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows) => SaveValidatedXml(path, Serialize(template, rows));
+    /// <summary>Writes a legacy quantity export to a new, checked destination.</summary>
+    public static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows) =>
+        Save(path, template, rows, destination: null);
 
-    private static void SaveValidatedXml(string path, string xml)
+    /// <summary>Writes with explicit, single-use destination consent when replacing an existing export.</summary>
+    public static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows,
+        AvaExportDestination? destination) => SaveChecked(path, template, destination, () => Serialize(template, rows));
+
+    private static void SaveChecked(string path, AvaTemplate template, AvaExportDestination? destination, Func<string> serialize)
     {
-        var bytes = new UTF8Encoding(false, true).GetBytes(xml);
-        var fullPath = Path.GetFullPath(path);
-        var temporary = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
+        ArgumentNullException.ThrowIfNull(template);
+        ArgumentNullException.ThrowIfNull(serialize);
+        SourceStamp? source = template.LvCatalog?.Source;
+        var protectedPaths = AvaExportDestination.UserSettingsPaths()
+            .Concat(source != null && Path.IsPathFullyQualified(source.FileName) ? [source.FileName] : [])
+            .ToArray();
+        string xml = serialize();
+        byte[] bytes = new UTF8Encoding(false, true).GetBytes(xml);
+        using (var input = new MemoryStream(bytes, false))
+        using (var reader = XmlReader.Create(input, SafeSettings()))
+            ValidateXml(XDocument.Load(reader));
+        (destination ?? AvaExportDestination.NewFile(path, protectedPaths)).SavePrepared(path, output =>
         {
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes);
-                stream.Flush(true);
-            }
-            var saved = File.ReadAllBytes(temporary);
-            if (!bytes.SequenceEqual(saved)) throw new IOException("Gespeicherte X31-Datei stimmt nicht mit den geprüften Daten überein.");
-            using (var stream = new MemoryStream(saved, false))
-            using (var reader = XmlReader.Create(stream, SafeSettings()))
-                ValidateXml(XDocument.Load(reader));
-            // No delete/move fallback: failure must preserve an existing target.
-            if (File.Exists(fullPath)) File.Replace(temporary, fullPath, null);
-            else File.Move(temporary, fullPath);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            output.Write(bytes);
+            output.Flush();
+            output.Position = 0;
+            var saved = new byte[bytes.Length];
+            output.ReadExactly(saved);
+            if (!bytes.AsSpan().SequenceEqual(saved)) throw new IOException("Gespeicherte X31-Datei stimmt nicht mit den geprüften Daten überein.");
+        }, protectedPaths, source);
     }
 
     // Both output formats use the same insertion plan derived from the verified original snapshot.

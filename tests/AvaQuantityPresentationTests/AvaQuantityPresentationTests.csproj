@@ -11,5 +11,7 @@
     <Compile Include="../../Ava/Core/AvaQuantityDisplay.cs" Link="Core/AvaQuantityDisplay.cs" Condition="Exists('../../Ava/Core/AvaQuantityDisplay.cs')" />
     <Compile Include="../../Ava/Core/AvaQuantityTable.cs" Link="Core/AvaQuantityTable.cs" Condition="Exists('../../Ava/Core/AvaQuantityTable.cs')" />
     <Compile Include="../../Ava/Core/AvaQuantityXlsxWriter.cs" Link="Core/AvaQuantityXlsxWriter.cs" Condition="Exists('../../Ava/Core/AvaQuantityXlsxWriter.cs')" />
+    <Compile Include="../../Ava/Core/AvaExportWindows.cs" Link="Core/AvaExportWindows.cs" Condition="Exists('../../Ava/Core/AvaExportWindows.cs')" />
+    <Compile Include="../../Ava/Core/AvaExportDestination.cs" Link="Core/AvaExportDestination.cs" Condition="Exists('../../Ava/Core/AvaExportDestination.cs')" />
   </ItemGroup>
 </Project>

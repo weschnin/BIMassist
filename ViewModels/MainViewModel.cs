@@ -744,8 +744,7 @@ namespace BIMassist
                     ShowStatus("BGK-Übertragung wurde von Revit nicht angenommen: " + result);
                     return;
                 }
-                // Übertragen ändert keine BGK-Daten
-                changed = false;
+                // Model assignment neither saves nor changes the BGK catalog.
                 ShowStatus(currentDoc.IsFamilyDocument ? "Übertragung in die aktive Familie läuft …"
                     : ids.Count == 0 ? "Bitte Elemente im Modell auswählen und mit ENTER bestätigen …"
                     : $"BGK-Daten werden auf {ids.Count} vorab gewählte Element(e) übertragen …");
@@ -1366,10 +1365,7 @@ namespace BIMassist
                     using (StreamReader sr = new StreamReader(EigeneDaten))
                     {
                         var newNode = (Baugruppe)xmlserializer.Deserialize(sr);
-                        newNode = FillParent(newNode);
-                        Baugruppen.Clear();
-                        Baugruppen.Add(newNode);
-                        changed = false;
+                        ShowCatalogRoot(newNode);
                     }
                 }
             }
@@ -1434,7 +1430,7 @@ namespace BIMassist
         {
             try
             {
-                var tempNode = new Baugruppe { Key = "---", Description = Dateiname, Level = 0, RootNode = true };
+                var tempNode = new Baugruppe { Key = "---", Description = Dateiname, Level = 0, RootNode = true, ExpandNode = true };
                 tempNode.Baugruppen ??= new ObservableCollection<Baugruppe>();
                 tempNode.Baugruppen.Add(new Baugruppe { Key = "---", Description = "---", Level = 1, RootNode = false, ParentNode = tempNode, Typmarkierungen = new ObservableCollection<Typmarkierung>() });
 
@@ -1492,20 +1488,51 @@ namespace BIMassist
             return string.Empty;
         }
 
-        private Baugruppe FillParent(Baugruppe node)
+        internal void EnsureCatalogReplaceAllowed()
         {
-            if (node == null) return null;
+            if (changed) throw new InvalidOperationException("Der BGK-Manager enthält ungespeicherte Änderungen. Speichern oder verwerfen Sie diese vor der Übertragung.");
+            if (Baugruppen.Any(HasProtection))
+                throw new InvalidOperationException("Der BGK-Manager enthält geschützte Knoten. Der Katalog kann nicht ersetzt werden.");
+
+            static bool HasProtection(Baugruppe node) => node.NodeProtection || node.Baugruppen?.Any(HasProtection) == true;
+        }
+
+        internal static Baugruppe ReadTransferredCatalog(string xml)
+        {
+            using var input = new StringReader(xml);
+            return new XmlSerializer(typeof(Baugruppe)).Deserialize(input) as Baugruppe
+                ?? throw new InvalidDataException("Der AVA-Katalog kann nicht als BGK-Manager-XML geladen werden.");
+        }
+
+        internal void ApplyTransferredCatalog(Baugruppe root, string configuredPath)
+        {
+            ShowCatalogRoot(root);
+            EigeneDaten = configuredPath;
+            ShowStatus("BGK-Katalog aus der AVA-Vorlage übernommen.");
+        }
+
+        private void ShowCatalogRoot(Baugruppe root)
+        {
+            if (root == null) throw new InvalidDataException("Die BGK-Datei enthält keinen Katalog.");
+            PrepareCatalogTree(root, null);
+            SelectedNode = null;
+            // ObservableCollection.Clear emits Reset without OldItems.
+            foreach (var oldRoot in Baugruppen) UnregisterNodeHandlers(oldRoot);
+            Baugruppen.Clear();
+            Baugruppen.Add(root);
+            changed = false;
+        }
+
+        private static void PrepareCatalogTree(Baugruppe node, Baugruppe parent)
+        {
+            node.ParentNode = parent;
+            node.ExpandNode = parent == null;
+            node.IsSelectedNode = false;
 
             node.Baugruppen ??= new ObservableCollection<Baugruppe>();
             node.Typmarkierungen ??= new ObservableCollection<Typmarkierung>();
 
-            foreach (var child in node.Baugruppen)
-            {
-                child.ParentNode = node;
-                FillParent(child);
-            }
-
-            return node;
+            foreach (var child in node.Baugruppen) PrepareCatalogTree(child, node);
         }
     }
 }

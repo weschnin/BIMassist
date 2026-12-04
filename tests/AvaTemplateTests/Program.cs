@@ -471,73 +471,25 @@ internal static class Program
                 Check(root.Key == "///" && root.RootNode && root.Level == 0, "multi-root catalog was not wrapped in a valid hidden Manager root");
                 var parent = root.Baugruppen.Single(node => node.Key == "01");
                 var leaf = parent.Baugruppen.Single(node => node.Key == "01-10");
+                Check(root.ExpandNode && !parent.ExpandNode && !leaf.ExpandNode, "Manager XML must start at the first visible level");
                 Check(parent.Description == "Hauptgruppe & Rohr" && parent.Category == "Los A", "Manager root-node description/category changed");
                 Check(leaf.Typmarkierungen.Single().Typnummer == 1 && leaf.Typmarkierungen.Single().Typbezeichnung == "Typ <A>", "Manager type mark did not deserialize");
                 Check(xml.Contains("<Typnummer>001</Typnummer>", StringComparison.Ordinal), "leading zero was not retained in XML lexical form");
                 var imported = CatalogReaders.ReadBgk(new MemoryStream(Encoding.UTF8.GetBytes(xml)), "export.xml");
                 Check(imported.Entries.Count == 4 && imported.Entries.Single(entry => entry.Key == "01-10").Types.Single().Number == "001", "BGK XML could not round-trip through the AVA reader");
             });
-            Test("BGK Manager export rejects type numbers the Manager cannot represent", () => {
-                var catalog = new Catalog<BgkEntry>(new("source.xml", "Baugruppe XML", new string('a', 64)), [
-                    new("01", "Hauptgruppe", "", [new("A-1", "Nicht numerisch")])]);
-                bool rejected = false;
-                try { BgkManagerCatalogWriter.Serialize(catalog); }
-                catch (InvalidDataException) { rejected = true; }
-                Check(rejected, "non-numeric type number was silently exported to the BGK Manager");
-            });
+            Test("External BGK XML preserves exact type identifiers independently of Manager transfer", TestBgkExternalTypeIdentifiers);
+            Test("Revit BGK transfer rejects unsupported and lossy type identifiers before confirmation", TestBgkManagerTypeIdentifiers);
             Test("BGK XML save dialog is explicit and separate from portable JSON export", () => {
                 var dialog = BIMassist.Ava.Views.AvaFileDialogs.SaveBgkCatalog();
-                Check(dialog.Title.Contains("BGK-Manager", StringComparison.Ordinal) && dialog.FilterIndex == 1
+                Check(dialog.Title == "BGK-Katalog extern speichern" && dialog.FilterIndex == 1
                     && dialog.Filter.Contains("*.xml", StringComparison.Ordinal) && dialog.Filter.Contains("*.*", StringComparison.Ordinal)
-                    && "." + dialog.DefaultExt.TrimStart('.') == ".xml" && dialog.AddExtension && dialog.OverwritePrompt && dialog.CheckPathExists,
+                    && "." + dialog.DefaultExt.TrimStart('.') == ".xml" && dialog.AddExtension && dialog.CheckPathExists
+                    && !dialog.OverwritePrompt && !dialog.CreatePrompt && !dialog.CreateTestFile && !dialog.CheckFileExists,
                     "BGK Manager export dialog does not explicitly select safe XML save settings");
             });
-            Test("BGK export cancellation preserves the configured Manager file and editor state", () => {
-                var directory = Path.Combine(Environment.GetEnvironmentVariable("TMPDIR")!, "bgk-cancel-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(directory);
-                try {
-                    var managerPath = Path.Combine(directory, "manager.xml"); File.WriteAllText(managerPath, "original-manager-file");
-                    var window = new BIMassist.Ava.Views.AvaTemplateWindow(new AvaWorkspace(Path.Combine(directory, "workspace.json")), UnitCatalog.AllUnits, () => managerPath);
-                    window.ErrorReporter = error => throw error;
-                    var editor = (TemplateEditor)typeof(BIMassist.Ava.Views.AvaTemplateWindow).GetField("editor", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
-                    var template = ValidTemplate(); template.BgkCatalog.Entries.Add(new("11", "Weitere Gruppe", "", []));
-                    editor.ImportJson(TemplateJson.Serialize(template));
-                    var originalPath = editor.FilePath; var originalDirty = editor.IsDirty; var savePickerCalls = 0;
-                    window.BgkExportChoicePrompt = () => BgkManagerExportChoice.Cancel;
-                    window.BgkSeparateSavePathSelector = () => { savePickerCalls++; return Path.Combine(directory, "separate.xml"); };
-                    window.ExportBgkCatalog();
-                    Check(File.ReadAllText(managerPath) == "original-manager-file" && savePickerCalls == 0, "cancel changed a catalog or continued to a save dialog");
-                    Check(editor.FilePath == originalPath && editor.IsDirty == originalDirty, "cancel changed the active AVA editor state");
-                } finally { Directory.Delete(directory, true); }
-            });
-            Test("BGK export choices replace only the configured file or save a separate copy", () => {
-                var directory = Path.Combine(Environment.GetEnvironmentVariable("TMPDIR")!, "bgk-choices-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(directory);
-                try {
-                    var managerPath = Path.Combine(directory, "manager.xml"); var separatePath = Path.Combine(directory, "separate.xml");
-                    File.WriteAllText(managerPath, "original-manager-file");
-                    var window = new BIMassist.Ava.Views.AvaTemplateWindow(new AvaWorkspace(Path.Combine(directory, "workspace.json")), UnitCatalog.AllUnits, () => managerPath);
-                    window.ErrorReporter = error => throw error;
-                    var editor = (TemplateEditor)typeof(BIMassist.Ava.Views.AvaTemplateWindow).GetField("editor", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
-                    var template = ValidTemplate(); template.BgkCatalog.Entries.Add(new("11", "Weitere Gruppe", "", []));
-                    editor.ImportJson(TemplateJson.Serialize(template));
-                    var originalPath = editor.FilePath; var originalDirty = editor.IsDirty;
-                    window.BgkExportChoicePrompt = () => BgkManagerExportChoice.ReplaceConfigured;
-                    window.BgkSeparateSavePathSelector = () => throw new Exception("separate-save picker must not run for replace");
-                    window.ExportBgkCatalog();
-                    var replaced = ReadBgkFile(managerPath);
-                    Check(replaced.Entries.Any(entry => entry.Key == "09-25") && replaced.Entries.Any(entry => entry.Key == "11"), "replace did not write the current AVA BGK catalog to the Manager path");
-                    Check(editor.FilePath == originalPath && editor.IsDirty == originalDirty, "replace changed the active AVA editor state");
-
-                    File.WriteAllText(managerPath, "manager-file-must-remain-unchanged");
-                    window.BgkExportChoicePrompt = () => BgkManagerExportChoice.SaveSeparately;
-                    window.BgkSeparateSavePathSelector = () => separatePath;
-                    window.ExportBgkCatalog();
-                    var separate = ReadBgkFile(separatePath);
-                    Check(File.ReadAllText(managerPath) == "manager-file-must-remain-unchanged" && separate.Entries.Any(entry => entry.Key == "11"), "separate export changed the configured Manager file or omitted the AVA catalog");
-                    Check(editor.FilePath == originalPath && editor.IsDirty == originalDirty, "separate export changed the active AVA editor state");
-                } finally { Directory.Delete(directory, true); }
-            });
+            Test("BGK external save writes only a new XML; transfer only posts the edited snapshot", TestBgkCatalogActions);
+            Test("Manager replacement respects disk locks, unsaved edits, prompt changes and confirmation", TestBgkManagerReplacement);
             Test("X31 selection plan unions quantity and group IDs and preserves incomplete-group warning", () =>
             {
                 var group = new X31ReviewRow(1, "44.20.0200", "item-1", X31ReviewRowKind.GroupComment,
@@ -605,6 +557,29 @@ internal static class Program
                 }
                 finally { window.Close(); File.Delete(path); }
             });
+            Test("X82 viewer opens BoQs without expanding their first-level titles", () => {
+                var path = Path.Combine(Path.GetTempPath(), "ava-nested-viewer-" + Guid.NewGuid().ToString("N") + ".x82");
+                File.WriteAllText(path, """
+                    <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><Award><BoQ ID="B">
+                      <BoQInfo><Name>Test-LV</Name></BoQInfo>
+                      <BoQBody><BoQCtgy ID="C" RNoPart="01"><LblTx>First title</LblTx>
+                        <BoQBody><Itemlist><Item ID="I" RNoPart="0010"><Qty>1</Qty><QU>St</QU></Item></Itemlist></BoQBody>
+                      </BoQCtgy></BoQBody>
+                    </BoQ></Award></GAEB>
+                    """);
+                try
+                {
+                    var window = LvX82ViewerWindow.Create(path);
+                    try
+                    {
+                        var boq = (System.Windows.Controls.TreeViewItem)window.PositionTree.Items[0];
+                        var title = (System.Windows.Controls.TreeViewItem)boq.Items[0];
+                        Check(boq.IsExpanded && title.HasItems && !title.IsExpanded, "X82 viewer expanded past the first-level titles");
+                    }
+                    finally { window.Close(); }
+                }
+                finally { File.Delete(path); }
+            });
             Test("UTF16 parameters keep GUID and spec", () =>
             {
                 var text = "*PARAM\tGUID\tNAME\tDATATYPE\tGROUP\nPARAM\t9af4d36c-6267-47f9-af4b-eb8ac2a0fc49\tAVA_Anzahl\tINTEGER\t1\n";
@@ -666,6 +641,148 @@ internal static class Program
         p.Mappings.Add(new() { BgkKey = "09-25", TypeNumber = "100", Positions = [new() { LvItemId = "id", Quantity = new() { Source = new() { Kind = ParameterKind.LocalFamily, Name = "AVA_Anzahl", Spec = "NUMBER", Scope = ParameterScope.Instance }, Unit = "St" } }] });
         return p;
     }
+    private static void TestBgkCatalogActions()
+    {
+        string directory = Directory.CreateTempSubdirectory("ava-bgk-actions-").FullName;
+        try
+        {
+            var managerPath = Path.Combine(directory, "manager.xml");
+            File.WriteAllText(managerPath, "original-manager-file");
+            var window = new AvaTemplateWindow(new AvaWorkspace(Path.Combine(directory, "workspace.json")))
+                { PendingPrompt = () => System.Windows.MessageBoxResult.No };
+            try
+            {
+                Exception? error = null;
+                window.ErrorReporter = ex => error = ex;
+                window.PostBgkManagerTransfer = (_, _) => throw new Exception("External save must not post to Revit");
+                var editor = (TemplateEditor)typeof(AvaTemplateWindow).GetField("editor", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+                var template = ValidTemplate(); template.BgkCatalog.Entries.Add(new("11", "Weitere Gruppe", "", []));
+                editor.ImportJson(TemplateJson.Serialize(template));
+                var originalPath = editor.FilePath; var originalDirty = editor.IsDirty;
+                void Click(string name) => ((System.Windows.Controls.Button)window.FindName(name))
+                    .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                window.BgkSeparateSavePathSelector = () => null;
+                Click("SaveBgkCatalogExternally");
+                Check(error == null && Directory.GetFiles(directory).SequenceEqual([managerPath]), "Cancelling Save created a file or reported an error");
+                window.BgkSeparateSavePathSelector = () => managerPath;
+                Click("SaveBgkCatalogExternally");
+                Check(error is IOException && File.ReadAllText(managerPath) == "original-manager-file", "External save overwrote an existing manager file");
+                var separatePath = Path.Combine(directory, "separate.xml");
+                error = null;
+                window.BgkSeparateSavePathSelector = () => separatePath;
+                Click("SaveBgkCatalogExternally");
+                Check(error == null && ReadBgkFile(separatePath).Entries.Any(entry => entry.Key == "11"), "Separate save did not publish the edited catalog");
+                var transfer = (System.Windows.Controls.Button)window.FindName("TransferBgkCatalog");
+                Check(!transfer.IsEnabled, "File-only editor unexpectedly exposed a working Revit transfer");
+                string? postedXml = null;
+                window.PostBgkManagerTransfer = (xml, _) => postedXml = xml;
+                window.BgkManagerTransferEnabled = true;
+                window.BgkSeparateSavePathSelector = () => throw new Exception("Transfer must not invoke the external save picker");
+                Click("TransferBgkCatalog");
+                Check(postedXml == File.ReadAllText(separatePath) && File.ReadAllText(managerPath) == "original-manager-file", "Transfer must only post the edited snapshot, not write any files from WPF");
+                Check(editor.FilePath == originalPath && editor.IsDirty == originalDirty, "Catalog actions changed the active AVA editor state");
+            }
+            finally { window.Close(); }
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    private static void TestBgkManagerTypeIdentifiers()
+    {
+        string directory = Directory.CreateTempSubdirectory("ava-bgk-transfer-type-ids-").FullName;
+        try
+        {
+            var managerPath = Path.Combine(directory, "manager.xml");
+            var original = BgkManagerCatalogWriter.Serialize(ValidTemplate().BgkCatalog);
+            File.WriteAllText(managerPath, original);
+            var canonical = new Catalog<BgkEntry>(new("source.xml", "Baugruppe XML", new string('a', 64)), [
+                new("01", "Hauptgruppe", "", []),
+                new("01-10", "Teilgruppe", "", [new("2", "Prüfwert"), new("1", "Eigenständiger Schlüssel")])]);
+            var xml = BgkManagerCatalogWriter.Serialize(canonical);
+            foreach (var unsupported in new[] { "001", "A-1", "2147483648", "+2", " 2 ", "-0" })
+            {
+                // Exercise the file-transfer boundary with exactly the XML sent by the editor.
+                var candidate = xml.Replace("<Typnummer>2</Typnummer>", $"<Typnummer>{unsupported}</Typnummer>", StringComparison.Ordinal);
+                try
+                {
+                    BgkManagerCatalogWriter.ReplaceConfigured(managerPath, candidate, [], () => { },
+                        _ => throw new Exception($"Unsupported type identifier '{unsupported}' reached the confirmation"));
+                    throw new Exception($"Unsupported type identifier '{unsupported}' did not fail validation");
+                }
+                catch (InvalidDataException ex)
+                {
+                    Check(ex.Message.Contains("01-10", StringComparison.Ordinal) && ex.Message.Contains($"„{unsupported}“", StringComparison.Ordinal),
+                        "Transfer rejection must identify the exact BGK and original type identifier");
+                }
+                Check(File.ReadAllText(managerPath) == original, "Rejected transfer altered the configured Manager file");
+            }
+
+            canonical.Entries[1].Types.AddRange([new("0", "Null"), new("2147483647", "Obergrenze"), new("-2147483648", "Untergrenze")]);
+            var exact = BgkManagerCatalogWriter.Serialize(canonical);
+            Check(BgkManagerCatalogWriter.ReplaceConfigured(managerPath, exact, [], () => { }, _ => true),
+                "Canonical Int32 identifiers should be transferable");
+            using var managerXml = File.OpenRead(managerPath);
+            var managerRoot = (Baugruppe)new XmlSerializer(typeof(Baugruppe)).Deserialize(managerXml)!;
+            Check(managerRoot.Baugruppen.Single().Typmarkierungen.Select(t => t.Typnummer).SequenceEqual([2, 1, 0, int.MaxValue, int.MinValue]),
+                "Approved identifiers did not survive the live Manager model's Int32 deserialization");
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    private static void TestBgkExternalTypeIdentifiers()
+    {
+        string directory = Directory.CreateTempSubdirectory("ava-bgk-external-type-ids-").FullName;
+        try
+        {
+            string[] exactIds = ["001", "1", "A-1", "2147483648", "+1", " 1 ", "A\r\nB"];
+            var catalog = new Catalog<BgkEntry>(new("source.xml", "Baugruppe XML", new string('a', 64)), [
+                new("01", "Hauptgruppe", "", exactIds.Select(number => new BgkType(number, "Typ")).ToList())]);
+            var path = Path.Combine(directory, "external.xml");
+            BgkManagerCatalogWriter.Save(path, catalog);
+            Check(ReadBgkFile(path).Entries.Single().Types.Select(t => t.Number).SequenceEqual(exactIds),
+                "External BGK XML rewrote or merged exact identifiers");
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    private static void TestBgkManagerReplacement()
+    {
+        string directory = Directory.CreateTempSubdirectory("ava-bgk-transfer-").FullName;
+        try
+        {
+            var managerPath = Path.Combine(directory, "manager.xml");
+            var original = BgkManagerCatalogWriter.Serialize(ValidTemplate().BgkCatalog);
+            var locked = original.Replace("<NodeProtection>false</NodeProtection>", "<NodeProtection>true</NodeProtection>");
+            var template = ValidTemplate(); template.BgkCatalog.Entries.Add(new("11", "Weitere Gruppe", "", []));
+            var xml = BgkManagerCatalogWriter.Serialize(template.BgkCatalog);
+            bool dirty = false;
+            void Guard() { if (dirty) throw new InvalidOperationException("unsaved"); }
+            bool Transfer(Func<string, bool> confirm, params string[] protectedPaths) => BgkManagerCatalogWriter.ReplaceConfigured(managerPath, xml, protectedPaths, Guard, confirm);
+            bool NoPrompt(string _) => throw new Exception("Should not prompt for a forbidden replacement");
+            void Rejected<T>(Action action, string? expected) where T : Exception
+            {
+                try { action(); throw new Exception("Forbidden replacement unexpectedly succeeded"); }
+                catch (T) { }
+                Check((File.Exists(managerPath) ? File.ReadAllText(managerPath) : null) == expected, "Rejected replacement altered the existing file");
+            }
+            Rejected<InvalidDataException>(() => Transfer(NoPrompt), null);
+            File.WriteAllText(managerPath, locked);
+            Rejected<InvalidDataException>(() => Transfer(NoPrompt), locked);
+            File.WriteAllText(managerPath, original);
+            Rejected<InvalidDataException>(() => Transfer(NoPrompt, managerPath), original);
+            dirty = true;
+            Rejected<InvalidOperationException>(() => Transfer(NoPrompt), original);
+            dirty = false;
+            Check(!Transfer(_ => false) && File.ReadAllText(managerPath) == original, "Cancellation changed the configured file");
+            Rejected<InvalidOperationException>(() => Transfer(_ => dirty = true), original);
+            dirty = false;
+            Rejected<IOException>(() => Transfer(path => { File.WriteAllText(path, locked); return true; }), locked);
+            File.WriteAllText(managerPath, original);
+            Check(Transfer(path => path == managerPath) && File.ReadAllText(managerPath) == xml && ReadBgkFile(managerPath).Entries.Any(entry => entry.Key == "11"), "Confirmed transfer did not publish the verified XML");
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
     private static Catalog<BgkEntry> ReadBgkFile(string path)
     {
         using var stream = File.OpenRead(path);

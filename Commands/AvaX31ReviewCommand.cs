@@ -515,9 +515,15 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 return;
             }
             var outputPath = Path.GetFullPath(save.FileName);
-            var destination = ChooseNewGaebDestination(document, outputPath, ".x31");
-            destination.Save(outputPath, temporary => AvaQuantityRunExport.SaveX31(temporary, quantityRun));
-            ReportIsolationStatus("X31-Datei erstellt und gelesen geprüft.\n" + outputPath);
+            EnsureGaebExtension(outputPath, ".x31");
+            var destination = ChooseExportDestination(document, outputPath);
+            if (destination == null)
+            {
+                ReportIsolationStatus("X31-Export abgebrochen. Die vorhandene Datei bleibt unverändert.");
+                return;
+            }
+            AvaQuantityRunExport.SaveX31(outputPath, quantityRun, destination);
+            ReportIsolationStatus("X31-Datei gespeichert und gelesen geprüft.\n" + outputPath);
         }
 
         private void ExportMeasuredX82(Document document)
@@ -531,9 +537,15 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 return;
             }
             var outputPath = Path.GetFullPath(save.FileName);
-            var destination = ChooseNewGaebDestination(document, outputPath, ".x82");
+            EnsureGaebExtension(outputPath, ".x82");
+            var destination = ChooseExportDestination(document, outputPath);
+            if (destination == null)
+            {
+                ReportIsolationStatus("X82-Export abgebrochen. Die vorhandene Datei bleibt unverändert.");
+                return;
+            }
             AvaQuantityRunExport.SaveX82(outputPath, quantityRun, destination);
-            ReportIsolationStatus("X82-Datei mit den ermittelten LV-Positionen und kumulierten Mengen erstellt und geprüft. Die LV-Einheiten bleiben unverändert.\n" + outputPath);
+            ReportIsolationStatus("X82-Datei mit den ermittelten LV-Positionen und kumulierten Mengen gespeichert und geprüft. Die LV-Einheiten bleiben unverändert.\n" + outputPath);
         }
 
         private void ExportConfiguredExcel(Document document, AvaQuantityTable table)
@@ -556,7 +568,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 return;
             }
             var textIds = AvaQuantityXlsxWriter.CountTextRevitIds(table);
-            destination.Save(path, temporary => AvaQuantityXlsxWriter.Save(temporary, table));
+            destination.SavePrepared(path, output => AvaQuantityXlsxWriter.WriteAndVerify(output, table));
             var precisionNotice = textIds == 0 ? "" : $"\n{textIds} Revit-ID-Zelle(n) als unveränderter Text gespeichert (Excel-Zahlengenauigkeit oder ID-Schreibweise).";
             ReportIsolationStatus($"Excel-Datei mit {table.Rows.Count} Zeilen und {table.Columns.Count} sichtbaren Spalten erstellt und geprüft."
                 + precisionNotice + "\n" + path);
@@ -578,11 +590,10 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             OverwritePrompt = false
         };
 
-        private AvaExportDestination ChooseNewGaebDestination(Document document, string path, string extension)
+        private static void EnsureGaebExtension(string path, string extension)
         {
             if (!string.Equals(Path.GetExtension(path), extension, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Wählen Sie einen Dateinamen mit der Erweiterung " + extension + ".");
-            return AvaExportDestination.NewFile(path, ProtectedExportPaths(document, SourceLv()));
         }
 
         private SourceStamp? SourceLv() => quantityRun == null ? null : TemplateJson.Deserialize(quantityRun.TemplateJson).LvCatalog.Source;
@@ -592,6 +603,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             var workspace = new AvaWorkspace();
             return new[] { document.PathName, quantityRun?.ProjectPath, workspace.LastTemplatePath,
                 AvaWorkspace.DefaultSettingsPath, sourceLv?.FileName }
+                .Concat(AvaExportDestination.UserSettingsPaths())
                 .Where(candidate => !string.IsNullOrEmpty(candidate) && Path.IsPathFullyQualified(candidate))
                 .ToArray();
         }
@@ -604,12 +616,12 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 var dialog = new TaskDialog("AVA – vorhandene Exportdatei ersetzen?")
                 {
                     MainInstruction = "Die ausgewählte Datei ist bereits vorhanden. Soll sie ersetzt werden?",
-                    MainContent = existingPath + "\n\nErst nach erfolgreicher Prüfung wird die vorhandene Datei atomar ersetzt. Bei Abbruch oder Fehler bleibt sie unverändert.",
+                    MainContent = existingPath + "\n\nErst nach erfolgreicher Prüfung wird die vorhandene Datei ersetzt. Falls die ursprüngliche Datei nicht am Ziel wiederhergestellt werden kann, wird ihr Sicherungspfad angezeigt.",
                     CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
                     DefaultButton = TaskDialogResult.No
                 };
                 return dialog.Show() == TaskDialogResult.Yes;
-            }, source: sourceLv);
+            }, source: sourceLv, currentProtectedPaths: () => ProtectedExportPaths(document, SourceLv()));
         }
 
         private bool ClearPreviousTemporaryIsolation(UIApplication app, UIDocument uiDocument, Document document)

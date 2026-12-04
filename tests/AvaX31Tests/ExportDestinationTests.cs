@@ -42,12 +42,12 @@ internal static class ExportDestinationTests
             var path = Path.Combine(directory, "table.xlsx");
             var table = new AvaQuantityTable([new("value", "Quantity", 100)], [new object?[] { 5m }]);
             var newDestination = AvaExportDestination.Choose(path, [], _ => throw new Exception("New path prompted"))!;
-            newDestination.Save(path, temporary => AvaQuantityXlsxWriter.Save(temporary, table));
+            newDestination.SavePrepared(path, output => AvaQuantityXlsxWriter.WriteAndVerify(output, table));
             var previous = File.ReadAllBytes(path);
             if (AvaExportDestination.Choose(path, [], _ => false) != null) throw new Exception("Cancellation ignored");
             if (!previous.SequenceEqual(File.ReadAllBytes(path))) throw new Exception("Cancel altered workbook");
             var replacement = AvaExportDestination.Choose(path, [], _ => true)!;
-            replacement.Save(path, temporary => AvaQuantityXlsxWriter.Save(temporary,
+            replacement.SavePrepared(path, output => AvaQuantityXlsxWriter.WriteAndVerify(output,
                 table with { Rows = [new object?[] { 9m }] }));
             using var workbook = System.IO.Compression.ZipFile.OpenRead(path);
             using var reader = new StreamReader(workbook.GetEntry("xl/worksheets/sheet1.xml")!.Open());
@@ -151,6 +151,162 @@ internal static class ExportDestinationTests
                 Equal("protected", File.ReadAllText(path));
             }
         }));
+        test("a junction ancestor cannot offer protected files or new output for export", () => InDirectory(directory =>
+        {
+            var actual = Directory.CreateDirectory(Path.Combine(directory, "actual")).FullName;
+            var alias = Path.Combine(directory, "junction");
+            using var command = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                "cmd.exe", $"/d /c mklink /J \"{alias}\" \"{actual}\"") { UseShellExecute = false, CreateNoWindow = true });
+            command!.WaitForExit();
+            Equal(0, command.ExitCode);
+            try
+            {
+                foreach (var name in new[] { "project.rvt", "template.json", "workspace.json", "source.x82", "new.x82" })
+                {
+                    var original = Path.Combine(actual, name);
+                    var exists = name != "new.x82";
+                    if (exists) File.WriteAllText(original, name);
+                    ExpectRejected(() => AvaExportDestination.Choose(Path.Combine(alias, name), exists ? [original] : [],
+                        _ => throw new Exception("A junction alias prompted for consent")));
+                    if (exists) Equal(name, File.ReadAllText(original));
+                    else Equal(false, File.Exists(original));
+                }
+            }
+            finally { Directory.Delete(alias); }
+        }));
+        test("hard-linked destinations cannot offer overwrite even with a different name", () => InDirectory(directory =>
+        {
+            var original = Path.Combine(directory, "source.x82");
+            var alias = Path.Combine(directory, "output.x82");
+            File.WriteAllText(original, "protected");
+            if (!CreateHardLink(alias, original, IntPtr.Zero))
+                throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+            ExpectRejected(() => AvaExportDestination.Choose(alias, [original],
+                _ => throw new Exception("A hard link prompted for consent")));
+            Equal("protected", File.ReadAllText(original));
+            Equal("protected", File.ReadAllText(alias));
+        }));
+        test("ordinary paths cannot replace a protected file known only through a directory junction", () => InDirectory(directory =>
+        {
+            var actual = Directory.CreateDirectory(Path.Combine(directory, "actual")).FullName;
+            var alias = Path.Combine(directory, "junction");
+            using var command = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                "cmd.exe", $"/d /c mklink /J \"{alias}\" \"{actual}\"") { UseShellExecute = false, CreateNoWindow = true });
+            command!.WaitForExit();
+            Equal(0, command.ExitCode);
+            try
+            {
+                var existing = Path.Combine(actual, "source.x82");
+                File.WriteAllText(existing, "source bytes");
+                ExpectRejected(() => AvaExportDestination.Choose(existing, [Path.Combine(alias, "source.x82")],
+                    _ => throw new Exception("A protected junction target prompted for consent")));
+                var absent = Path.Combine(actual, "workspace.json");
+                ExpectRejected(() => AvaExportDestination.Choose(absent, [Path.Combine(alias, "workspace.json")], _ => true));
+                Equal("source bytes", File.ReadAllText(existing));
+                Equal(false, File.Exists(absent));
+            }
+            finally { Directory.Delete(alias); }
+        }));
+        test("newly protected workspace/template paths invalidate previously confirmed consent", () => InDirectory(directory =>
+        {
+            var path = Path.Combine(directory, "existing.x82");
+            File.WriteAllText(path, "workspace or template bytes");
+            string[] current = [];
+            var choice = AvaExportDestination.Choose(path, [], _ => { current = [path]; return true; },
+                currentProtectedPaths: () => current)!;
+            ExpectRejected(() => choice.SavePrepared(path, output => output.WriteByte(42)));
+            Equal("workspace or template bytes", File.ReadAllText(path));
+            Equal(1, Directory.GetFiles(directory).Length);
+        }));
+        test("an empty regular file can be replaced only with explicit consent", () => InDirectory(directory =>
+        {
+            var path = Path.Combine(directory, "empty.x82");
+            File.WriteAllBytes(path, []);
+            var choice = AvaExportDestination.Choose(path, [], _ => true)!;
+            choice.SavePrepared(path, output => output.WriteByte(42));
+            Equal(42, (int)File.ReadAllBytes(path).Single());
+            Equal(1, Directory.GetFiles(directory).Length);
+        }));
+        test("confirmed replacement preserves existing named streams rather than discarding them", () => InDirectory(directory =>
+        {
+            var path = Path.Combine(directory, "stream.x82");
+            File.WriteAllText(path, "existing");
+            File.WriteAllText(path + ":preserve", "metadata bytes");
+            var choice = AvaExportDestination.Choose(path, [], _ => true)!;
+            ExpectIo(() => choice.SavePrepared(path, output => output.WriteByte(42)));
+            Equal("existing", File.ReadAllText(path));
+            Equal("metadata bytes", File.ReadAllText(path + ":preserve"));
+            Equal(1, Directory.GetFiles(directory).Length);
+        }));
+        test("recovery never overwrites a file inserted between the two native publication renames", () => InDirectory(directory =>
+        {
+            const string name = "output.x82", recoveryName = "recovery.bak";
+            var path = Path.Combine(directory, name);
+            var recovery = Path.Combine(directory, recoveryName);
+            File.WriteAllText(path, "approved original");
+            using var pin = AvaExportWindows.OpenDirectory(path);
+            using var staging = pin.CreateStaging("prepared.tmp");
+            using var original = pin.OpenTarget(name, forRename: true)!;
+            using var substitute = AvaExportWindows.BorrowReadStream(original);
+            ExpectIo(() => File.Move(path, Path.Combine(directory, "early-swap.x82")));
+            try
+            {
+                AvaExportDestination.PublishReplacement(() =>
+                {
+                    pin.RenameSibling(original, recoveryName);
+                    File.WriteAllText(path, "late arrival");
+                }, () => pin.RenameSibling(staging, name), () => pin.RenameSibling(original, name), recovery);
+                throw new Exception("Publication overwrote the late arrival");
+            }
+            catch (IOException error)
+            {
+                if (!error.Message.Contains(recovery, StringComparison.Ordinal)) throw;
+            }
+            Equal("late arrival", File.ReadAllText(path));
+            using var originalReader = new StreamReader(substitute);
+            Equal("approved original", originalReader.ReadToEnd());
+        }));
+        test("identical bytes and timestamps on a different file do not inherit overwrite consent", () => InDirectory(directory =>
+        {
+            var path = Path.Combine(directory, "output.x82");
+            var substitute = Path.Combine(directory, "other.x82");
+            File.WriteAllText(path, "same");
+            File.Copy(path, substitute);
+            File.SetCreationTimeUtc(substitute, File.GetCreationTimeUtc(path));
+            File.SetLastWriteTimeUtc(substitute, File.GetLastWriteTimeUtc(path));
+            var consent = AvaExportDestination.Choose(path, [], _ => true)!;
+            File.Move(path, Path.Combine(directory, "retired.x82"));
+            File.Move(substitute, path);
+            ExpectIo(() => consent.Save(path, temporary => File.WriteAllText(temporary, "unapproved replacement")));
+            Equal("same", File.ReadAllText(path));
+        }));
+        test("a renamed destination directory invalidates both new and replacement choices", () => InDirectory(directory =>
+        {
+            var parent = Directory.CreateDirectory(Path.Combine(directory, "output")).FullName;
+            var path = Path.Combine(parent, "output.x82");
+            File.WriteAllText(path, "same");
+            var replacement = AvaExportDestination.Choose(path, [], _ => true)!;
+            var newPath = Path.Combine(parent, "new.x31");
+            var newFile = AvaExportDestination.Choose(newPath, [], _ => throw new Exception("New file prompted"))!;
+            Directory.Move(parent, Path.Combine(directory, "retired"));
+            Directory.CreateDirectory(parent);
+            File.Move(Path.Combine(directory, "retired", "output.x82"), path);
+            ExpectIo(() => replacement.Save(path, temporary => File.WriteAllText(temporary, "unapproved replacement")));
+            ExpectIo(() => newFile.Save(newPath, temporary => File.WriteAllText(temporary, "unapproved new file")));
+            Equal("same", File.ReadAllText(path));
+            Equal(false, File.Exists(newPath));
+        }));
+        test("destination ancestors cannot be renamed while staging an export", () => InDirectory(directory =>
+        {
+            var parent = Directory.CreateDirectory(Path.Combine(directory, "output", "nested")).FullName;
+            var path = Path.Combine(parent, "export.x31");
+            AvaExportDestination.NewFile(path).Save(path, temporary =>
+            {
+                ExpectIo(() => Directory.Move(Path.GetDirectoryName(parent)!, Path.Combine(directory, "redirected")));
+                File.WriteAllText(temporary, "correct export");
+            });
+            Equal("correct export", File.ReadAllText(path));
+        }));
         test("ambiguous Windows trailing-dot space and stream paths fail closed before consent", () => InDirectory(directory =>
         {
             var path = Path.Combine(directory, "source.x82");
@@ -188,6 +344,19 @@ internal static class ExportDestinationTests
             Equal(2, Directory.GetFiles(directory).Length);
         }));
     }
+
+    private static void ExpectRejected(Action action)
+    {
+        try { action(); }
+        catch (InvalidDataException) { return; }
+        catch (IOException) { return; }
+        throw new Exception("Unsafe destination was accepted");
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW",
+        CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CreateHardLink(string newName, string existingName, IntPtr reserved);
 
     private static AvaExportDestination? ChooseWithSource(string path, SourceStamp source, Func<string, bool> confirm) =>
         AvaExportDestination.Choose(path, [], confirm, source);

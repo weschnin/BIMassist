@@ -16,32 +16,31 @@ public static class AvaQuantityXlsxWriter
     private static readonly XNamespace C = "http://schemas.openxmlformats.org/package/2006/content-types";
     private static readonly Regex SpreadsheetEscape = new(@"_(?=x[0-9a-fA-F]{4}_)", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
-    /// <summary>Never replaces an existing destination. Writes, closes and validates a sibling temporary file before publishing it.</summary>
+    /// <summary>Never replaces an existing destination. Writes and validates through the checked export staging handle.</summary>
     public static void Save(string path, AvaQuantityTable table)
     {
-        table = SnapshotAndValidate(table);
+        var snapshot = SnapshotAndValidate(table);
         var fullPath = Path.GetFullPath(path);
-        var temporary = Path.Combine(Path.GetDirectoryName(fullPath)!, ".ava-quantity-" + Guid.NewGuid().ToString("N") + ".tmp");
+        var protectedPaths = AvaExportDestination.UserSettingsPaths();
+        var destination = AvaExportDestination.NewFile(fullPath, protectedPaths);
+        destination.SavePrepared(fullPath, file => WriteAndVerifySnapshot(file, snapshot), protectedPaths);
+    }
+
+    internal static void WriteAndVerify(FileStream file, AvaQuantityTable table) =>
+        WriteAndVerifySnapshot(file, SnapshotAndValidate(table));
+
+    private static void WriteAndVerifySnapshot(FileStream file, AvaQuantityTable table)
+    {
         var parts = CreateParts(table);
-        try
-        {
-            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+        using (var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true))
+            foreach (var (name, xml) in parts)
             {
-                using (var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true))
-                    foreach (var (name, xml) in parts)
-                    {
-                        using var stream = archive.CreateEntry(name, CompressionLevel.Optimal).Open();
-                        xml.Save(stream, SaveOptions.DisableFormatting);
-                    }
-                file.Flush(flushToDisk: true);
+                using var stream = archive.CreateEntry(name, CompressionLevel.Optimal).Open();
+                xml.Save(stream, SaveOptions.DisableFormatting);
             }
-            ValidatePackage(temporary, parts);
-            File.Move(temporary, fullPath, overwrite: false);
-        }
-        finally
-        {
-            if (File.Exists(temporary)) File.Delete(temporary);
-        }
+        file.Flush();
+        file.Position = 0;
+        ValidatePackage(file, parts);
     }
 
     private static AvaQuantityTable SnapshotAndValidate(AvaQuantityTable table)
@@ -206,9 +205,9 @@ public static class AvaQuantityXlsxWriter
         return letters + row.ToString(CultureInfo.InvariantCulture);
     }
 
-    private static void ValidatePackage(string path, IReadOnlyDictionary<string, XDocument> expected)
+    private static void ValidatePackage(Stream file, IReadOnlyDictionary<string, XDocument> expected)
     {
-        using var archive = ZipFile.OpenRead(path);
+        using var archive = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true);
         if (archive.Entries.Count != expected.Count) throw new InvalidDataException("Unvollständige XLSX-Datei.");
         foreach (var (name, xml) in expected)
         {

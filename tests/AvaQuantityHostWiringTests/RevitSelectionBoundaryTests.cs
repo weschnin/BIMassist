@@ -13,7 +13,7 @@ internal static class RevitSelectionBoundaryTests
         // Export/picker methods are outside these tests; replace their bodies with tripwires.
         var exports = handler.Members.OfType<MethodDeclarationSyntax>().Where(method => method.Identifier.ValueText is
             "ExportMeasuredX31" or "ExportMeasuredX82" or "ExportConfiguredExcel" or "CreateExportPicker"
-            or "ChooseNewGaebDestination" or "SourceLv" or "ProtectedExportPaths" or "ChooseExportDestination").ToArray();
+            or "EnsureGaebExtension" or "SourceLv" or "ProtectedExportPaths" or "ChooseExportDestination").ToArray();
         var shell = handler.RemoveNodes(exports, SyntaxRemoveOptions.KeepNoTrivia)!.ToFullString();
         var probe = """
             using System;

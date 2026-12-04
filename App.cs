@@ -175,6 +175,20 @@ namespace BIMassist
                 };
                 pulldownGroup.AddPushButton(btnData);
 
+                btnData = new PushButtonData("Wandschichten auflösen", "Wandschichten auflösen", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.SplitWallLayersCommand")
+                {
+                    ToolTip = "Erzeugt aus einer mehrschichtigen Wand einzelne einschichtige Wände.",
+                    LongDescription = "Die neuen Wände sind separat bearbeitbar. Die ausgewählte Originalwand bleibt unverändert."
+                };
+                pulldownGroup.AddPushButton(btnData);
+
+                btnData = new PushButtonData("Deckenschichten auflösen", "Deckenschichten auflösen", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.SplitFloorLayersCommand")
+                {
+                    ToolTip = "Erzeugt aus einer mehrschichtigen Geschossdecke einzelne einschichtige Geschossdecken.",
+                    LongDescription = "Die neuen Geschossdecken sind separat bearbeitbar. Die ausgewählte Originaldecke bleibt unverändert."
+                };
+                pulldownGroup.AddPushButton(btnData);
+
                 // Leitungs-Funktionen
 
                 PanelgroupData = new PulldownButtonData("Leitungen", "Leitungen")
@@ -281,13 +295,13 @@ namespace BIMassist
                 };
                 pulldownGroup = panel.AddItem(PanelgroupData) as PulldownButton;
 
+                btnData = new PushButtonData("Schnittbereich verwalten/auswählen", "Schnittbereich verwalten/auswählen", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.RestoreSectionBoxCommand");
+                pulldownGroup.AddPushButton(btnData);
+
                 btnData = new PushButtonData("Schnittbereich ausrichten", "Schnittbereich ausrichten", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.Ausrichtung3DCommand");
                 pulldownGroup.AddPushButton(btnData);
 
                 btnData = new PushButtonData("Schnittbereich speichern", "Schnittbereich speichern", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.SaveSectionBoxCommand");
-                pulldownGroup.AddPushButton(btnData);
-
-                btnData = new PushButtonData("Schnittbereich verwalten/auswählen", "Schnittbereich verwalten/auswählen", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.RestoreSectionBoxCommand");
                 pulldownGroup.AddPushButton(btnData);
 
                 btnData = new PushButtonData("Reference abhängige Elemente auswählen", "Reference abhängige\nElemente auswählen", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.SelectReferenceDependentElementsCommand")

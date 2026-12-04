@@ -15,6 +15,7 @@
     <Compile Include="../../Ava/Core/QuantityTakeoff.cs" Link="Core/QuantityTakeoff.cs" />
     <Compile Include="../../Ava/Core/AvaQuantityRun.cs" Link="Core/AvaQuantityRun.cs" />
     <Compile Include="../../Ava/Core/AvaExportDestination.cs" Link="Core/AvaExportDestination.cs" />
+    <Compile Include="../../Ava/Core/AvaExportWindows.cs" Link="Core/AvaExportWindows.cs" />
     <Compile Include="../../Ava/Core/AvaQuantityTable.cs" Link="Core/AvaQuantityTable.cs" />
     <Compile Include="../../Ava/Core/AvaQuantityDisplay.cs" Link="Core/AvaQuantityDisplay.cs" />
     <Compile Include="../../Ava/Core/AvaQuantityXlsxWriter.cs" Link="Core/AvaQuantityXlsxWriter.cs" />

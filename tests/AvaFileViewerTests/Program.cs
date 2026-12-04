@@ -25,7 +25,7 @@ internal static class Program
         MalformedAndOversizedFilesAreRejected();
         OwnWriterOutputAndPhysicalRowLimit();
         FileViewerUiTests.TableDisplaysPhysicalRows();
-        FileViewerUiTests.ViewerButtonsHaveIndependentRow();
+        FileViewerUiTests.ViewerButtonsShareFileToolbar();
         FileViewerUiTests.OwnedSessionsSurviveCancelAndFailure();
         FileViewerUiTests.MetadataComesFromCurrentSnapshot();
         FileViewerUiTests.DispatcherShutdownReleasesChildren();

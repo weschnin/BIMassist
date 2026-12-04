@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text;
 
 namespace BIMassist.Ava.Core;
 
@@ -11,10 +12,12 @@ public static class AvaQuantityRunExport
         return X31Writer.SerializeMeasured(template, run.Records);
     }
 
-    public static void SaveX31(string path, AvaQuantityRun run)
+    public static void SaveX31(string path, AvaQuantityRun run) => SaveX31(path, run, null);
+
+    public static void SaveX31(string path, AvaQuantityRun run, AvaExportDestination? destination)
     {
         var template = Prepare(run);
-        X31Writer.SaveMeasured(path, template, run.Records);
+        Save(path, run, template.LvCatalog.Source, destination, () => X31Writer.SerializeMeasured(template, run.Records));
     }
 
     public static string SerializeX82(AvaQuantityRun run)
@@ -28,12 +31,27 @@ public static class AvaQuantityRunExport
     public static void SaveX82(string path, AvaQuantityRun run, AvaExportDestination? destination)
     {
         var template = Prepare(run);
-        var source = template.LvCatalog.Source;
-        AvaExportDestination.EnsureNotProtected(path,
-            new[] { run.ProjectPath, source.FileName }.Where(Path.IsPathFullyQualified));
-        AvaExportDestination.EnsureNotSource(path, source);
-        (destination ?? AvaExportDestination.NewFile(path)).Save(path,
-            temporary => X82QuantityWriter.Save(temporary, template, ToTakeoffRows(run), includeRebDetails: false));
+        Save(path, run, template.LvCatalog.Source, destination,
+            () => X82QuantityWriter.Serialize(template, ToTakeoffRows(run), includeRebDetails: false));
+    }
+
+    private static void Save(string path, AvaQuantityRun run, SourceStamp source,
+        AvaExportDestination? destination, Func<string> serialize)
+    {
+        var protectedPaths = AvaExportDestination.UserSettingsPaths()
+            .Concat(new[] { run.ProjectPath, source.FileName })
+            .Where(candidate => !string.IsNullOrEmpty(candidate) && Path.IsPathFullyQualified(candidate))
+            .ToArray();
+        (destination ?? AvaExportDestination.NewFile(path, protectedPaths)).SavePrepared(path, output =>
+        {
+            var bytes = new UTF8Encoding(false, true).GetBytes(serialize());
+            output.Write(bytes);
+            output.Flush();
+            output.Position = 0;
+            var check = new byte[bytes.Length];
+            output.ReadExactly(check);
+            if (!bytes.AsSpan().SequenceEqual(check)) throw new IOException("Die gespeicherte GAEB-Datei stimmt nicht mit der geprüften Ausgabe überein.");
+        }, protectedPaths, source);
     }
 
     private static IReadOnlyList<QuantityTakeoffRow> ToTakeoffRows(AvaQuantityRun run) => run.Records

@@ -37,13 +37,17 @@ internal sealed class PositionEditorWindow : Window
     private bool syncingLvTree;
     private LvEntry? selectedLv;
     private readonly Dictionary<string, bool> lvTreeExpansion = new(StringComparer.Ordinal);
+    private readonly IReadOnlySet<string>? unavailablePositions;
+    private readonly bool hasSavedPosition;
     public MappingPosition? Result { get; private set; }
     internal Action<Exception>? ErrorReporter { get; set; }
 
-    public PositionEditorWindow(AvaTemplate template, MappingPosition? existing)
+    public PositionEditorWindow(AvaTemplate template, MappingPosition? existing, IReadOnlySet<string>? unavailablePositions = null)
     {
         this.template = template;
+        this.unavailablePositions = unavailablePositions;
         lvById = template.EffectiveLvEntries.ToDictionary(position => position.Id, StringComparer.Ordinal); draft = existing == null ? new() : TemplateJson.Copy(existing);
+        hasSavedPosition = existing != null && lvById.ContainsKey(existing.LvItemId);
         lvExpandAll = EditorUi.Button("Alles aufklappen", () => ExpandLv(true));
         lvCollapseAll = EditorUi.Button("Alles zuklappen", () => ExpandLv(false));
         bindings = TemplateJson.Copy(draft.Quantity?.Variables ?? new List<FormulaVariable>());
@@ -209,12 +213,15 @@ internal sealed class PositionEditorWindow : Window
         try
         {
             lvTree.Items.Clear();
-            W.TreeViewItem Create(CatalogTreeNode node)
+            W.TreeViewItem Create(CatalogTreeNode node, bool root)
             {
+                bool alreadyAssigned = node.Key.StartsWith("item:", StringComparison.Ordinal) && unavailablePositions?.Contains(node.SourceId) == true;
                 var item = new W.TreeViewItem
                 {
                     Tag = node,
-                    IsExpanded = lvTreeExpansion.GetValueOrDefault(node.Key, false),
+                    IsExpanded = lvTreeExpansion.GetValueOrDefault(node.Key, root && !hasSavedPosition),
+                    IsEnabled = !alreadyAssigned,
+                    ToolTip = alreadyAssigned ? "Diese LV-Position ist in der Zuordnung bereits enthalten." : null,
                     Header = new W.TextBlock { Text = node.Label, FontWeight = node.IsLvSupplement ? FontWeights.Bold : FontWeights.Normal,
                         TextWrapping = TextWrapping.Wrap, MaxWidth = 850,
                         Margin = new Thickness(3, 4, 3, 4) }
@@ -224,10 +231,10 @@ internal sealed class PositionEditorWindow : Window
                     item.MouseDoubleClick += AcceptLvRow;
                 item.Expanded += (_, e) => { if (!syncingLvTree && ReferenceEquals(e.OriginalSource, item)) lvTreeExpansion[node.Key] = true; };
                 item.Collapsed += (_, e) => { if (!syncingLvTree && ReferenceEquals(e.OriginalSource, item)) lvTreeExpansion[node.Key] = false; };
-                foreach (var child in node.Children) item.Items.Add(Create(child));
+                foreach (var child in node.Children) item.Items.Add(Create(child, false));
                 return item;
             }
-            foreach (var node in CatalogTreeModel.BuildLv(template, lvSearch.Text)) lvTree.Items.Add(Create(node));
+            foreach (var node in CatalogTreeModel.BuildLv(template, lvSearch.Text)) lvTree.Items.Add(Create(node, true));
             if (selectedLv is { } selected && FindPosition(lvTree, selected.Id, revealSelection) is { } selectedItem)
                 selectedItem.IsSelected = true;
         }
@@ -276,6 +283,7 @@ internal sealed class PositionEditorWindow : Window
     internal MappingPosition BuildPosition()
     {
         if (selectedLv is not { } item) throw new InvalidDataException("Eine LV-Position auswählen.");
+        if (unavailablePositions?.Contains(item.Id) == true) throw new InvalidDataException("Diese LV-Position ist in der Zuordnung bereits enthalten.");
         var result = TemplateJson.Copy(draft); result.LvItemId = item.Id; result.Quantity = null;
         if (hasQuantity.IsChecked == true)
         {

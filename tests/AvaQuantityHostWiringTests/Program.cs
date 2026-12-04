@@ -17,9 +17,9 @@ Check(host.Contains("postMissing:") && host.Contains("handler.SetMissingRequest(
     && host.Contains("postExcel:") && host.Contains("handler.SetExcelRequest("),
     "Missing-element selection/isolation and configured Excel export must be wired through ExternalEvent.");
 Check(handler.Contains("public void SetExcelRequest(AvaQuantityTable table)")
-    && handler.Contains("AvaQuantityXlsxWriter.Save(")
+    && handler.Contains("destination.SavePrepared(path, output => AvaQuantityXlsxWriter.WriteAndVerify(output, table))")
     && handler.Contains("*.xlsx") && handler.Contains("ExportConfiguredExcel(activeDocument"),
-    "Configured XLSX must use the current document-checked external event and an explicit Excel picker/writer.");
+    "Configured XLSX must use the document-checked external event, explicit Excel picker and checked publication of the verified workbook.");
 Check(handler.IndexOf("sourceDocument.Equals(activeDocument)", StringComparison.Ordinal)
     < handler.IndexOf("ExportConfiguredExcel(activeDocument", StringComparison.Ordinal),
     "Document equality must be checked before exporting the modeless table.");

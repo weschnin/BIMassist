@@ -150,25 +150,28 @@ public static class X82QuantityWriter
         return result;
     }
 
-    public static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows, bool includeRebDetails = true)
+    public static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows,
+        bool includeRebDetails = true) => Save(path, template, rows, destination: null, includeRebDetails);
+
+    public static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows,
+        AvaExportDestination? destination, bool includeRebDetails = true)
     {
+        ArgumentNullException.ThrowIfNull(template);
         var content = Serialize(template, rows, includeRebDetails);
         var bytes = new UTF8Encoding(false, true).GetBytes(content);
-        var fullPath = Path.GetFullPath(path);
-        var temporary = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
+        var source = template.LvCatalog.Source;
+        var protectedPaths = AvaExportDestination.UserSettingsPaths()
+            .Concat(source != null && Path.IsPathFullyQualified(source.FileName) ? [source.FileName] : [])
+            .ToArray();
+        (destination ?? AvaExportDestination.NewFile(path, protectedPaths)).SavePrepared(path, output =>
         {
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes);
-                stream.Flush(true);
-            }
-            if (!bytes.SequenceEqual(File.ReadAllBytes(temporary))) throw new IOException("Die gespeicherte X82-Datei stimmt nicht mit der geprüften Ausgabe überein.");
-            if (File.Exists(fullPath))
-                throw new IOException("Der X82-Export erstellt ausschließlich neue Dateien. Wählen Sie einen noch nicht belegten Dateinamen.");
-            File.Move(temporary, fullPath);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            output.Write(bytes);
+            output.Flush();
+            output.Position = 0;
+            var saved = new byte[bytes.Length];
+            output.ReadExactly(saved);
+            if (!bytes.AsSpan().SequenceEqual(saved)) throw new IOException("Die gespeicherte X82-Datei stimmt nicht mit der geprüften Ausgabe überein.");
+        }, protectedPaths, source);
     }
 
     private static byte[] LoadSnapshot(SourceStamp source)

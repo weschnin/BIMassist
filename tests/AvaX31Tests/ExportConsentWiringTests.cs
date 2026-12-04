@@ -2,7 +2,7 @@ internal static class ExportConsentWiringTests
 {
     public static void Run(Action<string, Action> test)
     {
-        test("GAEB exports accept new file names and never request overwrite consent; Excel retains explicit consent", () =>
+        test("GAEB exports and Excel use a noncreating picker and the same explicit overwrite consent", () =>
         {
             var root = new DirectoryInfo(AppContext.BaseDirectory);
             while (root != null && !File.Exists(Path.Combine(root.FullName, "Commands/AvaX31ReviewCommand.cs"))) root = root.Parent;
@@ -16,22 +16,26 @@ internal static class ExportConsentWiringTests
                 "Pickers must accept a new name without creating a placeholder");
             Check(exports.Contains("AvaExportDestination.Choose(") && exports.Contains("DefaultButton = TaskDialogResult.No")
                 && exports.Contains("dialog.Show() == TaskDialogResult.Yes"), "Existing output needs an explicit Yes with default No");
-            foreach (var method in new[] { "ExportMeasuredX31", "ExportMeasuredX82" })
+            foreach (var (method, write) in new[] { ("ExportMeasuredX31", "SaveX31("),
+                ("ExportMeasuredX82", "SaveX82("), ("ExportConfiguredExcel", "destination.SavePrepared(") })
             {
                 var methodStart = exports.IndexOf("private void " + method + "(", StringComparison.Ordinal);
                 var next = exports.IndexOf("\n        private ", methodStart + 1, StringComparison.Ordinal);
                 var body = next < 0 ? exports[methodStart..] : exports[methodStart..next];
-                Check(!body.Contains("ChooseExportDestination(") && body.Contains("ChooseNewGaebDestination("),
-                    method + " must use the new-file-only policy");
-                Check(body.IndexOf("ShowDialog() != true", StringComparison.Ordinal) >= 0
-                    && body.IndexOf("ShowDialog() != true", StringComparison.Ordinal) < body.IndexOf("ChooseNewGaebDestination(", StringComparison.Ordinal),
-                    method + " must check for cancellation before preparing output");
+                var picker = body.IndexOf("ShowDialog() != true", StringComparison.Ordinal);
+                var consent = body.IndexOf("ChooseExportDestination(", StringComparison.Ordinal);
+                var cancelled = body.IndexOf("destination == null", StringComparison.Ordinal);
+                var save = body.IndexOf(write, StringComparison.Ordinal);
+                Check(picker >= 0 && consent > picker && cancelled > consent && save > cancelled,
+                    method + " must neither request consent on picker cancellation nor write after declined overwrite");
+                if (method != "ExportConfiguredExcel")
+                    Check(body[save..].Split(';')[0].Contains(", destination)"), method + " must publish with the checked consent");
             }
             Check(exports.Contains("sourceLv?.FileName", StringComparison.Ordinal)
                 && exports.Contains("source: sourceLv", StringComparison.Ordinal),
                 "All export formats must pass the full portable SourceStamp, not resolve its basename under the Revit cwd");
             foreach (var token in new[] { "document.PathName", "quantityRun?.ProjectPath", "workspace.LastTemplatePath",
-                "AvaWorkspace.DefaultSettingsPath", "sourceLv" })
+                "AvaWorkspace.DefaultSettingsPath", "AvaExportDestination.UserSettingsPaths()", "sourceLv" })
                 Check(exports.Contains(token), "Protected export path missing: " + token);
         });
     }

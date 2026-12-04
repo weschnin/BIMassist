@@ -14,7 +14,7 @@ internal sealed class LvPositionPickerWindow : Window
     private readonly List<CatalogTreeNode> completeTree;
     private readonly Dictionary<string, CatalogTreeNode> nodesByKey = new(StringComparer.Ordinal);
     private readonly HashSet<string> selectedIds = new(StringComparer.Ordinal);
-    private readonly HashSet<string> expandedNodeKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> expansion = new(StringComparer.Ordinal);
     private readonly W.TreeView tree = new() { Margin = new Thickness(4) };
     private readonly W.TextBox search = EditorUi.Input();
     private readonly W.TextBlock selectionCount = EditorUi.Text("0 Positionen ausgewählt");
@@ -100,15 +100,15 @@ internal sealed class LvPositionPickerWindow : Window
         try
         {
             tree.Items.Clear();
-            foreach (var node in CatalogTreeModel.BuildLv(template, search.Text)) tree.Items.Add(CreateItem(node));
+            foreach (var node in CatalogTreeModel.BuildLv(template, search.Text)) tree.Items.Add(CreateItem(node, true));
             RefreshSelectionVisuals();
         }
         finally { updatingChecks = false; }
     }
 
-    private W.TreeViewItem CreateItem(CatalogTreeNode node)
+    private W.TreeViewItem CreateItem(CatalogTreeNode node, bool root)
     {
-        var item = new W.TreeViewItem { Tag = node, IsExpanded = expandedNodeKeys.Contains(node.Key) };
+        var item = new W.TreeViewItem { Tag = node, IsExpanded = expansion.GetValueOrDefault(node.Key, root) };
         if (node.Key.StartsWith("item:", StringComparison.Ordinal))
             item.MouseDoubleClick += (_, args) =>
             {
@@ -118,8 +118,8 @@ internal sealed class LvPositionPickerWindow : Window
                 args.Handled = true;
             };
         EditorUi.SelectTreeItemOnClick(item);
-        item.Collapsed += (_, e) => { if (ReferenceEquals(e.OriginalSource, item)) expandedNodeKeys.Remove(node.Key); };
-        item.Expanded += (_, e) => { if (ReferenceEquals(e.OriginalSource, item)) expandedNodeKeys.Add(node.Key); };
+        item.Collapsed += (_, e) => { if (ReferenceEquals(e.OriginalSource, item)) expansion[node.Key] = false; };
+        item.Expanded += (_, e) => { if (ReferenceEquals(e.OriginalSource, item)) expansion[node.Key] = true; };
         var header = new W.StackPanel { Orientation = W.Orientation.Horizontal };
         bool selectable = node.Key.StartsWith("item:", StringComparison.Ordinal)
             || node.Key.StartsWith("category:", StringComparison.Ordinal)
@@ -135,7 +135,7 @@ internal sealed class LvPositionPickerWindow : Window
             TextWrapping = TextWrapping.Wrap, MaxWidth = 850,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 4, 2, 4) });
         item.Header = header;
-        foreach (var child in node.Children) item.Items.Add(CreateItem(child));
+        foreach (var child in node.Children) item.Items.Add(CreateItem(child, false));
         return item;
     }
 

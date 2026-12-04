@@ -8,6 +8,7 @@ namespace BIMassist.Ava.Core;
 public sealed class AvaWorkspace
 {
     private readonly string settingsPath;
+    internal string SettingsPath => settingsPath;
     private string? settingsError;
     public string? LastTemplatePath { get; private set; }
     internal bool HasRememberedTemplate => LastTemplatePath != null || settingsError != null;

@@ -13,10 +13,10 @@ internal static class Program
     {
         try
         {
-            LvPickerExpansionOnOpen();
-            Console.WriteLine("PASS bulk and new-position LV pickers open collapsed; edit reveals the existing position");
             AddedPositionOpensItsQuantityEditor();
-            Console.WriteLine("PASS newly added LV position opens quantity editor without reselecting");
+            Console.WriteLine("PASS Add uses one position editor; accepted quantities append and cancellation changes nothing");
+            LvPickerExpansionOnOpen();
+            Console.WriteLine("PASS LV pickers open at the first level; edit reveals the existing position");
             PickerDisplaysSourceUnit();
             Console.WriteLine("PASS picker displays immutable source LV unit");
             DoubleClickOpensExactSourceLongTextWithoutSelecting();
@@ -40,12 +40,14 @@ internal static class Program
                 var multiTree = ((DockPanel)picker.Content).Children.OfType<TreeView>().Single();
                 var singleTree = (TreeView)typeof(PositionEditorWindow).GetField("lvTree", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(positionEditor)!;
                 bool Collapsed(ItemsControl parent) => parent.Items.OfType<TreeViewItem>().All(item => !item.IsExpanded && Collapsed(item));
-                Check(Collapsed(multiTree), $"Bulk picker expanded on opening (existing position: {existing})");
-                if (!existing) Check(Collapsed(singleTree), "New-position editor expanded on opening");
+                bool ShowsFirstLevel(TreeView tree) => tree.Items.OfType<TreeViewItem>().All(root => root.IsExpanded
+                    && root.Items.OfType<TreeViewItem>().All(child => child.IsVisible) && Collapsed(root));
+                if (!existing) Check(ShowsFirstLevel(singleTree), "New-position editor must reveal unexpanded first-level rows on opening");
                 else
                     Check(picker.SelectedPositionIds.SequenceEqual(["second"])
                         && singleTree.SelectedItem is TreeViewItem { IsVisible: true }
                         && positionEditor.BuildPosition().LvItemId == "second", "LV pickers did not restore the existing selection");
+                Check(ShowsFirstLevel(multiTree), $"LV picker must reveal unexpanded first-level rows on opening (existing position: {existing})");
                 Click(picker, "Alles aufklappen");
                 Check(((TreeViewItem)multiTree.Items[0]).IsExpanded, "Explicit expand must still open the picker tree");
                 Click(picker, "Alles zuklappen");
@@ -73,37 +75,61 @@ internal static class Program
         var saved = new MappingPosition { LvItemId = "first", Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 1, Unit = "St" } };
         var group = new MappingEditorWindow(template, new MappingRule { BgkKey = "01-10", TypeNumber = "100", Positions = [saved] });
         group.ShowInTaskbar = false; group.WindowStartupLocation = WindowStartupLocation.Manual; group.Left = -10000; group.Top = -10000;
-        bool pickerAccepted = false, quantityTabActive = true;
-        var editedPositions = new HashSet<string>(StringComparer.Ordinal);
+        bool openedCheckboxPicker = false;
+        string choice = "second";
+        bool accept = false;
+        int observed = 0;
+        Exception? driverFailure = null;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
         timer.Tick += (_, _) =>
         {
-            if (!pickerAccepted && group.OwnedWindows.OfType<LvPositionPickerWindow>().FirstOrDefault() is { } picker)
+            if (group.OwnedWindows.OfType<LvPositionPickerWindow>().FirstOrDefault() is { } picker)
             {
-                picker.SetNodeChecked(Descendants(CatalogTreeModel.BuildLv(template)).Single(node => node.Key == "item:second"), true);
-                picker.SetNodeChecked(Descendants(CatalogTreeModel.BuildLv(template)).Single(node => node.Key == "item:third"), true);
-                pickerAccepted = true;
-                Click(picker, "Auswahl übernehmen");
+                openedCheckboxPicker = true;
+                picker.Close();
             }
             if (group.OwnedWindows.OfType<PositionEditorWindow>().FirstOrDefault() is { } editor)
             {
-                var tabs = ((DockPanel)editor.Content).Children.OfType<TabControl>().Single();
-                quantityTabActive &= tabs.SelectedIndex == 1;
-                editedPositions.Add(editor.BuildPosition().LvItemId);
-                Click(editor, "Abbrechen");
+                observed++;
+                try
+                {
+                    editor.ErrorReporter = error => driverFailure = error;
+                    var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    var tree = (TreeView)typeof(PositionEditorWindow).GetField("lvTree", flags)!.GetValue(editor)!;
+                    var rows = tree.Items.OfType<TreeViewItem>().Select(Rows).SelectMany(items => items).ToArray();
+                    Check(!rows.Single(row => row.Tag is CatalogTreeNode { Key: "item:first" }).IsEnabled, "Previously assigned LV item can be selected again");
+                    rows.Single(row => row.Tag is CatalogTreeNode node && node.Key == "item:" + choice).IsSelected = true;
+                    if (!accept) return;
+                    ((CheckBox)typeof(PositionEditorWindow).GetField("hasQuantity", flags)!.GetValue(editor)!).IsChecked = true;
+                    ((TextBox)typeof(PositionEditorWindow).GetField("constantValue", flags)!.GetValue(editor)!).Text = "2";
+                    Click(editor, "Position übernehmen");
+                    Check(!editor.IsVisible, "Accepting a valid position did not close the editor");
+                }
+                catch (Exception ex) { driverFailure ??= ex; }
+                finally { if (editor.IsVisible) editor.Close(); }
             }
         };
         try
         {
             group.Show(); timer.Start();
-            Click(group, "Leistungsposition(en) hinzufügen…");
-            Check(pickerAccepted && editedPositions.SetEquals(["second", "third"]) && quantityTabActive,
-                "Every newly added position must immediately open its own quantity tab, not only the first position");
+            var groupTabs = ((DockPanel)group.Content).Children.OfType<TabControl>().Single();
+            var commands = ((DockPanel)((TabItem)groupTabs.Items[2]).Content).Children.OfType<WrapPanel>().Single();
+            var add = commands.Children.OfType<Button>().Single(b => b.Content.ToString()!.Contains("hinzufügen"));
+            add.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(!openedCheckboxPicker && observed == 1, "Add must open one complete position editor, not a checkbox picker");
+            Check(driverFailure == null && group.BuildRule().Positions.Select(p => p.Id).SequenceEqual([saved.Id]), "Cancelling Add changed the mapping: " + driverFailure);
+            accept = true;
+            add.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(driverFailure == null && group.BuildRule().Positions.Select(p => p.LvItemId).SequenceEqual(["first", "second"]), "One accepted position must append: " + driverFailure);
+            choice = "third";
+            add.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(driverFailure == null && observed == 3 && group.IsVisible, "Add must be repeatable without closing the mapping editor: " + driverFailure);
             var positionTab = (TabItem)((TabControl)((DockPanel)group.Content).Children.OfType<TabControl>().Single()).Items[2];
             var grid = ((DockPanel)positionTab.Content).Children.OfType<DataGrid>().Single();
             Check(grid.SelectedItem != null && grid.SelectedItem.GetType().GetProperty("Position")!.GetValue(grid.SelectedItem) is MappingPosition { LvItemId: "third" },
                 "Last newly added position was not selected after returning from its quantity editor");
-            Check(group.BuildRule().Positions.Count == 3 && group.BuildRule().Positions.Single(p => p.LvItemId == "first").Quantity?.Unit == "St",
+            Check(group.BuildRule().Positions.Select(p => (p.LvItemId, p.Quantity?.Unit, p.Quantity?.ConstantValue))
+                .SequenceEqual(new (string, string?, decimal?)[] { ("first", "St", 1), ("second", "m²", 2), ("third", "m", 2) }),
                 "Adding additional positions altered the saved sibling quantity");
             Check(template.LvCatalog.Entries.Single(p => p.Id == "second").Unit == "m²", "Source LV unit was mutated");
         }
@@ -173,13 +199,10 @@ internal static class Program
         button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
     }
 
-    private static IEnumerable<CatalogTreeNode> Descendants(IEnumerable<CatalogTreeNode> nodes)
+    private static IEnumerable<TreeViewItem> Rows(TreeViewItem row)
     {
-        foreach (var node in nodes)
-        {
-            yield return node;
-            foreach (var child in Descendants(node.Children)) yield return child;
-        }
+        yield return row;
+        foreach (var child in row.Items.OfType<TreeViewItem>().SelectMany(Rows)) yield return child;
     }
 
     private static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }

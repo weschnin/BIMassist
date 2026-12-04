@@ -24,6 +24,20 @@ Check(clear!.Parent == import.Parent && clear.Attribute("CommandParameter") == n
 Check(vm.Contains("ClearSelectedBgk = new RelayCommand(_clearBgk.Queue)") && vm.Contains("_clearBgk.Close()"),
     "The clear button must queue the API-captured selection and release the ExternalEvent session on shutdown");
 Console.WriteLine("PASS BGK Manager clear-action wiring (static; no live host claim)");
+
+// Model assignment is not a catalog save. The same dirty state must still block
+// the AVA replacement after the assignment has been accepted by Revit.
+var assign = xaml.Descendants(wpf + "Button").Single(b => (string?)b.Attribute("Command") == "{Binding SendValues}");
+Check(assign != null && vm.Contains("SendValues = new RelayCommands<Typmarkierung>(SendValuesExecute"),
+    "The model assignment button must reach the Manager assignment handler");
+var assignmentBody = vm.Split("private void SendValuesExecute(", StringSplitOptions.None)[1].Split("\n        private ", StringSplitOptions.None)[0];
+Check(assignmentBody.Contains("_assignEvent.Raise()") && !System.Text.RegularExpressions.Regex.IsMatch(assignmentBody, @"\bchanged\s*=\s*false\b"),
+    "Model BGK assignment must not mark unsaved Manager catalog edits as saved");
+var startup = File.ReadAllText(Path.Combine(root, "Commands", "BGKManagerCommandStartup.cs"));
+Check(startup.Contains("manager.EnsureCatalogReplaceAllowed()") && startup.Contains("ReplaceConfigured(path, xml, protectedPaths, EnsureCurrentManager,"),
+    "The AVA transfer must use the live Manager replacement guard");
+Console.WriteLine("PASS model BGK assignment preserves the dirty state used by AVA transfer (static wiring)");
+
 UiLayoutTests.Run(import, clear);
 WriterTests.Run();
 WorkflowTests.Run();

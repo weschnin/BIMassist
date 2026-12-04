@@ -181,6 +181,11 @@ internal static class Program
                 }
                 catch (IOException) { }
                 Require(original.SequenceEqual(File.ReadAllBytes(path)), "Existing X82 target bytes were changed");
+                var template = Read(Fixture);
+                var rows = new[] { new QuantityTakeoffRow("FirstItem", 1m, "m2", "", "101") };
+                var consent = AvaExportDestination.Choose(path, [], _ => true, template.LvCatalog.Source);
+                X82QuantityWriter.Save(path, template, rows, consent);
+                ValidateX82(XDocument.Load(path));
                 Equal(1, Directory.GetFiles(directory).Length);
             });
         });
@@ -480,29 +485,116 @@ internal static class Program
             AvaQuantityRunExport.SaveX31(path, run);
             Validate(File.ReadAllText(path));
         });
+        Test("convenience X31 X82 and XLSX saves protect AVA user settings paths", () =>
+        {
+            var template = Read(Fixture);
+            var record = new AvaQuantityRecord(Guid.NewGuid(), "B0000001", "FirstItem", "01.0010",
+                "Position", "m2", "42", "", "", "", "", "", "", 5m);
+            var run = new AvaQuantityRun(1, Guid.NewGuid(), DateTimeOffset.UtcNow, "Project", "", "all",
+                TemplateJson.Serialize(template), [record]);
+            var table = new AvaQuantityTable([new("Result", "Ergebnis", 100)],
+                [new object?[] { 5m }]);
+            var paths = new[] { Environment.GetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS")!,
+                Environment.GetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES")! };
+            foreach (var path in paths)
+            {
+                Require(!File.Exists(path), "The isolated user settings fixture must start absent.");
+                RefuseAndClean(path, () => AvaQuantityRunExport.SaveX31(path, run));
+                RefuseAndClean(path, () => AvaQuantityRunExport.SaveX82(path, run));
+                RefuseAndClean(path, () => AvaQuantityXlsxWriter.Save(path, table));
+                RefuseAndClean(path, () => X31Writer.Save(path, template, [new("FirstItem", 5m, "m2", "", "42")]));
+                RefuseAndClean(path, () => X31Writer.SaveMeasured(path, template, [record]));
+                RefuseAndClean(path, () => X82QuantityWriter.Save(path, template,
+                    [new("FirstItem", 5m, "m2", "", "42")], includeRebDetails: false));
+            }
+            var oldWorkspace = Environment.GetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS");
+            var oldChoices = Environment.GetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES");
+            try
+            {
+                Environment.SetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS", null);
+                Environment.SetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES", null);
+                var defaults = AvaExportDestination.UserSettingsPaths();
+                var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                Equal(Path.GetFullPath(Path.Combine(local, "BIMassist", "ava-workspace.json")), defaults[0]);
+                Equal(Path.GetFullPath(Path.Combine(local, "BIMassist", "ava-parameter-choices.json")), defaults[1]);
+                foreach (var path in defaults)
+                {
+                    var existed = File.Exists(path);
+                    var prior = existed ? File.ReadAllBytes(path) : null;
+                    try { Reject(() => X31Writer.Save(path, template, [new("FirstItem", 5m, "m2", "", "42")])); }
+                    finally
+                    {
+                        Equal(existed, File.Exists(path));
+                        if (prior != null) Require(prior.SequenceEqual(File.ReadAllBytes(path)), "A default AVA settings file changed.");
+                    }
+                    try { Reject(() => X31Writer.SaveMeasured(path, template, [record])); }
+                    finally
+                    {
+                        Equal(existed, File.Exists(path));
+                        if (prior != null) Require(prior.SequenceEqual(File.ReadAllBytes(path)), "A default AVA settings file changed.");
+                    }
+                    try { Reject(() => X82QuantityWriter.Save(path, template,
+                        [new("FirstItem", 5m, "m2", "", "42")], includeRebDetails: false)); }
+                    finally
+                    {
+                        Equal(existed, File.Exists(path));
+                        if (prior != null) Require(prior.SequenceEqual(File.ReadAllBytes(path)), "A default AVA settings file changed.");
+                    }
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS", oldWorkspace);
+                Environment.SetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES", oldChoices);
+            }
+        });
         ExportDestinationTests.Run(Test);
         ExportConsentWiringTests.Run(Test);
-        Test("persisted run X82 replaces existing output only with checked explicit user consent", () =>
+        foreach (var format in new[] { "X31", "X82" })
         {
-            WithDirectory(directory =>
+            Test($"persisted run {format} accepts new output and replaces an existing export only with fresh scoped consent", () => WithDirectory(directory =>
             {
-                var path = Path.Combine(directory, "approved.x82");
-                File.WriteAllText(path, "previous export");
+                var path = Path.Combine(directory, "approved." + format.ToLowerInvariant());
                 var template = Read(Fixture);
                 var record = new AvaQuantityRecord(Guid.NewGuid(), "B0000001", "FirstItem", "01.0010",
                     "Position", "m2", "42", "", "", "", "", "", "", 5m);
                 var run = new AvaQuantityRun(1, Guid.NewGuid(), DateTimeOffset.UtcNow, "Project", "", "all",
                     TemplateJson.Serialize(template), [record]);
+                void Save(AvaExportDestination? destination)
+                {
+                    if (format == "X31") AvaQuantityRunExport.SaveX31(path, run, destination);
+                    else AvaQuantityRunExport.SaveX82(path, run, destination);
+                }
+
+                Save(AvaExportDestination.Choose(path, [], _ => throw new Exception("A new export must not prompt.")));
+                if (format == "X31") Validate(File.ReadAllText(path));
+                else ValidateX82(XDocument.Load(path));
+
+                var previous = new byte[] { 0, 255, 128, 10, 42 };
+                File.WriteAllBytes(path, previous);
+                var declined = AvaExportDestination.Choose(path, [], _ => false);
+                Require(declined == null, "Declining consent must not authorize output.");
+                try { Save(null); throw new Exception("Existing export was replaced without consent."); }
+                catch (IOException) { }
+                Require(previous.SequenceEqual(File.ReadAllBytes(path)), "Declined overwrite changed existing bytes.");
+
+                var stale = AvaExportDestination.Choose(path, [], _ => true);
+                File.WriteAllText(path, "concurrent edit");
+                try { Save(stale); throw new Exception("Stale consent replaced the concurrent edit."); }
+                catch (IOException) { }
+                Equal("concurrent edit", File.ReadAllText(path));
+
                 var confirmations = 0;
                 Func<string, bool> confirm = selected => { Equal(Path.GetFullPath(path), selected); confirmations++; return true; };
-                var destination = AvaExportDestination.Choose(path, [], confirm);
-                AvaQuantityRunExport.SaveX82(path, run, destination);
+                Save(AvaExportDestination.Choose(path, [], confirm));
                 Equal(1, confirmations);
-                Equal(AvaQuantityRunExport.SerializeX82(run), File.ReadAllText(path));
-                ValidateX82(XDocument.Load(path));
+                var saved = File.ReadAllText(path);
+                Equal(format == "X31" ? AvaQuantityRunExport.SerializeX31(run) : AvaQuantityRunExport.SerializeX82(run), saved);
+                if (format == "X31") Validate(saved);
+                else ValidateX82(XDocument.Load(path));
                 Equal(1, Directory.GetFiles(directory).Length);
-            });
-        });
+            }));
+        }
         Test("portable source stamps protect original outside cwd renamed identical copies and modified source basenames", () =>
         {
             WithDirectory(directory =>
@@ -1360,7 +1452,7 @@ internal static class Program
             try { X31Writer.Serialize(loaded, [new("FirstItem", 1m, "m", "")]); throw new Exception("Legacy snapshot absence was guessed"); }
             catch (InvalidDataException ex) { Require(ex.Message.Contains("erneut importieren"), "Missing explicit reimport guidance"); }
         });
-        Test("Save roundtrips verified UTF8 DA31 and atomically replaces an existing target", () =>
+        Test("Save roundtrips verified UTF8 DA31 and replaces an existing target only with scoped consent", () =>
         {
             WithDirectory(directory =>
             {
@@ -1420,9 +1512,11 @@ internal static class Program
     }
     static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows)
     {
-        var method = typeof(X31Writer).GetMethod("Save", [typeof(string), typeof(AvaTemplate), typeof(IReadOnlyList<QuantityTakeoffRow>)]);
+        var method = typeof(X31Writer).GetMethod("Save", [typeof(string), typeof(AvaTemplate),
+            typeof(IReadOnlyList<QuantityTakeoffRow>), typeof(AvaExportDestination)]);
         Require(method != null, "Public Save(string, AvaTemplate, IReadOnlyList<QuantityTakeoffRow>) is missing");
-        try { method!.Invoke(null, [path, template, rows]); }
+        var destination = AvaExportDestination.Choose(path, [], _ => true);
+        try { method!.Invoke(null, [path, template, rows, destination]); }
         catch (System.Reflection.TargetInvocationException e) when (e.InnerException != null)
         { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw(); throw; }
     }
@@ -1457,4 +1551,5 @@ internal static class Program
     static void Require(bool condition, string message) { if(!condition) throw new Exception(message); }
     static void Equal<T>(T expected, T actual) { if(!Equals(expected, actual)) throw new Exception($"Expected {expected}, got {actual}"); }
     static void Reject(Action action) { try { action(); } catch(InvalidDataException) { return; } throw new Exception("Expected InvalidDataException"); }
+    static void RefuseAndClean(string path, Action action) { try { Reject(action); } finally { if (File.Exists(path)) File.Delete(path); } }
 }

@@ -34,10 +34,11 @@ public static class AvaFileDialogs
         FileName = workingPath == null ? "AVA-Vorlage.json" : Path.GetFileName(workingPath)
     };
 
-    public static SaveFileDialog SaveBgkCatalog(string? configuredPath = null) => new()
+    public static SaveFileDialog SaveBgkCatalog() => new()
     {
-        Title = "BGK-Manager-XML exportieren", Filter = Filter("BGK-Manager-Katalog", ".xml"), FilterIndex = 1,
-        DefaultExt = ".xml", AddExtension = true, OverwritePrompt = true, CheckPathExists = true,
-        FileName = configuredPath == null ? "BGK-Katalog.xml" : Path.GetFileName(configuredPath)
+        Title = "BGK-Katalog extern speichern", Filter = Filter("BGK-Manager-Katalog", ".xml"), FilterIndex = 1,
+        DefaultExt = ".xml", AddExtension = true, CheckFileExists = false, CreateTestFile = false,
+        CreatePrompt = false, OverwritePrompt = false, CheckPathExists = true,
+        FileName = "BGK-Katalog.xml"
     };
 }

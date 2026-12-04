@@ -540,7 +540,17 @@ internal static class Program
             Check(added.LvItemId == "second" && added.Quantity?.Unit == "m²" && added.Quantity.ConstantValue == 3, "Add lost LV identity or quantity");
             Check(System.Text.Json.JsonSerializer.Serialize(editor.Document.Mappings[0].Positions[0]) == sibling, "Add changed sibling IDs/quantity");
             var addedSnapshot = System.Text.Json.JsonSerializer.Serialize(added);
-            OpenChild(window, "Leistungsposition hinzufügen…", position => { position.SelectLvEntry("second"); Click(position, "Position übernehmen"); });
+            OpenChild(window, "Leistungsposition hinzufügen…", position =>
+            {
+                var existing = Row(Field<TreeView>(position, "lvTree"), "item:second");
+                Check(!existing.IsEnabled, "A sibling's previously assigned LV position must be disabled");
+                Exception? rejected = null;
+                position.ErrorReporter = error => rejected = error;
+                position.SelectLvEntry("second");
+                Click(position, "Position übernehmen");
+                Check(rejected is InvalidDataException && position.IsVisible && position.Result == null, "Duplicate position must not be accepted");
+                Click(position, "Abbrechen");
+            });
             Check(editor.Document.Mappings[0].Positions.Count == 2 && System.Text.Json.JsonSerializer.Serialize(editor.Document.Mappings[0].Positions[1]) == addedSnapshot,
                 "Repeated add duplicated existing LV identity or replaced its independent quantity/ID");
             OpenChild(window, "Leistungsposition hinzufügen…", position => { position.SelectLvEntry("third"); Click(position, "Abbrechen"); });
@@ -570,7 +580,15 @@ internal static class Program
                 Check(child is PositionEditorWindow, "Add must open PositionEditorWindow directly, not " + child?.GetType().Name);
                 seen = true; action((PositionEditorWindow)child!);
             }
-            catch (Exception ex) { failure = ex; child?.Close(); }
+            catch (Exception ex) { failure = ex; }
+            finally
+            {
+                if (child?.IsVisible == true)
+                {
+                    failure ??= new Exception("Position test left its modal dialog open");
+                    child.Close();
+                }
+            }
         };
         try { timer.Start(); Click(parent, label); }
         finally { timer.Stop(); }

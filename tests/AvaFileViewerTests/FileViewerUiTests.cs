@@ -34,7 +34,7 @@ internal static class FileViewerUiTests
         finally { window.Close(); File.Delete(path); }
         Console.WriteLine("PASS STA actual X31 Viewer table, read-only bindings, raw comments/continuations and disclosed metadata");
     }
-    internal static void ViewerButtonsHaveIndependentRow()
+    internal static void ViewerButtonsShareFileToolbar()
     {
         var constructor = typeof(AvaQuantityRunWindow).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
         Program.Check(constructor.GetParameters().Any(parameter => parameter.Name == "openX31Viewer"), "Mengenermittlung must offer independent X31/X82 file-viewer actions.");
@@ -47,13 +47,17 @@ internal static class FileViewerUiTests
             "postX31" or "postX82" => (Action)(() => modelCalls++),
             "postGrouping" => (Action<GroupingParameterOption?>)(_ => { }), "postRecalculate" => (Action<bool>)(_ => modelCalls++),
             "openX31Viewer" => (Action)(() => x31++), "openX82Viewer" => (Action)(() => x82++),
+            "openTemplate" => (Action)(() => modelCalls++),
             _ => parameter.DefaultValue
         }).ToArray();
         var window = (AvaQuantityRunWindow)constructor.Invoke(values);
         try
         {
+            window.Width = window.MinWidth;
             window.Show();
+            window.UpdateLayout();
             var buttons = Descendants<Button>(window).ToDictionary(button => button.Content.ToString()!);
+            var layout = (Grid)window.Content;
             var currentRun = typeof(AvaQuantityRunWindow).GetProperty("CurrentRun", BindingFlags.Instance | BindingFlags.NonPublic);
             Program.Check(currentRun != null && ReferenceEquals(currentRun.GetValue(window), run), "Host viewer metadata must be sourced from the current run.");
             var replacement = run with { RunId = Guid.NewGuid(), TemplateJson = "new snapshot" };
@@ -61,15 +65,33 @@ internal static class FileViewerUiTests
             Program.Check(ReferenceEquals(currentRun!.GetValue(window), replacement), "SetRun must refresh the snapshot offered to file viewers.");
             var x31Button = buttons["X31 Viewer"]; var x82Button = buttons["X82 Viewer"];
             Program.Check(x31Button.IsEnabled && x82Button.IsEnabled && Descendants<DataGrid>(window).Single().SelectedItems.Count == 0, "File viewers must be available without selected rows, even on an empty run.");
-            Program.Check(Grid.GetRow((UIElement)x31Button.Parent) == 3 && ReferenceEquals(x31Button.Parent, x82Button.Parent)
-                && Grid.GetRow((UIElement)buttons["Selektieren"].Parent) == 1
-                && Grid.GetRow((UIElement)buttons["X31 exportieren"].Parent) == 2, "Preserve actions and exports in first two rows; place viewers in their own compact third row.");
+            var modelRow = buttons["Selektieren"].Parent;
+            var fileRow = buttons["X31 exportieren"].Parent;
+            Program.Check(!ReferenceEquals(modelRow, fileRow)
+                && new[] { "Neu berechnen", "Selektieren", "Isolieren", "Fehlende selektieren", "Fehlende isolieren" }
+                    .All(label => ReferenceEquals(buttons[label].Parent, modelRow))
+                && new[] { "X31 Viewer", "X82 Viewer", "X82 exportieren", "Excel exportieren", "AVA-Vorlage öffnen" }
+                    .All(label => ReferenceEquals(buttons[label].Parent, fileRow)),
+                "Model actions must live on the first toolbar row, with the file viewers by the exports on the second.");
+            Program.Check(buttons.Values.All(button => ReferenceEquals(button.Parent, modelRow) || ReferenceEquals(button.Parent, fileRow)),
+                "Every toolbar button must be in one of the two rows.");
+            foreach (var group in buttons.Values.GroupBy(button => button.Parent))
+            {
+                Program.Check(group.Select(button => button.TranslatePoint(new Point(0, 0), layout).Y).Distinct().Count() == 1,
+                    "Toolbar buttons must not wrap at minimum window width.");
+                foreach (var button in group)
+                {
+                    var right = button.TranslatePoint(new Point(button.ActualWidth, 0), layout).X;
+                    Program.Check(right <= layout.ActualWidth + 0.5,
+                        $"'{button.Content}' ends at {right:F1} in a {layout.ActualWidth:F1}-wide layout (window {window.ActualWidth:F1}, minimum {window.MinWidth:F1}).");
+                }
+            }
             x31Button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             x82Button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Program.Check(x31 == 1 && x82 == 1 && modelCalls == 0, "File viewing must not reuse model actions or export callbacks.");
         }
         finally { window.Close(); }
-        Console.WriteLine("PASS STA Mengenermittlung independent viewer buttons in third row, no selection/model/export dependency");
+        Console.WriteLine("PASS STA Mengenermittlung two single-line toolbars at minimum width, viewers independent of model and exports");
     }
     internal static void OwnedSessionsSurviveCancelAndFailure()
     {
