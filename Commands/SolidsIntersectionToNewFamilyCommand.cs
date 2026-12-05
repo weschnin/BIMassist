@@ -41,10 +41,10 @@ namespace BIMassist.Commands
                     return Result.Cancelled;
                 }
 
-                string familyName = Microsoft.VisualBasic.Interaction.InputBox(
+                string familyName = BIMassist.UI.LegacyDialogs.LegacyPrompt.Show(
                     "Bitte einen neuen Familienamen für die Schnittmengen eingeben:",
                     "Neue Familie als Schnittmenge",
-                    "Schnittmenge");
+                    "Schnittmenge", uiapp.MainWindowHandle);
 
                 if (string.IsNullOrWhiteSpace(familyName))
                     return Result.Cancelled;

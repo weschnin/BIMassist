@@ -114,6 +114,7 @@ internal sealed class ParameterSourceWindow : Window
     public ParameterSource? Result { get; private set; }
     public ParameterSourceWindow(AvaTemplate template, ParameterSource initial, Action<ParameterSource> validate)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         Title = "Identifikationsquelle bearbeiten"; Width = 760; Height = 670; MinWidth = 620; MinHeight = 520;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var panel = new W.DockPanel { Margin = new Thickness(18) };

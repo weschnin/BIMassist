@@ -769,6 +769,7 @@ namespace BIMassist.Services
                 WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen,
                 ResizeMode = System.Windows.ResizeMode.NoResize
             };
+            BIMassist.UI.Services.ThemeService.Apply(dialog);
 
             var stackPanel = new System.Windows.Controls.StackPanel { Margin = new System.Windows.Thickness(15) };
 

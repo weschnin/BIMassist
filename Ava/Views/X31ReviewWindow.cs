@@ -13,6 +13,13 @@ namespace BIMassist.Ava.Views;
 /// <summary>Modeless table for reviewing an exported X31 file. Revit work is posted through the injected boundary.</summary>
 internal sealed class X31ReviewWindow : Window
 {
+    private static TextBlock ThemedText(TextBlock text, string brush)
+    {
+        text.SetResourceReference(TextBlock.ForegroundProperty, brush);
+        return text;
+    }
+
+
     private readonly Action<X31SelectionPlan, bool> postSelectionRequest;
     private readonly TextBlock statusText;
     internal DataGrid ReviewGrid { get; }
@@ -24,6 +31,7 @@ internal sealed class X31ReviewWindow : Window
     internal X31ReviewWindow(X31ReviewDocument document, Action<X31SelectionPlan, bool> postSelectionRequest,
         Action<bool>? postMissingRequest = null)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         ArgumentNullException.ThrowIfNull(document);
         this.postSelectionRequest = postSelectionRequest ?? throw new ArgumentNullException(nameof(postSelectionRequest));
         Title = "Prüfung der Mengenermittlung";
@@ -53,25 +61,23 @@ internal sealed class X31ReviewWindow : Window
             ToolTip = document.SourceName,
             Margin = new Thickness(0, 0, 0, 6)
         });
-        header.Children.Add(new TextBlock
+        header.Children.Add(ThemedText(new TextBlock
         {
             Text = "ElementIDs werden im aktuell aktiven Revit-Dokument aufgelöst."
                 + (document.TemplateSource.Length == 0 ? "" : "\nLV-Angaben ergänzt aus: " + document.TemplateSource),
             TextWrapping = TextWrapping.Wrap,
-            Foreground = WpfBrushes.DimGray,
             Margin = new Thickness(0, 0, 0, 6)
-        });
+        }, "Brush.TextSecondary"));
         if (document.Warnings.Count > 0)
         {
             var shown = string.Join(Environment.NewLine, document.Warnings.Take(3));
             if (document.Warnings.Count > 3) shown += $"{Environment.NewLine}… und {document.Warnings.Count - 3} weitere Hinweise.";
-            header.Children.Add(new TextBlock
+            header.Children.Add(ThemedText(new TextBlock
             {
                 Text = $"Hinweise ({document.Warnings.Count}):{Environment.NewLine}{shown}",
                 TextWrapping = TextWrapping.Wrap,
-                Foreground = WpfBrushes.DarkGoldenrod,
                 Margin = new Thickness(0, 0, 0, 8)
-            });
+            }, "Brush.Warning"));
         }
 
         var actionPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -126,12 +132,12 @@ internal sealed class X31ReviewWindow : Window
         ReviewGrid.Columns.Add(TextColumn("Berechnungsansatz", nameof(X31ReviewRow.Formula), 280));
         ReviewGrid.Columns.Add(TextColumn("Ergebnis", nameof(X31ReviewRow.Result), 110));
         ReviewGrid.Columns.Add(TextColumn("Einheit", nameof(X31ReviewRow.Unit), 75));
-        var groupStyle = new Style(typeof(DataGridRow));
+        var groupStyle = new Style(typeof(DataGridRow), (Style)FindResource("Ui.DataGridRow"));
         groupStyle.Triggers.Add(new DataTrigger
         {
             Binding = new Binding(nameof(X31ReviewRow.Kind)),
             Value = X31ReviewRowKind.GroupComment,
-            Setters = { new Setter(Control.FontWeightProperty, FontWeights.SemiBold), new Setter(Control.BackgroundProperty, WpfBrushes.LemonChiffon) }
+            Setters = { new Setter(Control.FontWeightProperty, FontWeights.SemiBold), new Setter(Control.BackgroundProperty, new DynamicResourceExtension("Brush.AccentSubtle")) }
         });
         ReviewGrid.RowStyle = groupStyle;
         ReviewGrid.SelectionChanged += (_, _) =>

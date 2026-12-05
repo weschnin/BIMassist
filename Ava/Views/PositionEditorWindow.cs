@@ -44,6 +44,7 @@ internal sealed class PositionEditorWindow : Window
 
     public PositionEditorWindow(AvaTemplate template, MappingPosition? existing, IReadOnlySet<string>? unavailablePositions = null)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         this.template = template;
         this.unavailablePositions = unavailablePositions;
         lvById = template.EffectiveLvEntries.ToDictionary(position => position.Id, StringComparer.Ordinal); draft = existing == null ? new() : TemplateJson.Copy(existing);
@@ -91,12 +92,10 @@ internal sealed class PositionEditorWindow : Window
         lvSearch.TextChanged += (_, _) => RefreshLvTree();
         selectedLv = lvById.GetValueOrDefault(draft.LvItemId);
         RefreshLvTree(revealSelection: true);
-        Loaded += (_, _) =>
+        Loaded += (_, _) => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
         {
-            if (lvTree.SelectedItem is not W.TreeViewItem { IsVisible: true } selected) return;
-            ((W.TextBlock)selected.Header).BringIntoView();
-            selected.Focus();
-        };
+            if (lvTree.SelectedItem is W.TreeViewItem selected) BringTreeItemIntoView(selected);
+        }));
         lvDetail.Text = selectedLv is { } initial ? LvPositionDisplay.Details(template.LvCatalog, initial) : "";
         tabs.Items.Add(new W.TabItem { Header = "1  Leistungsposition", Content = lvPanel });
         var panel = new W.StackPanel { Margin = new Thickness(12) };
@@ -260,6 +259,45 @@ internal sealed class PositionEditorWindow : Window
         var target = FindPosition(lvTree, id, reveal: true);
         if (target == null) throw new InvalidDataException($"LV-Position {id} ist im Katalog nicht vorhanden.");
         target.IsSelected = true;
+        if (IsLoaded) BringTreeItemIntoView(target);
+    }
+
+    private void BringTreeItemIntoView(W.TreeViewItem target)
+    {
+        var path = new Stack<W.TreeViewItem>();
+        for (W.TreeViewItem? current = target; current != null;
+             current = W.ItemsControl.ItemsControlFromItemContainer(current) as W.TreeViewItem)
+            path.Push(current);
+
+        W.ItemsControl parent = lvTree;
+        while (path.Count > 0)
+        {
+            var item = path.Pop();
+            if (parent is W.TreeViewItem parentItem) parentItem.IsExpanded = true;
+            parent.ApplyTemplate();
+            parent.UpdateLayout();
+            int index = parent.ItemContainerGenerator.IndexFromContainer(item);
+            if (index < 0) index = parent.Items.IndexOf(item);
+            if (index >= 0 && FindVisualDescendant<W.VirtualizingStackPanel>(parent) is { } panel)
+                panel.BringIndexIntoViewPublic(index);
+            parent.UpdateLayout();
+            parent = item;
+        }
+
+        target.BringIntoView();
+        target.Focus();
+    }
+
+    private static T? FindVisualDescendant<T>(System.Windows.DependencyObject root) where T : System.Windows.DependencyObject
+    {
+        if (root is not System.Windows.Media.Visual && root is not System.Windows.Media.Media3D.Visual3D) return null;
+        for (int index = 0; index < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, index);
+            if (child is T match) return match;
+            if (FindVisualDescendant<T>(child) is { } nested) return nested;
+        }
+        return null;
     }
     private W.TreeViewItem? FindPosition(W.ItemsControl parent, string id, bool reveal)
     {
@@ -354,6 +392,7 @@ internal sealed class FormulaVariableWindow : Window
     public FormulaVariable? Result { get; private set; }
     public FormulaVariableWindow(AvaTemplate template, FormulaVariable? existing)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         var draft = existing == null ? new FormulaVariable() : TemplateJson.Copy(existing);
         Title = "Formelparameter verknüpfen"; Width = 780; Height = 790; MinWidth = 650; MinHeight = 570; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new W.DockPanel { Margin = new Thickness(16) }; var buttons = new W.WrapPanel(); W.DockPanel.SetDock(buttons, W.Dock.Bottom); root.Children.Add(buttons);

@@ -26,6 +26,7 @@ internal sealed class LvPositionPickerWindow : Window
 
     internal LvPositionPickerWindow(AvaTemplate template, IEnumerable<string>? initiallySelected = null)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         this.template = template;
         effectiveEntries = template.EffectiveLvEntries;
         entriesById = effectiveEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
@@ -144,6 +145,7 @@ internal sealed class LvPositionPickerWindow : Window
         var detail = new Window { Title = "LV-Langtext – " + source.Ordinal + " " + source.Text,
             Width = 780, Height = 600, MinWidth = 480, MinHeight = 320,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = this };
+        BIMassist.UI.Services.ThemeService.Apply(detail);
         var root = new W.DockPanel { Margin = new Thickness(14) };
         var close = EditorUi.Button("Schließen", detail.Close);
         W.DockPanel.SetDock(close, W.Dock.Bottom); root.Children.Add(close);

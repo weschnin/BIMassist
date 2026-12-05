@@ -7,9 +7,18 @@
         mc:Ignorable="d" Topmost="True" SizeToContent="Height" Icon="/BIMassist;component/Resources/settings_32px.png"
         Title="Einstellungen" Width="500">
 
+    <!-- Native title-bar/taskbar Window.Icon requires an ImageSource. This embedded PNG
+         is the sole raster exception; standard WPF action content uses central vector icons. -->
     <StackPanel Margin="20,16,20,20">
+        <Label Content="_Darstellung" Target="{Binding ElementName=ThemeSelector}" Padding="0,0,0,6"/>
+        <ComboBox x:Name="ThemeSelector" Width="180" HorizontalAlignment="Left" Margin="0,0,0,16"
+                  AutomationProperties.Name="Farbschema" AutomationProperties.HelpText="Dark oder Light für alle BIMassist-Fenster wählen."
+                  ToolTip="Farbschema aller BIMassist-Fenster"/>
+        <TextBlock x:Name="ThemeStatus" Foreground="{DynamicResource Brush.Warning}"
+                   TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" Margin="0,0,0,12"/>
+
         <TextBlock Text="Dateipfad für Autospeicherung" Margin="0,0,0,6"/>
-        <TextBox x:Name="textBoxExportPfad" Text="{Binding EigeneDaten, UpdateSourceTrigger=PropertyChanged, Mode=TwoWay}" Height="24"/>
+        <TextBox x:Name="textBoxExportPfad" Text="{Binding EigeneDaten, UpdateSourceTrigger=PropertyChanged, Mode=TwoWay}" MinHeight="{DynamicResource Size.Compact}"/>
         <Button x:Name="button" Command="{Binding OpenOwnDataCommand}" CommandParameter="True" Content="Wählen"
                 HorizontalAlignment="Right" Margin="0,6,0,12" Padding="10,3"/>
         <CheckBox x:Name="checkBoxAutoSave" Content="Nach Eintragung der Baugruppenkennzeichnung Familien speichern"

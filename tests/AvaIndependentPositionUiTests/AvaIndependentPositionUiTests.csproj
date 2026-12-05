@@ -7,4 +7,5 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup><Compile Include="../../Ava/**/*.cs" Exclude="../../Ava/Revit/**/*.cs" LinkBase="Ava" /></ItemGroup>
+  <Import Project="../UiKit.SourceLinks.targets" />
 </Project>

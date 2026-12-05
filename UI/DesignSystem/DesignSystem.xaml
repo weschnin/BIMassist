@@ -1,0 +1,15 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:sys="clr-namespace:System;assembly=System.Runtime">
+  <ResourceDictionary.MergedDictionaries>
+    <ResourceDictionary Source="Tokens/Typography.xaml"/>
+    <ResourceDictionary Source="Tokens/Spacing.xaml"/>
+    <ResourceDictionary Source="Tokens/Dimensions.xaml"/>
+    <ResourceDictionary Source="Tokens/CornerRadius.xaml"/>
+    <ResourceDictionary Source="Tokens/Animations.xaml"/>
+    <ResourceDictionary Source="Icons/Icons.xaml"/>
+    <ResourceDictionary Source="Styles/Buttons.xaml"/>
+    <ResourceDictionary Source="Styles/Inputs.xaml"/>
+    <ResourceDictionary Source="Styles/DataViews.xaml"/>
+    <ResourceDictionary Source="Styles/Navigation.xaml"/>
+    <ResourceDictionary Source="Styles/Feedback.xaml"/>
+  </ResourceDictionary.MergedDictionaries>
+</ResourceDictionary>

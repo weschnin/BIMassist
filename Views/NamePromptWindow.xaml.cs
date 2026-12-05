@@ -9,6 +9,7 @@ namespace BIMassist.Views
         public NamePromptWindow()
         {
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
             Loaded += delegate { NameBox.Focus(); };
         }
 

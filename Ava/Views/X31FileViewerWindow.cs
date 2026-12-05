@@ -10,6 +10,7 @@ internal sealed class X31FileViewerWindow : Window
 {
     private X31FileViewerWindow(X31ReviewDocument document)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         Title = "X31 Viewer – schreibgeschützt";
         Width = 1440; Height = 740; MinWidth = 850; MinHeight = 480;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;

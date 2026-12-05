@@ -3,59 +3,41 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:helpers="clr-namespace:BIMassist.Helpers"
              Width="310"
-             Background="White" Height="625">
+             Background="{DynamicResource Brush.Background}" Height="625">
 
     <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/BIMassist;component/UI/DesignSystem/DesignSystem.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
         <helpers:InverseBoolConverter x:Key="InverseBoolConverter"/>
 
         <!-- Einheitlicher Button-Stil -->
-        <Style TargetType="Button">
+        <Style TargetType="Button" BasedOn="{StaticResource Ui.Button}">
             <Setter Property="Margin" Value="3"/>
             <Setter Property="Padding" Value="6,2"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Foreground" Value="#FFF"/>
-            <Setter Property="Background" Value="#0078D7"/>
-            <Setter Property="BorderBrush" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="HorizontalAlignment" Value="Left"/>
-            <Setter Property="Height" Value="28"/>
+            <Setter Property="MinHeight" Value="28"/>
             <Setter Property="MinWidth" Value="80"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}" 
-                                CornerRadius="4" 
-                                BorderBrush="{TemplateBinding BorderBrush}" 
-                                BorderThickness="{TemplateBinding BorderThickness}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#005A9E"/>
-                </Trigger>
-            </Style.Triggers>
         </Style>
 
         <!-- Einheitliche Eingabefeld-Höhe -->
-        <Style TargetType="TextBox">
-            <Setter Property="Height" Value="23"/>
+        <Style TargetType="TextBox" BasedOn="{StaticResource Ui.TextBox}">
+            <Setter Property="MinHeight" Value="28"/>
             <Setter Property="HorizontalAlignment" Value="Left"/>
             <Setter Property="Width" Value="250"/>
             <Setter Property="Margin" Value="0,0,0,4"/>
         </Style>
 
-        <Style TargetType="PasswordBox">
-            <Setter Property="Height" Value="23"/>
+        <Style TargetType="PasswordBox" BasedOn="{StaticResource Ui.PasswordBox}">
+            <Setter Property="MinHeight" Value="28"/>
             <Setter Property="HorizontalAlignment" Value="Left"/>
             <Setter Property="Width" Value="120"/>
             <Setter Property="Margin" Value="0,0,0,4"/>
         </Style>
 
-        <Style TargetType="DatePicker">
+        <Style TargetType="DatePicker" BasedOn="{StaticResource Ui.DatePicker}">
             <Setter Property="Height" Value="30"/>
             <!-- war 23 -->
             <Setter Property="HorizontalAlignment" Value="Left"/>
@@ -64,10 +46,11 @@
         </Style>
 
         <!-- Einheitliche Label-Gestaltung -->
-        <Style TargetType="TextBlock" x:Key="LabelStyle">
+        <Style TargetType="TextBlock" x:Key="LabelStyle" BasedOn="{StaticResource Ui.TextBlock}">
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Margin" Value="0,3,0,1"/>
         </Style>
+        </ResourceDictionary>
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,20,20">
@@ -84,8 +67,8 @@
                            FontSize="18"
                            FontWeight="Bold"
                            HorizontalAlignment="Center"
-                           Foreground="#2D2D30"/>
-                <Separator Margin="0,2,0,0" Background="#CCC"/>
+                           Foreground="{DynamicResource Brush.TextPrimary}"/>
+                <Separator Margin="0,2,0,0" Background="{DynamicResource Brush.Border}"/>
             </StackPanel>
 
             <!-- Eingabebereich -->
@@ -123,14 +106,14 @@
                 <StackPanel Orientation="Horizontal" Margin="0,4,0,4">
                     <TextBlock Text="Passwort:" VerticalAlignment="Center" Margin="0,0,4,0"/>
                     <PasswordBox x:Name="PasswordBox" Margin="0,0,6,0"/>
-                    <Button Content="Entsperren" Width="90" Click="Unlock_Click" IsEnabled="{Binding IsReadOnly}"/>
+                    <Button Content="Entsperren" Width="90" Click="Unlock_Click" IsEnabled="{Binding IsReadOnly}" Style="{DynamicResource PrimaryButton}"/>
                 </StackPanel>
 
                 <!-- Aktionsbuttons -->
                 <StackPanel Orientation="Vertical" Margin="0,10,0,0">
                     <!-- Erste Button-Zeile -->
                     <StackPanel Orientation="Horizontal">
-                        <Button Content="Speichern" Click="Save_Click" Width="75" Margin="0,0,4,0"/>
+                        <Button Content="Speichern" Click="Save_Click" Width="75" Margin="0,0,4,0" Style="{DynamicResource PrimaryButton}"/>
                         <Button Content="Kopieren" Command="{Binding CopyCommand}" Width="75"/>
                     </StackPanel>
                     <!-- Zweite Button-Zeile (Vorlagen) -->
@@ -144,7 +127,7 @@
             <!-- Status -->
             <TextBlock Text="{Binding StatusMessage}" Grid.Row="2"
                        Margin="0,6,0,0" FontWeight="SemiBold"
-                       Foreground="#107C10" TextWrapping="Wrap"
+                       Foreground="{DynamicResource Brush.Success}" TextWrapping="Wrap"
                        HorizontalAlignment="Left"/>
         </Grid>
     </ScrollViewer>

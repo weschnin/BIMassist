@@ -16,6 +16,13 @@ namespace BIMassist.Ava.Views;
 
 internal sealed class AvaQuantityRunWindow : Window
 {
+    private static TextBlock ThemedText(TextBlock text, string brush)
+    {
+        text.SetResourceReference(TextBlock.ForegroundProperty, brush);
+        return text;
+    }
+
+
     private const string ResultFormat = "0.###";
     private readonly ObservableCollection<RunRow> rows = [];
     private readonly ICollectionView rowsView;
@@ -53,6 +60,7 @@ internal sealed class AvaQuantityRunWindow : Window
         Action? openX31Viewer = null, Action? openX82Viewer = null, Action? openTemplate = null,
         Action? postReadSelection = null)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         this.actionsEnabled = actionsEnabled;
         this.postSettings = postSettings;
         initialGrouping = settings?.Grouping;
@@ -66,7 +74,7 @@ internal sealed class AvaQuantityRunWindow : Window
         Title = "Mengenermittlung";
         Width = 1560;
         Height = 760;
-        MinWidth = 1140;
+        MinWidth = 1180;
         MinHeight = 500;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
@@ -79,15 +87,15 @@ internal sealed class AvaQuantityRunWindow : Window
 
         var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
         heading.Children.Add(new TextBlock { Text = "Mengenermittlung", FontSize = 18, FontWeight = FontWeights.SemiBold });
-        runHeading = new TextBlock
+        runHeading = ThemedText(new TextBlock
         {
             TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = run.ProjectPath,
-            Foreground = Brushes.DimGray, Margin = new Thickness(0, 3, 0, 0)
-        };
+            Margin = new Thickness(0, 3, 0, 0)
+        }, "Brush.TextSecondary");
         heading.Children.Add(runHeading);
         const string missingExplanation = "Fehlende Elemente: Kandidaten in der aktiven Ansicht, die im aktuellen Lauf nicht enthalten sind (nicht zwingend sichtbar).";
-        heading.Children.Add(new TextBlock { Text = missingExplanation, TextWrapping = TextWrapping.Wrap,
-            Foreground = Brushes.DimGray, Margin = new Thickness(0, 3, 0, 0) });
+        heading.Children.Add(ThemedText(new TextBlock { Text = missingExplanation, TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 3, 0, 0) }, "Brush.TextSecondary"));
         Grid.SetRow(heading, 0);
         layout.Children.Add(heading);
 
@@ -220,16 +228,19 @@ internal sealed class AvaQuantityRunWindow : Window
             };
             columnMenu.Items.Add(item);
         }
-        var headerStyle = new Style(typeof(DataGridColumnHeader));
+        grid.SetResourceReference(StyleProperty, "Ui.DataGrid");
+        cellMenu.SetResourceReference(StyleProperty, "Ui.ContextMenu");
+        columnMenu.SetResourceReference(StyleProperty, "Ui.ContextMenu");
+        var headerStyle = new Style(typeof(DataGridColumnHeader), (Style)FindResource("Ui.DataGridColumnHeader"));
         headerStyle.Setters.Add(new Setter(ContextMenuService.ContextMenuProperty, columnMenu));
         grid.ColumnHeaderStyle = headerStyle;
         filteredHeaderStyle = new Style(typeof(DataGridColumnHeader), headerStyle);
         filteredHeaderStyle.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.Bold));
-        filteredHeaderStyle.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension(SystemColors.InfoBrushKey)));
-        filteredHeaderStyle.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension(SystemColors.InfoTextBrushKey)));
+        filteredHeaderStyle.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension("Brush.AccentSubtle")));
+        filteredHeaderStyle.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension("Brush.TextPrimary")));
         // Remain recoverable even after the user hides every column header.
         grid.ContextMenu = columnMenu;
-        var cellStyle = new Style(typeof(DataGridCell));
+        var cellStyle = new Style(typeof(DataGridCell), (Style)FindResource("Ui.DataGridCell"));
         cellStyle.Setters.Add(new Setter(ContextMenuService.ContextMenuProperty, cellMenu));
         grid.CellStyle = cellStyle;
         cellMenu.Opened += BuildCellMenu;

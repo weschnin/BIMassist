@@ -11,13 +11,14 @@ internal sealed class LvSupplementEditorWindow : Window
     internal LvSupplementEditorWindow(LvSupplement draft, bool create, IReadOnlyList<LvSupplementTitleChoice> targets,
         Action<LvSupplement> apply)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         Title = create ? "Projekt-Ergänzung hinzufügen" : "Projekt-Ergänzung bearbeiten";
         Width = 660; Height = 580; MinWidth = 480; MinHeight = 390;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         NameScope.SetNameScope(this, new NameScope());
         var root = new W.DockPanel { Margin = new Thickness(14) };
         var buttons = new W.WrapPanel(); W.DockPanel.SetDock(buttons, W.Dock.Bottom); root.Children.Add(buttons);
-        var error = EditorUi.Text(""); error.Foreground = System.Windows.Media.Brushes.DarkRed;
+        var error = EditorUi.Text(""); error.SetResourceReference(W.TextBlock.ForegroundProperty, "Brush.Error");
         W.DockPanel.SetDock(error, W.Dock.Bottom); root.Children.Add(error);
         var fields = new W.StackPanel(); W.DockPanel.SetDock(fields, W.Dock.Top); root.Children.Add(fields);
         W.TextBox Input(string name, string text)
@@ -74,6 +75,7 @@ internal sealed class LvProjectTitleEditorWindow : Window
 {
     internal LvProjectTitleEditorWindow(LvProjectTitle draft, string parentLabel, Action<LvProjectTitle> apply)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         Title = "Projekt-Titel hinzufügen";
         Width = 530; SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -84,7 +86,7 @@ internal sealed class LvProjectTitleEditorWindow : Window
         var text = EditorUi.Input(""); text.Name = "LvTitleText"; RegisterName(text.Name, text);
         EditorUi.Field(fields, "Teil-OZ des neuen Titels", number);
         EditorUi.Field(fields, "Kurztext", text);
-        var error = EditorUi.Text(""); error.Foreground = System.Windows.Media.Brushes.DarkRed; fields.Children.Add(error);
+        var error = EditorUi.Text(""); error.SetResourceReference(W.TextBlock.ForegroundProperty, "Brush.Error"); fields.Children.Add(error);
         var buttons = new W.WrapPanel(); fields.Children.Add(buttons);
         var accept = EditorUi.Button("Titel übernehmen", () =>
         {

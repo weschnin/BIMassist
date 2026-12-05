@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF>
+    <AssemblyName>BIMassist</AssemblyName><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems><EnableDefaultPageItems>false</EnableDefaultPageItems>
+  </PropertyGroup>
+  <Import Project="../UiKit.SourceLinks.targets"/>
+  <ItemGroup>
+    <Resource Include="../../Resources/**/*" LinkBase="Resources" />
+    <Compile Include="Program.cs"/><Compile Include="RootStubs.cs"/><Compile Include="VectorMigrationSpecs.cs"/>
+    <Compile Include="../../Converters/SearchTextConverter.cs" Link="Converters/SearchTextConverter.cs"/>
+    <Compile Include="../../Converters/BooleanNegationConverter.cs" Link="Converters/BooleanNegationConverter.cs"/>
+    <Compile Include="../../Helpers/InverseBoolConverter.cs" Link="Helpers/InverseBoolConverter.cs"/>
+    <Compile Include="../../Controls/TextBoxOwnControl.cs" Link="Controls/TextBoxOwnControl.cs"/>
+    <Page Include="../../Views/BoreholeManagerWindow.xaml" Link="Views/BoreholeManagerWindow.xaml"/>
+    <Page Include="../../Views/DeleteMaterialsDialog.xaml" Link="Views/DeleteMaterialsDialog.xaml"/>
+    <Page Include="../../Views/Einstellungen.xaml" Link="Views/Einstellungen.xaml"/>
+    <Compile Include="../../Views/Einstellungen.xaml.cs" Link="Views/Einstellungen.xaml.cs"/>
+    <Page Include="../../Views/ElementCoordinatesWindow.xaml" Link="Views/ElementCoordinatesWindow.xaml"/>
+    <Page Include="../../Views/Hauptfenster.xaml" Link="Views/Hauptfenster.xaml"/>
+    <Page Include="../../Views/LevelPickerWindow.xaml" Link="Views/LevelPickerWindow.xaml"/>
+    <Page Include="../../Views/MaterialFavoritesWindow.xaml" Link="Views/MaterialFavoritesWindow.xaml"/>
+    <Page Include="../../Views/MaterialPickerWindow.xaml" Link="Views/MaterialPickerWindow.xaml"/>
+    <Compile Include="../../Views/MaterialPickerWindow.xaml.cs" Link="Views/MaterialPickerWindow.xaml.cs"/>
+    <Page Include="../../Views/MetadataUserControl.xaml" Link="Views/MetadataUserControl.xaml"/>
+    <Page Include="../../Views/NamePromptWindow.xaml" Link="Views/NamePromptWindow.xaml"/>
+    <Compile Include="../../Views/NamePromptWindow.xaml.cs" Link="Views/NamePromptWindow.xaml.cs"/>
+    <Page Include="../../Views/SectionBoxSaveWindow.xaml" Link="Views/SectionBoxSaveWindow.xaml"/>
+    <Page Include="../../Views/SnapshotManagerWindow.xaml" Link="Views/SnapshotManagerWindow.xaml"/>
+    <Page Include="../../Views/SnapshotPickerWindow.xaml" Link="Views/SnapshotPickerWindow.xaml"/>
+  </ItemGroup>
+</Project>

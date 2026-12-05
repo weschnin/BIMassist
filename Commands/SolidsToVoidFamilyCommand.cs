@@ -43,9 +43,9 @@ namespace BIMassist.Commands
                         throw new InvalidOperationException($"Element {elementId.Value} enthält Meshes, offene Flächen oder keine vollständig schneidbaren Volumenkörper.");
                     geometry.AddRange(part);
                 }
-                string name = Microsoft.VisualBasic.Interaction.InputBox(
+                string name = BIMassist.UI.LegacyDialogs.LegacyPrompt.Show(
                     "Bitte einen Namen für die neue Abzugskörper-Familie eingeben:",
-                    "Abzugskörper erstellen", "").Trim();
+                    "Abzugskörper erstellen", "", uiapp.MainWindowHandle).Trim();
                 if (string.IsNullOrEmpty(name)) return Result.Cancelled;
 
                 VoidGeometryFamilyBuilder.CreateVoidFamily(uiapp, doc, geometry, name);

@@ -22,6 +22,7 @@ namespace BIMassist.Views
         public SnapshotPickerWindow(IEnumerable<SectionBoxSnapshot> items)
         {
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
             List.ItemsSource = items;
         }
 

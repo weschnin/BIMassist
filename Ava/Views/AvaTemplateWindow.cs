@@ -94,6 +94,7 @@ public sealed class AvaTemplateWindow : Window
 
     public AvaTemplateWindow(AvaWorkspace workspace, IReadOnlyList<string> manualUnitChoices)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         this.workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         this.manualUnitChoices = manualUnitChoices ?? throw new ArgumentNullException(nameof(manualUnitChoices));
 
@@ -104,7 +105,6 @@ public sealed class AvaTemplateWindow : Window
         NameScope.SetNameScope(this, new NameScope());
         Title = "AVA-Vorlage / Prüfliste"; Width = 1200; Height = 820; MinWidth = 900; MinHeight = 620;
         ResizeMode = ResizeMode.CanResize; WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        FontFamily = new System.Windows.Media.FontFamily("Segoe UI"); FontSize = 13;
         var root = new W.DockPanel { Margin = new Thickness(16) };
         var toolbar = new W.WrapPanel(); W.DockPanel.SetDock(toolbar, W.Dock.Top); root.Children.Add(toolbar);
         toolbar.Children.Add(EditorUi.Button("Neu", () => { if (ConfirmPending()) { editor.New(); ResetMappingTree(); Refresh(); } }));
@@ -127,18 +127,18 @@ public sealed class AvaTemplateWindow : Window
         activeTemplatePath.Name = "TemplateFilePath"; RegisterName(activeTemplatePath.Name, activeTemplatePath);
         var templatePathBorder = new W.Border
         {
-            BorderBrush = System.Windows.Media.Brushes.Gray,
             BorderThickness = new Thickness(1),
             Padding = new Thickness(8, 3, 8, 3),
             Margin = new Thickness(0, 0, 0, 8),
             Child = activeTemplatePath
         };
+        templatePathBorder.SetResourceReference(W.Border.BorderBrushProperty, "Brush.Border");
         W.DockPanel.SetDock(templatePathBorder, W.Dock.Top); root.Children.Add(templatePathBorder);
         var notice = EditorUi.Text("Dateibasierter Vorlageneditor · keine Modellprüfung und keine Revit-Schreibzugriffe im Editor. In Revit öffnen Sie Berechnung und Export über „Zur Mengenermittlung“ oder direkt im Ribbon. Die Prüfliste wird aus der Vorlage abgeleitet; sie ist kein bereits ausgeführter Modellcheck.");
         W.DockPanel.SetDock(notice, W.Dock.Top); root.Children.Add(notice);
         workspaceWarning.Name = "WorkspaceWarning"; RegisterName(workspaceWarning.Name, workspaceWarning);
         workspaceWarning.Visibility = Visibility.Collapsed;
-        workspaceWarning.Foreground = System.Windows.Media.Brushes.DarkRed;
+        workspaceWarning.SetResourceReference(W.TextBlock.ForegroundProperty, "Brush.Warning");
         W.DockPanel.SetDock(workspaceWarning, W.Dock.Top); root.Children.Add(workspaceWarning);
         W.DockPanel.SetDock(status, W.Dock.Bottom); root.Children.Add(status);
         var tabs = new W.TabControl { Name = "EditorTabs" }; RegisterName(tabs.Name, tabs); root.Children.Add(tabs);
@@ -976,9 +976,9 @@ public sealed class AvaTemplateWindow : Window
         catalog.ItemsSource = rows.Where(r => r.ToString().Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
     }
     private static W.DataGrid Table() => new() { AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false, CanUserDeleteRows = false, SelectionMode = W.DataGridSelectionMode.Single, HeadersVisibility = W.DataGridHeadersVisibility.Column, GridLinesVisibility = W.DataGridGridLinesVisibility.Horizontal, Margin = new Thickness(6), EnableRowVirtualization = true };
-    private static void AddColumn(W.DataGrid grid, string header, string path, double width, bool star = false)
+    private void AddColumn(W.DataGrid grid, string header, string path, double width, bool star = false)
     {
-        var style = new Style(typeof(W.TextBlock)); style.Setters.Add(new Setter(W.TextBlock.TextWrappingProperty, TextWrapping.Wrap)); style.Setters.Add(new Setter(W.TextBlock.MarginProperty, new Thickness(4)));
+        var style = new Style(typeof(W.TextBlock), (Style)FindResource("Ui.TextBlock")); style.Setters.Add(new Setter(W.TextBlock.TextWrappingProperty, TextWrapping.Wrap)); style.Setters.Add(new Setter(W.TextBlock.MarginProperty, new Thickness(4)));
         grid.Columns.Add(new W.DataGridTextColumn { Header = header, Binding = new Binding(path), Width = new W.DataGridLength(width, star ? W.DataGridLengthUnitType.Star : W.DataGridLengthUnitType.Pixel), MinWidth = 50, ElementStyle = style });
     }
 

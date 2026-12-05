@@ -4,8 +4,6 @@ using Autodesk.Revit.DB.Plumbing;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Selection;
 using System.Globalization;
-using WF = System.Windows.Forms;
-using SD = System.Drawing;
 
 namespace BIMassist.Commands
 {
@@ -22,7 +20,7 @@ namespace BIMassist.Commands
 
             try
             {
-                PipePlaceholderOptions options = PipePlaceholderOptionsDialog.Ask(doc);
+                PipePlaceholderOptions options = PipePlaceholderOptionsDialog.Ask(doc, uiapp);
                 if (options == null)
                     return Result.Cancelled;
 
@@ -431,181 +429,54 @@ namespace BIMassist.Commands
             public bool ConvertPlaceholdersToPipes { get; init; }
         }
 
-        private class ElementChoice<T> where T : Element
+        // Collection and unit conversion stay in the command's valid Revit callback.
+        // The modal UI receives only scalar snapshots, never a document or live element.
+        private static class PipePlaceholderOptionsDialog
         {
-            public T Element { get; }
-            public string Name { get; }
-
-            public ElementChoice(T element)
+            public static PipePlaceholderOptions Ask(Document doc, UIApplication uiapp)
             {
-                Element = element;
-                Name = element?.Name ?? "<ohne Name>";
-            }
-
-            public override string ToString() => Name;
-        }
-
-        private class PipePlaceholderOptionsDialog : WF.Form
-        {
-            private readonly WF.ComboBox _systemCombo = new WF.ComboBox();
-            private readonly WF.ComboBox _pipeTypeCombo = new WF.ComboBox();
-            private readonly WF.ComboBox _levelCombo = new WF.ComboBox();
-            private readonly WF.NumericUpDown _diameterBox = new WF.NumericUpDown();
-            private readonly WF.NumericUpDown _bridgeGapBox = new WF.NumericUpDown();
-            private readonly WF.CheckBox _convertCheckBox = new WF.CheckBox();
-            private readonly WF.Button _okButton = new WF.Button();
-            private readonly WF.Button _cancelButton = new WF.Button();
-
-            private PipePlaceholderOptionsDialog(Document doc)
-            {
-                Text = "Neue Leitung aus Linien erstellen";
-                StartPosition = WF.FormStartPosition.CenterScreen;
-                FormBorderStyle = WF.FormBorderStyle.FixedDialog;
-                MinimizeBox = false;
-                MaximizeBox = false;
-                ClientSize = new SD.Size(1200, 500);
-                Font = new SD.Font("Segoe UI", 9F);
-                AutoScaleMode = WF.AutoScaleMode.Dpi;
-
                 var systems = new FilteredElementCollector(doc)
                     .OfClass(typeof(PipingSystemType))
                     .Cast<PipingSystemType>()
                     .OrderBy(x => x.Name)
-                    .Select(x => new ElementChoice<PipingSystemType>(x))
-                    .ToList();
-
+                    .Select(x => new BIMassist.UI.LegacyDialogs.PipePlaceholderChoice(x.Id.Value, x.Name ?? "<ohne Name>"))
+                    .ToArray();
                 var pipeTypes = new FilteredElementCollector(doc)
                     .OfClass(typeof(PipeType))
                     .Cast<PipeType>()
                     .OrderBy(x => x.Name)
-                    .Select(x => new ElementChoice<PipeType>(x))
-                    .ToList();
-
+                    .Select(x => new BIMassist.UI.LegacyDialogs.PipePlaceholderChoice(x.Id.Value, x.Name ?? "<ohne Name>"))
+                    .ToArray();
                 var levels = new FilteredElementCollector(doc)
                     .OfClass(typeof(Level))
                     .Cast<Level>()
                     .OrderBy(x => x.Elevation)
-                    .Select(x => new ElementChoice<Level>(x))
-                    .ToList();
+                    .Select(x => new BIMassist.UI.LegacyDialogs.PipePlaceholderChoice(x.Id.Value, x.Name ?? "<ohne Name>"))
+                    .ToArray();
 
-                AddLabel("Systemtyp", 32, 32);
-                SetupCombo(_systemCombo, systems.Cast<object>().ToArray(), 520, 28);
-
-                AddLabel("Rohrtyp", 32, 88);
-                SetupCombo(_pipeTypeCombo, pipeTypes.Cast<object>().ToArray(), 520, 84);
-
-                AddLabel("Bezugsebene", 32, 144);
-                SetupCombo(_levelCombo, levels.Cast<object>().ToArray(), 520, 140);
-
-                AddLabel("Durchmesser [mm]", 32, 200);
-                SetupNumber(_diameterBox, 520, 196, 1, 10000, 100, 1);
-
-                AddLabel("Max. Überbrückungslücke [cm]", 32, 256);
-                SetupNumber(_bridgeGapBox, 520, 252, 0, 100000, 0, 10);
-                AddHint("0 = alle Lücken zwischen den gewählten Linien automatisch überbrücken", 520, 286);
-
-                _convertCheckBox.Text = "Platzhalter nach Erstellung direkt in Rohrleitungssystem konvertieren";
-                _convertCheckBox.Location = new SD.Point(520, 330);
-                _convertCheckBox.Size = new SD.Size(650, 32);
-                _convertCheckBox.AutoSize = true;
-                _convertCheckBox.Checked = true;
-                Controls.Add(_convertCheckBox);
-
-                _okButton.Text = "Erstellen";
-                _okButton.DialogResult = WF.DialogResult.OK;
-                _okButton.Location = new SD.Point(950, 440);
-                _okButton.Size = new SD.Size(105, 34);
-
-                _cancelButton.Text = "Abbrechen";
-                _cancelButton.DialogResult = WF.DialogResult.Cancel;
-                _cancelButton.Location = new SD.Point(1070, 440);
-                _cancelButton.Size = new SD.Size(110, 34);
-
-                Controls.Add(_okButton);
-                Controls.Add(_cancelButton);
-                AcceptButton = _okButton;
-                CancelButton = _cancelButton;
-
-                if (systems.Count > 0) _systemCombo.SelectedIndex = 0;
-                if (pipeTypes.Count > 0) _pipeTypeCombo.SelectedIndex = 0;
-                if (levels.Count > 0) _levelCombo.SelectedIndex = 0;
-            }
-
-            public PipePlaceholderOptions Options { get; private set; }
-
-            public static PipePlaceholderOptions Ask(Document doc)
-            {
-                using var dialog = new PipePlaceholderOptionsDialog(doc);
-
-                if (dialog._systemCombo.Items.Count == 0 || dialog._pipeTypeCombo.Items.Count == 0 || dialog._levelCombo.Items.Count == 0)
+                if (systems.Length == 0 || pipeTypes.Length == 0 || levels.Length == 0)
                 {
                     TaskDialog.Show("BIMassist - Neue Leitung aus Linien erstellen",
                         "Im Projekt fehlen Systemtyp, Rohrtyp oder Ebene für Rohrplatzhalter.");
                     return null;
                 }
 
-                if (dialog.ShowDialog() != WF.DialogResult.OK)
+                var dialog = new BIMassist.UI.LegacyDialogs.PipePlaceholderOptionsWindow(
+                    systems, pipeTypes, levels, uiapp.MainWindowHandle);
+                if (dialog.ShowDialog() != true || dialog.Values is not { } values)
                     return null;
 
-                var system = ((ElementChoice<PipingSystemType>)dialog._systemCombo.SelectedItem).Element;
-                var pipeType = ((ElementChoice<PipeType>)dialog._pipeTypeCombo.SelectedItem).Element;
-                var level = ((ElementChoice<Level>)dialog._levelCombo.SelectedItem).Element;
-
-                dialog.Options = new PipePlaceholderOptions
+                return new PipePlaceholderOptions
                 {
-                    SystemTypeId = system.Id,
-                    PipeTypeId = pipeType.Id,
-                    LevelId = level.Id,
-                    DiameterInternal = UnitUtils.ConvertToInternalUnits((double)dialog._diameterBox.Value, UnitTypeId.Millimeters),
-                    MaxBridgeGapInternal = dialog._bridgeGapBox.Value <= 0
+                    SystemTypeId = new ElementId(values.SystemTypeId),
+                    PipeTypeId = new ElementId(values.PipeTypeId),
+                    LevelId = new ElementId(values.LevelId),
+                    DiameterInternal = UnitUtils.ConvertToInternalUnits((double)values.DiameterMillimeters, UnitTypeId.Millimeters),
+                    MaxBridgeGapInternal = values.MaxBridgeGapCentimeters <= 0
                         ? 0
-                        : UnitUtils.ConvertToInternalUnits((double)dialog._bridgeGapBox.Value, UnitTypeId.Centimeters),
-                    ConvertPlaceholdersToPipes = dialog._convertCheckBox.Checked
+                        : UnitUtils.ConvertToInternalUnits((double)values.MaxBridgeGapCentimeters, UnitTypeId.Centimeters),
+                    ConvertPlaceholdersToPipes = values.ConvertPlaceholdersToPipes
                 };
-
-                return dialog.Options;
-            }
-
-            private void AddLabel(string text, int x, int y)
-            {
-                Controls.Add(new WF.Label
-                {
-                    Text = text,
-                    Location = new SD.Point(x, y + 4),
-                    AutoSize = true
-                });
-            }
-
-            private void AddHint(string text, int x, int y)
-            {
-                Controls.Add(new WF.Label
-                {
-                    Text = text,
-                    Location = new SD.Point(x, y),
-                    AutoSize = true,
-                    ForeColor = SD.Color.DimGray
-                });
-            }
-
-            private void SetupCombo(WF.ComboBox combo, object[] items, int x, int y)
-            {
-                combo.DropDownStyle = WF.ComboBoxStyle.DropDownList;
-                combo.Location = new SD.Point(x, y);
-                combo.Size = new SD.Size(650, 32);
-                combo.Items.AddRange(items);
-                Controls.Add(combo);
-            }
-
-            private void SetupNumber(WF.NumericUpDown box, int x, int y, decimal min, decimal max, decimal value, decimal increment)
-            {
-                box.Location = new SD.Point(x, y);
-                box.Size = new SD.Size(120, 25);
-                box.Minimum = min;
-                box.Maximum = max;
-                box.Value = value;
-                box.DecimalPlaces = 1;
-                box.Increment = increment;
-                Controls.Add(box);
             }
         }
     }

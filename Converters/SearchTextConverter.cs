@@ -1,7 +1,7 @@
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Windows.Data;
-using System.Windows.Media;
 
 namespace BIMassist
 {
@@ -9,12 +9,11 @@ namespace BIMassist
     {
         public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
         {
-            string _treeitemBlock = ((string)values[0])?.ToLower() ?? string.Empty;
-            string _searchtext = ((string)values[1])?.ToLower() ?? string.Empty;
+            string _treeitemBlock = values.ElementAtOrDefault(0) as string ?? string.Empty;
+            string _searchtext = values.ElementAtOrDefault(1) as string ?? string.Empty;
 
-            if (!string.IsNullOrEmpty(_searchtext) && _treeitemBlock.Contains(_searchtext))
-                return new SolidColorBrush(Colors.Aqua);
-            return new SolidColorBrush(Colors.Transparent);
+            return !string.IsNullOrEmpty(_searchtext)
+                && _treeitemBlock.IndexOf(_searchtext, StringComparison.CurrentCultureIgnoreCase) >= 0;
         }
 
         public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture)

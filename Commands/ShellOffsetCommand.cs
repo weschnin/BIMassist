@@ -49,10 +49,10 @@ namespace BIMassist.Commands
                 int originalGeometryCount = shellGeometry.Count;
                 int unionOperations = TryUnionConnectedSolids(shellGeometry, out shellGeometry);
 
-                string familyName = Microsoft.VisualBasic.Interaction.InputBox(
+                string familyName = BIMassist.UI.LegacyDialogs.LegacyPrompt.Show(
                     "Bitte einen neuen Familienamen für die Hülle eingeben:",
                     "Hülle / Shell Offset",
-                    "Shell_Offset");
+                    "Shell_Offset", uiapp.MainWindowHandle);
 
                 if (string.IsNullOrWhiteSpace(familyName))
                     return Result.Cancelled;
@@ -150,10 +150,10 @@ namespace BIMassist.Commands
 
         private static ShellOffsetOptions AskOptions(UIApplication uiapp)
         {
-            string thicknessText = Microsoft.VisualBasic.Interaction.InputBox(
+            string thicknessText = BIMassist.UI.LegacyDialogs.LegacyPrompt.Show(
                 "Wandstärke in cm eingeben:",
                 "Hülle / Shell Offset",
-                "10");
+                "10", uiapp.MainWindowHandle);
             if (string.IsNullOrWhiteSpace(thicknessText))
                 return null;
 
@@ -163,10 +163,10 @@ namespace BIMassist.Commands
                 return null;
             }
 
-            string tessText = Microsoft.VisualBasic.Interaction.InputBox(
+            string tessText = BIMassist.UI.LegacyDialogs.LegacyPrompt.Show(
                 "Tessellierungsgenauigkeit für gekrümmte Flächen eingeben (0,0 bis 1,0):\n\n0 = grob / weniger Dreiecke\n1 = fein / mehr Dreiecke",
                 "Hülle / Shell Offset",
-                "0,5");
+                "0,5", uiapp.MainWindowHandle);
             if (string.IsNullOrWhiteSpace(tessText))
                 return null;
 

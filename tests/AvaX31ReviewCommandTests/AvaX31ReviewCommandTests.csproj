@@ -22,4 +22,5 @@
     <Compile Include="../AvaRevitReaderTests/RevitDoubles.cs" Link="RevitDoubles.cs" />
     <Compile Include="../AvaRevitReaderTests/SpatialDoubles.cs" Link="SpatialDoubles.cs" />
   </ItemGroup>
+  <Import Project="../UiKit.SourceLinks.targets" />
 </Project>

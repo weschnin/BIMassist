@@ -21,4 +21,5 @@
       <Private>true</Private>
     </Reference>
   </ItemGroup>
+  <Import Project="../../UiKit.SourceLinks.targets" Condition="'$(UseProductionAssembly)' != 'true'" />
 </Project>

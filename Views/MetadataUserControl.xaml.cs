@@ -13,6 +13,7 @@ namespace BIMassist.Views
         public MetadataUserControl()
         {
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
             Unloaded += MetadataUserControl_Unloaded;
             DataContextChanged += MetadataUserControl_DataContextChanged;
         }

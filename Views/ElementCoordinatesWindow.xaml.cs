@@ -16,6 +16,7 @@ namespace BIMassist.Views
             _handler = handler;
             _externalEvent = externalEvent;
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
             ClearElement("Kein Element geladen. Bitte 'Anderes Element auswählen' verwenden oder die Funktion mit selektierter ladbarer Familie/Projektfamilie starten.");
         }
 

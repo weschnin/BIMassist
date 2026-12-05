@@ -29,6 +29,7 @@ namespace BIMassist.Views
         public SnapshotManagerWindow(UIApplication uiApp, Document doc, Schema schema)
         {
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
             _uiApp = uiApp;
             _doc = doc;
             _schema = schema;

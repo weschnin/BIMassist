@@ -20,6 +20,7 @@ namespace BIMassist.Views
         public SectionBoxSaveWindow(Document doc, Schema schema)
         {
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
 
             _doc = doc;
             _schema = schema;

@@ -14,6 +14,13 @@ namespace BIMassist.Ava.Views;
 
 internal sealed class LvX82ViewerWindow : Window
 {
+    private static TextBlock ThemedText(TextBlock text, string brush)
+    {
+        text.SetResourceReference(TextBlock.ForegroundProperty, brush);
+        return text;
+    }
+
+
     private static readonly XNamespace Ns = "http://www.gaeb.de/GAEB_DA_XML/DA82/3.3";
     private readonly TextBox longText;
     internal TreeView PositionTree { get; }
@@ -21,6 +28,7 @@ internal sealed class LvX82ViewerWindow : Window
 
     private LvX82ViewerWindow(string path, IReadOnlyList<ViewerBoq> boqs)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         Title = "AVA – GAEB-LV-Viewer";
         Width = 1100;
         Height = 720;
@@ -36,10 +44,11 @@ internal sealed class LvX82ViewerWindow : Window
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         var header = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
         header.Children.Add(new TextBlock { Text = "GAEB-LV-Viewer", FontSize = 18, FontWeight = FontWeights.SemiBold });
-        header.Children.Add(new TextBlock { Text = path, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = path, Foreground = WpfBrushes.DimGray });
+        header.Children.Add(ThemedText(new TextBlock { Text = path, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = path }, "Brush.TextSecondary"));
         Grid.SetRow(header, 0); layout.Children.Add(header);
 
-        var columnHeader = new Grid { MinWidth = 900, Background = WpfBrushes.Gainsboro };
+        var columnHeader = new Grid { MinWidth = 900 };
+        columnHeader.SetResourceReference(Panel.BackgroundProperty, "Brush.SurfaceElevated");
         columnHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
         columnHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         columnHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
@@ -50,7 +59,8 @@ internal sealed class LvX82ViewerWindow : Window
         AddCell(columnHeader, "Einheit", 3, FontWeights.SemiBold);
         Grid.SetRow(columnHeader, 1); layout.Children.Add(columnHeader);
 
-        PositionTree = new TreeView { BorderThickness = new Thickness(1), BorderBrush = WpfBrushes.LightGray };
+        PositionTree = new TreeView { BorderThickness = new Thickness(1) };
+        PositionTree.SetResourceReference(Control.BorderBrushProperty, "Brush.Border");
         foreach (var boq in boqs)
         {
             var root = new TreeViewItem { Header = boq.Title, IsExpanded = true };

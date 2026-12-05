@@ -38,7 +38,7 @@
         <TextBlock x:Name="StatusTextBlock"
                    Grid.Row="3"
                    Margin="0,10,0,0"
-                   Foreground="DimGray"
+                   Foreground="{DynamicResource Brush.TextSecondary}"
                    TextWrapping="Wrap" />
 
         <StackPanel Grid.Row="4"
@@ -52,7 +52,7 @@
             <Button Content="Material zuweisen"
                     Width="130"
                     Margin="0,0,8,0"
-                    Click="AssignMaterialButton_Click" />
+                    Click="AssignMaterialButton_Click"  Style="{DynamicResource PrimaryButton}"/>
             <Button Content="Schließen"
                     Width="100"
                     Click="CloseButton_Click" />

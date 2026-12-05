@@ -9,6 +9,7 @@ namespace BIMassist.Views
     {
         public static void ShowModeless(Window window, UIApplication uiapp)
         {
+            BIMassist.UI.Services.ThemeService.Apply(window);
             IntPtr revitHandle = uiapp.MainWindowHandle;
             new WindowInteropHelper(window).Owner = revitHandle;
             window.Show();
@@ -16,6 +17,7 @@ namespace BIMassist.Views
 
         public static bool? ShowDialog(Window window, UIApplication uiapp)
         {
+            BIMassist.UI.Services.ThemeService.Apply(window);
             IntPtr revitHandle = uiapp.MainWindowHandle;
             new WindowInteropHelper(window).Owner = revitHandle;
             return window.ShowDialog();

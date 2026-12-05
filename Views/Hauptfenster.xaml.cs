@@ -13,6 +13,7 @@ namespace BIMassist
         public Hauptfenster()
         {
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
             DataContextChanged += (_, _) => UpdateSelectedTypeCount();
         }
 

@@ -27,6 +27,7 @@ internal sealed class BgkEntryEditorWindow : Window
 
     internal BgkEntryEditorWindow(BgkEntry? existing, string? selectedTypeNumber = null)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         editing = existing != null;
         Title = editing ? "BGK-Eintrag bearbeiten" : "BGK-Eintrag hinzufügen";
         Width = 700; Height = 650; MinWidth = 560; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterOwner;

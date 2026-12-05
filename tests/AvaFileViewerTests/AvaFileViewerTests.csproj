@@ -13,4 +13,5 @@
     <Compile Include="../../Ava/Views/X31FileViewerWindow.cs" Link="Views/X31FileViewerWindow.cs" Condition="Exists('../../Ava/Views/X31FileViewerWindow.cs')" />
     <Compile Include="../../Ava/Views/AvaFileViewerSession.cs" Link="Views/AvaFileViewerSession.cs" Condition="Exists('../../Ava/Views/AvaFileViewerSession.cs')" />
   </ItemGroup>
+  <Import Project="../UiKit.SourceLinks.targets" />
 </Project>

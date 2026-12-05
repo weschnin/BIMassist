@@ -12,4 +12,5 @@
     <Compile Include="../../Models/Typmarkierung.cs" Link="ManagerModel/Typmarkierung.cs" />
     <Compile Include="../../ViewModels/ViewModelBase.cs" Link="ManagerModel/ViewModelBase.cs" />
   </ItemGroup>
+  <Import Project="../UiKit.SourceLinks.targets" />
 </Project>

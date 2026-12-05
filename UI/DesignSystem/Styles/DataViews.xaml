@@ -1,0 +1,444 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- DataGrid rows/cells and GridView/ListView keep their native templates.
+       Header/TreeViewItem chrome below preserves the parts consumed by WPF itself;
+       sorting, resizing, editing, hierarchy selection and keyboard routing stay native. -->
+  <Style x:Key="Ui.DataGridHeaderGripper" TargetType="Thumb">
+    <Setter Property="Width" Value="8"/>
+    <Setter Property="Cursor" Value="SizeWE"/>
+    <Setter Property="Focusable" Value="False"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Thumb">
+          <Border Background="{TemplateBinding Background}"/>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="Ui.DataGrid" TargetType="DataGrid">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+    <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Family}"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+    <Setter Property="VirtualizingPanel.IsVirtualizingWhenGrouping" Value="True"/>
+    <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+    <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+    <Setter Property="EnableRowVirtualization" Value="True"/>
+    <Setter Property="EnableColumnVirtualization" Value="True"/>
+    <Setter Property="CanUserSortColumns" Value="True"/>
+    <Setter Property="CanUserReorderColumns" Value="True"/>
+    <Setter Property="CanUserResizeColumns" Value="True"/>
+    <Setter Property="RowHeight" Value="{DynamicResource Size.Row}"/>
+    <Setter Property="ColumnHeaderHeight" Value="{DynamicResource Size.Standard}"/>
+    <Setter Property="GridLinesVisibility" Value="Horizontal"/>
+    <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="VerticalGridLinesBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="RowBackground" Value="{DynamicResource Brush.Surface}"/>
+    <Setter Property="AlternatingRowBackground" Value="{DynamicResource Brush.Background}"/>
+    <Setter Property="ClipboardCopyMode" Value="IncludeHeader"/>
+    <Setter Property="HeadersVisibility" Value="Column"/>
+  </Style>
+  <Style TargetType="DataGrid" BasedOn="{StaticResource Ui.DataGrid}"/>
+  <Style x:Key="Ui.DataGridColumnHeader" TargetType="DataGridColumnHeader">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+    <Setter Property="Background" Value="{DynamicResource Brush.SurfaceElevated}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Family}"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="{DynamicResource Padding.Compact}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+    <Setter Property="HorizontalContentAlignment" Value="Left"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="DataGridColumnHeader">
+          <Grid SnapsToDevicePixels="True">
+            <Border x:Name="HeaderSurface" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                    Padding="{TemplateBinding Padding}">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <ContentPresenter RecognizesAccessKey="True" ContentSource="Content"
+                                  HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                  SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                <Path x:Name="SortArrow" Grid.Column="1" Width="10" Height="8" Margin="8,0,0,0"
+                      VerticalAlignment="Center" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5"
+                      StrokeLineJoin="Round" Data="M 1,6 L 5,2 L 9,6" Visibility="Collapsed"
+                      IsHitTestVisible="False"/>
+              </Grid>
+            </Border>
+            <Border HorizontalAlignment="Right" Width="1" Background="{TemplateBinding SeparatorBrush}"
+                    Visibility="{TemplateBinding SeparatorVisibility}" IsHitTestVisible="False"/>
+            <!-- WPF hooks both thumbs by these exact names and owns their visibility,
+                 including the previous-column resize action of the left thumb. -->
+            <Thumb x:Name="PART_LeftHeaderGripper" HorizontalAlignment="Left"
+                   Style="{StaticResource Ui.DataGridHeaderGripper}"/>
+            <Thumb x:Name="PART_RightHeaderGripper" HorizontalAlignment="Right"
+                   Style="{StaticResource Ui.DataGridHeaderGripper}"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="SortDirection" Value="Ascending">
+              <Setter TargetName="SortArrow" Property="Visibility" Value="Visible"/>
+              <Setter TargetName="SortArrow" Property="Data" Value="M 1,6 L 5,2 L 9,6"/>
+            </Trigger>
+            <Trigger Property="SortDirection" Value="Descending">
+              <Setter TargetName="SortArrow" Property="Visibility" Value="Visible"/>
+              <Setter TargetName="SortArrow" Property="Data" Value="M 1,2 L 5,6 L 9,2"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+        <Setter Property="Background" Value="{DynamicResource Brush.SurfaceHover}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextDisabled}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource Ui.DataGridColumnHeader}"/>
+  <Style x:Key="Ui.DataGridRow" TargetType="DataGridRow">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+    <!-- Do not set a normal Background here: WPF transfers RowBackground /
+         AlternatingRowBackground only when their value source outranks the row's. -->
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Family}"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="{DynamicResource Padding.Compact}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+        <Setter Property="Background" Value="{DynamicResource Brush.SurfaceHover}"/>
+      </Trigger>
+      <Trigger Property="IsSelected" Value="True">
+        <Setter Property="Background" Value="{DynamicResource Brush.AccentSubtle}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocusWithin" Value="True">
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextDisabled}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style TargetType="DataGridRow" BasedOn="{StaticResource Ui.DataGridRow}"/>
+  <Style x:Key="Ui.DataGridCell" TargetType="DataGridCell">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+    <!-- Let row alternation and consumer-supplied semantic row colors show through. -->
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Family}"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="{DynamicResource Padding.Compact}"/>
+    <Setter Property="BorderThickness" Value="0,0,0,1"/>
+    <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+        <Setter Property="Background" Value="{DynamicResource Brush.SurfaceHover}"/>
+      </Trigger>
+      <Trigger Property="IsSelected" Value="True">
+        <Setter Property="Background" Value="{DynamicResource Brush.AccentSubtle}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocusWithin" Value="True">
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextDisabled}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style TargetType="DataGridCell" BasedOn="{StaticResource Ui.DataGridCell}"/>
+  <Style x:Key="Ui.ListBoxItem" TargetType="ListBoxItem">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+    <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Family}"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="{DynamicResource Padding.Compact}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ListBoxItem">
+          <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"
+                  CornerRadius="{DynamicResource Radius.Small}" SnapsToDevicePixels="True">
+            <ContentPresenter ContentSource="Content" RecognizesAccessKey="True"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+        <Setter Property="Background" Value="{DynamicResource Brush.SurfaceHover}"/>
+      </Trigger>
+      <Trigger Property="IsSelected" Value="True">
+        <Setter Property="Background" Value="{DynamicResource Brush.AccentSubtle}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocusWithin" Value="True">
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextDisabled}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style TargetType="ListBoxItem" BasedOn="{StaticResource Ui.ListBoxItem}"/>
+  <!-- Sidebar-specific chrome shares this dictionary with its list bases,
+       avoiding a duplicate DataViews merge for StaticResource lookup. -->
+  <Style x:Key="NavigationItem" TargetType="ListBoxItem" BasedOn="{StaticResource Ui.ListBoxItem}">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="MinHeight" Value="{DynamicResource Size.Standard}"/>
+    <Setter Property="Margin" Value="0,2"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ListBoxItem">
+          <Grid SnapsToDevicePixels="True">
+            <Border x:Name="NavigationSurface" Background="{TemplateBinding Background}"
+                    BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}"
+                    Padding="{TemplateBinding Padding}" CornerRadius="{DynamicResource Radius.Small}">
+              <ContentPresenter ContentSource="Content" RecognizesAccessKey="True"
+                                HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+            </Border>
+            <Border x:Name="NavigationFocus" BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1"
+                    CornerRadius="{DynamicResource Radius.Small}" Visibility="Collapsed" IsHitTestVisible="False"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="NavigationFocus" Property="Visibility" Value="Visible"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource Brush.SurfaceHover}"/></Trigger>
+      <Trigger Property="IsSelected" Value="True">
+        <Setter Property="Background" Value="{DynamicResource Brush.AccentSubtle}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource Brush.TextDisabled}"/></Trigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="Ui.ListViewItem" TargetType="ListViewItem">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+    <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Family}"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="{DynamicResource Padding.Compact}"/>
+    <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+        <Setter Property="Background" Value="{DynamicResource Brush.SurfaceHover}"/>
+      </Trigger>
+      <Trigger Property="IsSelected" Value="True">
+        <Setter Property="Background" Value="{DynamicResource Brush.AccentSubtle}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocusWithin" Value="True">
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextDisabled}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style TargetType="ListViewItem" BasedOn="{StaticResource Ui.ListViewItem}"/>
+  <Style x:Key="Ui.TreeExpander" TargetType="ToggleButton">
+    <Setter Property="Focusable" Value="False"/>
+    <Setter Property="ClickMode" Value="Press"/>
+    <Setter Property="Width" Value="20"/>
+    <Setter Property="Height" Value="20"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextSecondary}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ToggleButton">
+          <Border x:Name="ExpanderSurface" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource Radius.Small}">
+            <Path x:Name="ExpanderGlyph" Data="M 3,1 L 7,5 L 3,9" Width="10" Height="10"
+                  HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="{TemplateBinding Foreground}"
+                  StrokeThickness="1.5" StrokeLineJoin="Round" RenderTransformOrigin="0.5,0.5">
+              <Path.RenderTransform><RotateTransform Angle="0"/></Path.RenderTransform>
+            </Path>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="ExpanderGlyph" Property="RenderTransform"><Setter.Value><RotateTransform Angle="90"/></Setter.Value></Setter>
+            </Trigger>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="ExpanderSurface" Property="Background" Value="{DynamicResource Brush.SurfaceHover}"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Foreground" Value="{DynamicResource Brush.TextDisabled}"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="Ui.TreeViewItem" TargetType="TreeViewItem">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Family}"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="{DynamicResource Padding.Compact}"/>
+    <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+    <Setter Property="VirtualizingPanel.IsVirtualizingWhenGrouping" Value="True"/>
+    <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+    <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="ItemsPanel">
+      <Setter.Value><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></Setter.Value>
+    </Setter>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TreeViewItem">
+          <Grid SnapsToDevicePixels="True">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="20"/>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <ToggleButton x:Name="Expander" Style="{StaticResource Ui.TreeExpander}"
+                          VerticalAlignment="Center"
+                          IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"/>
+            <Border x:Name="HeaderSurface" Grid.Column="1" Grid.ColumnSpan="2"
+                    Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"
+                    CornerRadius="{DynamicResource Radius.Small}">
+              <!-- TreeViewItem uses PART_Header for bring-into-view, focus and
+                   hierarchical-virtualization measurements. Do not rename it. -->
+              <ContentPresenter x:Name="PART_Header" ContentSource="Header" RecognizesAccessKey="True"
+                                HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+            </Border>
+            <ItemsPresenter x:Name="ItemsHost" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsExpanded" Value="False">
+              <Setter TargetName="ItemsHost" Property="Visibility" Value="Collapsed"/>
+            </Trigger>
+            <Trigger Property="HasItems" Value="False">
+              <Setter TargetName="Expander" Property="Visibility" Value="Hidden"/>
+            </Trigger>
+            <!-- Header-only hover: moving over a descendant must not highlight
+                 every ancestor's header or paint a selected subtree. -->
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition SourceName="HeaderSurface" Property="IsMouseOver" Value="True"/>
+                <Condition Property="IsSelected" Value="False"/>
+              </MultiTrigger.Conditions>
+              <Setter TargetName="HeaderSurface" Property="Background" Value="{DynamicResource Brush.SurfaceHover}"/>
+            </MultiTrigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="IsSelected" Value="True">
+        <Setter Property="Background" Value="{DynamicResource Brush.AccentSubtle}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True">
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextDisabled}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style TargetType="TreeViewItem" BasedOn="{StaticResource Ui.TreeViewItem}"/>
+  <Style x:Key="Ui.ListBox" TargetType="ListBox">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+    <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Family}"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+    <Setter Property="VirtualizingPanel.IsVirtualizingWhenGrouping" Value="True"/>
+    <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+    <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+    <Setter Property="Padding" Value="4"/>
+  </Style>
+  <Style TargetType="ListBox" BasedOn="{StaticResource Ui.ListBox}"/>
+  <Style x:Key="NavigationSidebar" TargetType="ListBox" BasedOn="{StaticResource Ui.ListBox}">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="ItemContainerStyle" Value="{StaticResource NavigationItem}"/>
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+  </Style>
+  <Style x:Key="Ui.ListView" TargetType="ListView">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+    <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Family}"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+    <Setter Property="VirtualizingPanel.IsVirtualizingWhenGrouping" Value="True"/>
+    <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+    <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+    <Setter Property="Padding" Value="4"/>
+  </Style>
+  <Style TargetType="ListView" BasedOn="{StaticResource Ui.ListView}"/>
+  <Style x:Key="Ui.TreeView" TargetType="TreeView">
+    <Setter Property="ItemsPanel">
+      <Setter.Value><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></Setter.Value>
+    </Setter>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+    <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Family}"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+    <Setter Property="VirtualizingPanel.IsVirtualizingWhenGrouping" Value="True"/>
+    <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+    <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+    <Setter Property="Padding" Value="4"/>
+  </Style>
+  <Style TargetType="TreeView" BasedOn="{StaticResource Ui.TreeView}"/>
+  <Style x:Key="Ui.GridViewColumnHeader" TargetType="GridViewColumnHeader">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+    <Setter Property="Background" Value="{DynamicResource Brush.SurfaceElevated}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Family}"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="{DynamicResource Padding.Compact}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+  </Style>
+  <Style TargetType="GridViewColumnHeader" BasedOn="{StaticResource Ui.GridViewColumnHeader}"/>
+</ResourceDictionary>

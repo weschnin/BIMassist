@@ -14,6 +14,13 @@ namespace BIMassist.Commands
         {
             try
             {
+                // Developer-only opt-in: no public ribbon surface and no model access.
+                if (string.Equals(Environment.GetEnvironmentVariable("BIMASSIST_UI_GALLERY"), "1", StringComparison.Ordinal))
+                {
+                    BIMassist.Views.WpfOwner.ShowDialog(new BIMassist.UI.Gallery.ComponentGalleryWindow(), commandData.Application);
+                    return Result.Succeeded;
+                }
+
                 Assembly assembly = Assembly.GetExecutingAssembly();
                 string version = GetInformationalVersion(assembly);
                 string buildDate = GetBuildDateText(assembly);

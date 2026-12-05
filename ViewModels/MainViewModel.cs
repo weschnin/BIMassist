@@ -12,7 +12,6 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Windows;
-using System.Windows.Forms;
 using System.Xml.Serialization;
 using System.Collections.Specialized;
 using System.Collections;
@@ -1218,7 +1217,7 @@ namespace BIMassist
                 }
                 if (dialog)
                 {
-                    SaveFileDialog saveFileDialog = new SaveFileDialog
+                    var saveFileDialog = new Microsoft.Win32.SaveFileDialog
                     {
                         Filter = "BGK-Katalog (*.xml)|*.xml|Alle Dateien (*.*)|*.*",
                         FilterIndex = 1,
@@ -1228,7 +1227,7 @@ namespace BIMassist
                         RestoreDirectory = true
                     };
 
-                    if (saveFileDialog.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(saveFileDialog.FileName))
+                    if (saveFileDialog.ShowDialog() == true && !string.IsNullOrWhiteSpace(saveFileDialog.FileName))
                         EigeneDaten = saveFileDialog.FileName;
                 }
 
@@ -1340,7 +1339,7 @@ namespace BIMassist
                 }
                 else
                 {
-                    OpenFileDialog openFileDialog = new OpenFileDialog
+                    var openFileDialog = new Microsoft.Win32.OpenFileDialog
                     {
                         Filter = "BGK-Katalog (*.xml)|*.xml|Alle Dateien (*.*)|*.*",
                         FilterIndex = 1,
@@ -1349,7 +1348,7 @@ namespace BIMassist
                         Multiselect = false
                     };
 
-                    if (openFileDialog.ShowDialog() == DialogResult.OK)
+                    if (openFileDialog.ShowDialog() == true)
                     {
                         EigeneDaten = openFileDialog.FileName;
                         var settings = Properties.Settings.Default;
@@ -1451,7 +1450,7 @@ namespace BIMassist
             try
             {
                 var wnd = new Einstellungen(this);
-                wnd.Show();
+                BIMassist.Views.WpfOwner.ShowModeless(wnd, uiapp);
             }
             catch (Exception ex)
             {
@@ -1464,7 +1463,7 @@ namespace BIMassist
             try
             {
                 Info wnd = new Info();
-                wnd.Show();
+                BIMassist.Views.WpfOwner.ShowModeless(wnd, uiapp);
             }
             catch (Exception ex)
             {

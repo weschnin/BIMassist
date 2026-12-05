@@ -20,6 +20,7 @@ namespace BIMassist.Views
         public MaterialPickerWindow(IEnumerable<string> materialNames)
         {
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
 
             _materialNames = new ObservableCollection<string>(
                 (materialNames ?? Enumerable.Empty<string>())

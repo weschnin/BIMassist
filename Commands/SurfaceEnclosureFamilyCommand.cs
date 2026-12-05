@@ -59,9 +59,9 @@ namespace BIMassist.Commands
                     }
                 }
 
-                string name = Microsoft.VisualBasic.Interaction.InputBox(
+                string name = BIMassist.UI.LegacyDialogs.LegacyPrompt.Show(
                     "Name der neuen Familie aus den umschlossenen Flächen:",
-                    "Geometrie auf umschlossenen Flächen erstellen", "").Trim();
+                    "Geometrie auf umschlossenen Flächen erstellen", "", uiapp.MainWindowHandle).Trim();
                 if (string.IsNullOrEmpty(name))
                     return Result.Cancelled;
 

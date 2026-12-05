@@ -13,6 +13,7 @@ internal sealed class ParameterChoiceWindow : Window
 
     public ParameterChoiceWindow(string parameterName, IReadOnlyList<AvaParameterCandidate> candidates)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         Title = "AVA – Parameter auswählen";
         Width = 620;
         Height = Math.Min(560, 190 + candidates.Count * 54);

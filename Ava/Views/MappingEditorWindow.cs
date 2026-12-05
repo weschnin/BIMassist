@@ -28,6 +28,7 @@ internal sealed class MappingEditorWindow : Window
 
     public MappingEditorWindow(AvaTemplate template, MappingRule? existing, IReadOnlyList<string>? manualUnitChoices = null)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         this.template = template;
         this.manualUnitChoices = manualUnitChoices ?? UnitCatalog.AllUnits;
         draft = existing == null ? new() : TemplateJson.Copy(existing);
@@ -269,6 +270,7 @@ internal sealed class ConditionEditorWindow : Window
     public ConditionEditorWindow(AvaTemplate template, RuleCondition? existing, ConditionJoin join, bool isFirst,
         IReadOnlyList<string>? manualUnitChoices = null)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         this.manualUnitChoices = manualUnitChoices ?? UnitCatalog.AllUnits;
         var draft = existing == null ? new RuleCondition() : TemplateJson.Copy(existing);
         Title = "Bedingung bearbeiten – UND / ODER"; Width = 780; Height = 790; MinWidth = 620; MinHeight = 570; WindowStartupLocation = WindowStartupLocation.CenterOwner;

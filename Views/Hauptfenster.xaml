@@ -7,27 +7,35 @@
     xmlns:md="clr-namespace:BIMassist"
     xmlns:conv="clr-namespace:BIMassist"
     xmlns:conv2="clr-namespace:BIMassist.Converters"
-    xmlns:controls="clr-namespace:BIMassist" 
+    xmlns:ui="clr-namespace:BIMassist.UI.Controls"
+    xmlns:controls="clr-namespace:BIMassist"
     x:Name="Hauptfenstr" Title="Baugruppenkennzeichen verwalten"
     x:Class="BIMassist.Hauptfenster"
-    mc:Ignorable="d" Height="700" Width="500" Background="White">
+    mc:Ignorable="d" Height="700" Width="500" Background="{DynamicResource Brush.Background}">
 
     <Page.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/BIMassist;component/UI/DesignSystem/DesignSystem.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
         <conv:SearchTextConverter x:Key="SearchTextBackgroundColor"/>
         <conv2:BooleanNegationConverter x:Key="BooleanNegationConverter"/>
         <Style x:Key="ProtectedNode" TargetType="{x:Type StackPanel}">
             <Setter Property="Background" Value="Transparent"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding IsEffectivelyProtected}" Value="True">
-                    <Setter Property="Background" Value="LightGray" />
+                    <Setter Property="Background" Value="{DynamicResource Brush.SurfaceElevated}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
-        <Style x:Key="ItemButtonStyle" TargetType="{x:Type Button}">
+        <Style x:Key="ItemButtonStyle" TargetType="{x:Type Button}" BasedOn="{StaticResource IconButton}">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Visibility" Value="Visible"/>
-            <Setter Property="Height" Value="23"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="MinHeight" Value="26"/>
+            <Setter Property="MinWidth" Value="26"/>
+            <Setter Property="Padding" Value="2"/>
             <Setter Property="Margin" Value="2,0,2,0"/>
             <Style.Triggers>
                 <Trigger Property="IsEnabled" Value="True">
@@ -38,11 +46,14 @@
                 </Trigger>
             </Style.Triggers>
         </Style>
-        <Style x:Key="ItemButtonSendValuesStyle" TargetType="{x:Type Button}">
+        <Style x:Key="ItemButtonSendValuesStyle" TargetType="{x:Type Button}" BasedOn="{StaticResource IconButton}">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Visibility" Value="Visible"/>
-            <Setter Property="Height" Value="23"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="MinHeight" Value="26"/>
+            <Setter Property="MinWidth" Value="26"/>
+            <Setter Property="Padding" Value="2"/>
             <Setter Property="Margin" Value="2,0,2,0"/>
             <Style.Triggers>
                 <Trigger Property="IsEnabled" Value="True">
@@ -61,7 +72,7 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
-        <Style x:Key="SelectedTypTextStyle" TargetType="{x:Type Button}">
+        <Style x:Key="SelectedTypTextStyle" TargetType="{x:Type Button}" BasedOn="{StaticResource Ui.Button}">
             <Setter Property="IsEnabled" Value="False"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding CanGenerateSelectedTypes}" Value="True">
@@ -69,9 +80,10 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
-        <Style x:Key="SearchTextResult" TargetType="{x:Type TextBlock}">
+        <Style x:Key="SearchTextResult" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Ui.TextBlock}">
             <Setter Property="Background" Value="Transparent"/>
         </Style>
+        </ResourceDictionary>
     </Page.Resources>
 
     <Grid Margin="0,0,3.6,-0.6" AllowDrop="True">
@@ -96,7 +108,7 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <Menu Grid.ColumnSpan="4" VerticalAlignment="Center" Height="16">
+        <Menu Grid.ColumnSpan="4" VerticalAlignment="Center">
             <MenuItem Header="_Datei">
                 <MenuItem Header="_Neu" Command="{Binding NewOwnDataCommand}"/>
                 <Separator/>
@@ -112,48 +124,79 @@
                 <DataTemplate x:Key="EditTemplate">
                     <StackPanel x:Name="TreeViewNode" Style="{StaticResource ProtectedNode}" Orientation="Horizontal">
                         <TextBlock Text="  "/>
-                        <TextBlock x:Name="txtblkKey" Style="{StaticResource SearchTextResult}" Text="{Binding Key, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
-                            <TextBlock.Background>
-                                <MultiBinding Converter="{StaticResource SearchTextBackgroundColor}" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged">
-                                    <Binding ElementName="txtblkKey" Path="Text" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged"/>
-                                    <Binding ElementName="txtSearchEntry" Path="Text" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged"/>
-                                </MultiBinding>
-                            </TextBlock.Background>
+                        <TextBlock x:Name="txtblkKey" Text="{Binding Key, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource SearchTextResult}">
+                                    <Style.Triggers>
+                                        <DataTrigger Value="True">
+                                            <DataTrigger.Binding><MultiBinding Converter="{StaticResource SearchTextBackgroundColor}" Mode="OneWay" UpdateSourceTrigger="PropertyChanged">
+                                    <Binding ElementName="txtblkKey" Path="Text" Mode="OneWay" UpdateSourceTrigger="PropertyChanged"/>
+                                    <Binding ElementName="txtSearchEntry" Path="Text" Mode="OneWay" UpdateSourceTrigger="PropertyChanged"/>
+                                </MultiBinding></DataTrigger.Binding>
+                                            <Setter Property="Background" Value="{DynamicResource Brush.AccentSubtle}"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
                         </TextBlock>
                         <TextBlock Text="  "/>
-                        <TextBlock x:Name="txtblkDiscription" Style="{StaticResource SearchTextResult}" Text="{Binding Description, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
-                            <TextBlock.Background>
-                                <MultiBinding Converter="{StaticResource SearchTextBackgroundColor}" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged">
-                                    <Binding ElementName="txtblkDiscription" Path="Text" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged"/>
-                                    <Binding ElementName="txtSearchEntry" Path="Text" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged"/>
-                                </MultiBinding>
-                            </TextBlock.Background>
+                        <TextBlock x:Name="txtblkDiscription" Text="{Binding Description, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource SearchTextResult}">
+                                    <Style.Triggers>
+                                        <DataTrigger Value="True">
+                                            <DataTrigger.Binding><MultiBinding Converter="{StaticResource SearchTextBackgroundColor}" Mode="OneWay" UpdateSourceTrigger="PropertyChanged">
+                                    <Binding ElementName="txtblkDiscription" Path="Text" Mode="OneWay" UpdateSourceTrigger="PropertyChanged"/>
+                                    <Binding ElementName="txtSearchEntry" Path="Text" Mode="OneWay" UpdateSourceTrigger="PropertyChanged"/>
+                                </MultiBinding></DataTrigger.Binding>
+                                            <Setter Property="Background" Value="{DynamicResource Brush.AccentSubtle}"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
                         </TextBlock>
                     </StackPanel>
                 </DataTemplate>
                 <DataTemplate x:Key="ReadOnlyTemplate">
                     <StackPanel Orientation="Horizontal" Style="{StaticResource ProtectedNode}" >
                         <TextBlock Text="  "/>
-                        <TextBlock x:Name="txtblkKeyReadOnly" Style="{StaticResource SearchTextResult}" Text="{Binding Key, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
-                            <TextBlock.Background>
-                                <MultiBinding Converter="{StaticResource SearchTextBackgroundColor}" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged">
-                                    <Binding ElementName="txtblkKeyReadOnly" Path="Text" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged"/>
-                                    <Binding ElementName="txtSearchEntry" Path="Text" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged"/>
-                                </MultiBinding>
-                            </TextBlock.Background>
+                        <TextBlock x:Name="txtblkKeyReadOnly" Text="{Binding Key, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource SearchTextResult}">
+                                    <Style.Triggers>
+                                        <DataTrigger Value="True">
+                                            <DataTrigger.Binding><MultiBinding Converter="{StaticResource SearchTextBackgroundColor}" Mode="OneWay" UpdateSourceTrigger="PropertyChanged">
+                                    <Binding ElementName="txtblkKeyReadOnly" Path="Text" Mode="OneWay" UpdateSourceTrigger="PropertyChanged"/>
+                                    <Binding ElementName="txtSearchEntry" Path="Text" Mode="OneWay" UpdateSourceTrigger="PropertyChanged"/>
+                                </MultiBinding></DataTrigger.Binding>
+                                            <Setter Property="Background" Value="{DynamicResource Brush.AccentSubtle}"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
                         </TextBlock>
                         <TextBlock Text="  "/>
-                        <TextBlock x:Name="txtblkDiscriptionReadOnly" Style="{StaticResource SearchTextResult}" Text="{Binding Description, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
-                            <TextBlock.Background>
-                                <MultiBinding Converter="{StaticResource SearchTextBackgroundColor}" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged">
-                                    <Binding ElementName="txtblkDiscriptionReadOnly" Path="Text" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged"/>
-                                    <Binding ElementName="txtSearchEntry" Path="Text" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged"/>
-                                </MultiBinding>
-                            </TextBlock.Background>
+                        <TextBlock x:Name="txtblkDiscriptionReadOnly" Text="{Binding Description, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource SearchTextResult}">
+                                    <Style.Triggers>
+                                        <DataTrigger Value="True">
+                                            <DataTrigger.Binding><MultiBinding Converter="{StaticResource SearchTextBackgroundColor}" Mode="OneWay" UpdateSourceTrigger="PropertyChanged">
+                                    <Binding ElementName="txtblkDiscriptionReadOnly" Path="Text" Mode="OneWay" UpdateSourceTrigger="PropertyChanged"/>
+                                    <Binding ElementName="txtSearchEntry" Path="Text" Mode="OneWay" UpdateSourceTrigger="PropertyChanged"/>
+                                </MultiBinding></DataTrigger.Binding>
+                                            <Setter Property="Background" Value="{DynamicResource Brush.AccentSubtle}"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
                         </TextBlock>
                     </StackPanel>
                 </DataTemplate>
-                <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="DarkGray"/>
             </TreeView.Resources>
             <TreeView.ItemTemplate >
                 <HierarchicalDataTemplate DataType="{x:Type md:Baugruppe}" ItemsSource="{Binding Baugruppen, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
@@ -167,7 +210,7 @@
                 </HierarchicalDataTemplate>
             </TreeView.ItemTemplate>
             <TreeView.ItemContainerStyle>
-                <Style TargetType="{x:Type TreeViewItem}">
+                <Style TargetType="{x:Type TreeViewItem}" BasedOn="{StaticResource Ui.TreeViewItem}">
                     <Setter Property="IsExpanded" Value="{Binding ExpandNode, Mode=TwoWay}"/>
                     <Setter Property="IsSelected" Value="{Binding IsSelectedNode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
                 </Style>
@@ -177,87 +220,84 @@
         <DockPanel LastChildFill="True" Grid.Column="2" Grid.ColumnSpan="2" Grid.Row="2" VerticalAlignment="Center" Margin="5,0,5,0" HorizontalAlignment="Stretch">
 
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding AddLabel}" ToolTip="neues Element hinzufügen" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/add_32px.png"/>
+                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="neues Element hinzufügen">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Add}"/>
             </Button>
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding ItemUp}" ToolTip="Element nach oben verschieben" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/up_32.png"/>
+                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Element nach oben verschieben">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.ArrowUp}"/>
             </Button>
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding ItemDown}" ToolTip="Element nach unten verschieben" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/down_32.png"/>
+                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Element nach unten verschieben">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.ArrowDown}"/>
             </Button>
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding ItemCopy}" ToolTip="Element kopieren" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/copy_32.png"/>
+                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Element kopieren">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Copy}"/>
             </Button>
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding ItemDelete}" ToolTip="Element löschen" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/del_32px.png"/>
+                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Element löschen">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Delete}"/>
             </Button>
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding ItemToParent}" ToolTip="Hierarchieverschiebung nach links" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/left_32px.png"/>
+                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Hierarchieverschiebung nach links">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.ArrowLeft}"/>
             </Button>
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding ItemToSub}" ToolTip="Hierarchieverschiebung nach rechts" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/right_32px.png"/>
+                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Hierarchieverschiebung nach rechts">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.ArrowRight}"/>
             </Button>
             <Button Style="{StaticResource ItemButtonSendValuesStyle}" Command="{Binding ExpandCloseNodesCmd}" ToolTip="Unterelemente öffnen/schließen"
-                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}" Width="36" HorizontalAlignment="Left">
-                <Image Source="/BIMassist;component/Resources/expand_collapsed2_32px.png"/>
+                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}" Width="36" HorizontalAlignment="Left" AutomationProperties.Name="Unterelemente öffnen/schließen">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Layers}"/>
             </Button>
 
-            <ToggleButton x:Name="ProtectedToggleButton" Background="Transparent" BorderThickness="1" BorderBrush="#FFB0B0B0" Margin="2,0,0,0"
+            <ToggleButton AutomationProperties.Name="Schreibschutz umschalten" x:Name="ProtectedToggleButton" Background="Transparent" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" Margin="2,0,0,0"
               ToolTip="Schreibschutz für dieses Element und alle Unterelemente ein-/ausschalten"
               Command="{Binding AllSubNodesProtectionCmd}" CommandParameter="{Binding SelectedNode}"
               IsChecked="{Binding SelectedNode.NodeProtection, Mode=OneWay}" Width="36" Height="23" VerticalAlignment="Center">
-                <Image Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Image.Style>
-                        <Style TargetType="{x:Type Image}">
-                            <Setter Property="Source" Value="/BIMassist;component/Resources/Schloss_auf_32.png"/>
+                <ui:VectorIcon Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <ui:VectorIcon.Style>
+                        <Style TargetType="ui:VectorIcon">
+                            <Setter Property="Geometry" Value="{DynamicResource Icon.Unlock}"/>
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsChecked, ElementName=ProtectedToggleButton}" Value="True">
-                                    <Setter Property="Source" Value="/BIMassist;component/Resources/Schloss_zu_32.png" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding IsChecked, ElementName=ProtectedToggleButton}" Value="False">
-                                    <Setter Property="Source" Value="/BIMassist;component/Resources/Schloss_auf_32.png" />
+                                    <Setter Property="Geometry" Value="{DynamicResource Icon.Lock}"/>
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
-                    </Image.Style>
-                </Image>
+                    </ui:VectorIcon.Style>
+                </ui:VectorIcon>
             </ToggleButton>
 
             <Button Style="{StaticResource ItemButtonSendValuesStyle}" Command="{Binding SaveOwnDataCommand}" ToolTip="Daten in der voreingestellten Datei speichern" Margin="10,0,0,0"
-                    CommandParameter="False">
-                <Image Source="/BIMassist;component/Resources/floppy-disk.png" />
+                    CommandParameter="False" AutomationProperties.Name="Daten in der voreingestellten Datei speichern">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Save}"/>
             </Button>
-            <Button Style="{StaticResource ItemButtonSendValuesStyle}" Command="{Binding LoadOwnDataFromConfiguredPathCommand}" ToolTip="Daten aus der voreingestellten XML-Datei laden" Margin="10,0,0,0">
-                <Image Source="/BIMassist;component/Resources/openDoc_32px.png" />
+            <Button Style="{StaticResource ItemButtonSendValuesStyle}" Command="{Binding LoadOwnDataFromConfiguredPathCommand}" ToolTip="Daten aus der voreingestellten XML-Datei laden" Margin="10,0,0,0" AutomationProperties.Name="Daten aus der voreingestellten XML-Datei laden">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Folder}"/>
             </Button>
 
             <Button Style="{StaticResource ItemButtonSendValuesStyle}" Command="{Binding SaveOwnDataCommand}" ToolTip="Speichern unter" Margin="5,0,0,0"
-                    CommandParameter="True">
-                <Image Source="/BIMassist;component/Resources/SaveDocu_24px.png" />
+                    CommandParameter="True" AutomationProperties.Name="Speichern unter">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Save}"/>
             </Button>
-            <Button Style="{StaticResource ItemButtonSendValuesStyle}" Command="{Binding Einstellungen}" ToolTip="Einstellungen" Margin="5,0,0,0" Width="30" >
-                <Image Source="/BIMassist;component/Resources/Einstellungen 24.png" />
+            <Button Style="{StaticResource ItemButtonSendValuesStyle}" Command="{Binding Einstellungen}" ToolTip="Einstellungen" Margin="5,0,0,0" Width="30"  AutomationProperties.Name="Einstellungen">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Settings}"/>
             </Button>
 
         </DockPanel>
 
         <DockPanel Grid.Column="2" Grid.ColumnSpan="2" Grid.Row="3" LastChildFill="True" Margin="5,3,5,0" VerticalAlignment="Center">
             <TextBlock DockPanel.Dock="Left" Text="Baugruppe:" Margin="5" Width="61" VerticalAlignment="Center" />
-            <controls:TextBoxOwnControl Text="{Binding SelectedNode.Key, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Margin="2,5,4,5" MinWidth="80" 
-                     IsReadOnly="{Binding SelectedNode.IsEffectivelyProtected}" Height="24" VerticalAlignment="Center"/>
-            <controls:TextBoxOwnControl Text="{Binding SelectedNode.Description, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Margin="4,5,0,5"
-                     IsReadOnly="{Binding SelectedNode.IsEffectivelyProtected}" Height="24" HorizontalAlignment="Stretch" />
+            <controls:TextBoxOwnControl Style="{DynamicResource Ui.TextBox}" Text="{Binding SelectedNode.Key, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Margin="2,5,4,5" MinWidth="80"
+                     IsReadOnly="{Binding SelectedNode.IsEffectivelyProtected}" MinHeight="{DynamicResource Size.Compact}" VerticalAlignment="Center"/>
+            <controls:TextBoxOwnControl Style="{DynamicResource Ui.TextBox}" Text="{Binding SelectedNode.Description, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Margin="4,5,0,5"
+                     IsReadOnly="{Binding SelectedNode.IsEffectivelyProtected}" MinHeight="{DynamicResource Size.Compact}" HorizontalAlignment="Stretch" />
             <!-- Schloss-Button wurde in die Toolbar-Zeile verschoben -->
         </DockPanel>
 
-        <DockPanel Grid.Column="2" Grid.ColumnSpan="2" Grid.Row="5" LastChildFill="True" VerticalAlignment="Top" Height="24" Margin="5,3,5,0" HorizontalAlignment="Stretch">
+        <DockPanel Grid.Column="2" Grid.ColumnSpan="2" Grid.Row="5" LastChildFill="True" VerticalAlignment="Top" MinHeight="{DynamicResource Size.Compact}" Margin="5,3,5,0" HorizontalAlignment="Stretch">
             <TextBlock Text="Suchen" Margin="5,0,5,0" Width="39" />
             <TextBox x:Name="txtSearchEntry" Margin="2,0,0,0" HorizontalAlignment="Stretch" />
 
@@ -267,12 +307,12 @@
             <TextBlock Text="Typenliste"/>
             <TextBlock Margin="10,0,0,0" Text="Ausgewählt: "/>
             <TextBlock Text="{Binding SelectedTypCount}"/>
-            <Button x:Name="SelectAllBgkTypes" Style="{StaticResource ItemButtonStyle}" Margin="14,0,0,0"
+            <Button x:Name="SelectAllBgkTypes" Style="{StaticResource ItemButtonStyle}" Margin="14,0,0,0" Width="Auto"
                     Content="Alle markieren" ToolTip="Alle Typmarkierungen der aktuellen Baugruppe auswählen"
-                    Click="SelectAllBgkTypes_Click" Padding="6,0"/>
-            <Button x:Name="ClearBgkTypes" Style="{StaticResource ItemButtonStyle}" Margin="6,0,0,0"
+                    Click="SelectAllBgkTypes_Click" Padding="6,0" AutomationProperties.Name="Alle Typmarkierungen der aktuellen Baugruppe auswählen"/>
+            <Button x:Name="ClearBgkTypes" Style="{StaticResource ItemButtonStyle}" Margin="6,0,0,0" Width="Auto"
                     Content="Auswahl aufheben" ToolTip="Alle Typmarkierungen der aktuellen Baugruppe abwählen"
-                    Click="ClearBgkTypes_Click" Padding="6,0"/>
+                    Click="ClearBgkTypes_Click" Padding="6,0" AutomationProperties.Name="Alle Typmarkierungen der aktuellen Baugruppe abwählen"/>
         </StackPanel>
 
         <!-- BGK-Kommentar wurde entfernt -->
@@ -299,7 +339,6 @@
                 <Binding Path="SelectedNode.IsEffectivelyProtected"/>
             </DataGrid.IsReadOnly>
             <DataGrid.Resources>
-                <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="DarkGray"/>
             </DataGrid.Resources>
             <DataGrid.InputBindings>
                 <KeyBinding Key="Delete" Command="{Binding DelTypenmarkierung}" CommandParameter="{Binding SelectedItem, ElementName=Typmarkierung, UpdateSourceTrigger=PropertyChanged}"/>
@@ -309,37 +348,37 @@
 
         <WrapPanel Grid.Column="2" Grid.ColumnSpan="2" Grid.Row="8" VerticalAlignment="Center" Margin="5,0,5,3" HorizontalAlignment="Left">
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding AddTypenmarkierung}" ToolTip="neues Element hinzufügen" Margin="5,0,0,0" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/add_32px.png"/>
+                    CommandParameter="{Binding SelectedNode, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="neues Element hinzufügen">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Add}"/>
             </Button>
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding CopyTypenmarkierung}" ToolTip="Element kopieren" Margin="10,0,0,0" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedItem, ElementName=Typmarkierung, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/copy_32.png"/>
+                    CommandParameter="{Binding SelectedItem, ElementName=Typmarkierung, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Element kopieren">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Copy}"/>
             </Button>
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding MoveUpTypenmarkierung}" ToolTip="Element nach oben verschieben" Margin="10,0,0,0" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedItem, ElementName=Typmarkierung, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/up_32.png"/>
+                    CommandParameter="{Binding SelectedItem, ElementName=Typmarkierung, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Element nach oben verschieben">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.ArrowUp}"/>
             </Button>
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding MoveDownTypenmarkierung}" ToolTip="Element nach unten verschieben" Margin="10,0,0,0" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedItem, ElementName=Typmarkierung, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/down_32.png"/>
+                    CommandParameter="{Binding SelectedItem, ElementName=Typmarkierung, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Element nach unten verschieben">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.ArrowDown}"/>
             </Button>
             <Button Style="{StaticResource ItemButtonStyle}" Command="{Binding DelTypenmarkierung}" ToolTip="Element löschen" Margin="10,0,0,0" IsEnabled="{Binding SelectedNode.IsEffectivelyProtected, Converter={StaticResource BooleanNegationConverter}, FallbackValue=True}"
-                    CommandParameter="{Binding SelectedItem, ElementName=Typmarkierung, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/del_32px.png"/>
+                    CommandParameter="{Binding SelectedItem, ElementName=Typmarkierung, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Element löschen">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Delete}"/>
             </Button>
             <Button Style="{StaticResource SelectedTypTransferStyle}" Command="{Binding SendValues}" ToolTip="Werte in die Projektparameter eintragen" Margin="10,0,0,0"
-                    CommandParameter="{Binding SelectedItem, ElementName=Typmarkierung, UpdateSourceTrigger=PropertyChanged}">
-                <Image Source="/BIMassist;component/Resources/writeIntoFamily_32px.png"/>
+                    CommandParameter="{Binding SelectedItem, ElementName=Typmarkierung, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Werte in die Projektparameter eintragen">
+                <ui:VectorIcon Width="16" Height="16" Geometry="{DynamicResource Icon.Import}"/>
             </Button>
             <Button Content="3DText generieren" Style="{StaticResource SelectedTypTextStyle}" Command="{Binding Generate3DText}"
                     CommandParameter="{Binding SelectedItems, ElementName=Typmarkierung}"
                     ToolTip="Markierte BGK-Typen als 3D-Geometrie in einer Familie erzeugen oder ergänzen; der erste ausgewählte Typ wird platziert"
-                    Margin="8,0,0,0" Padding="8,2" Height="23"/>
+                    Margin="8,0,0,0" Padding="8,2" Height="23" AutomationProperties.Name="Markierte BGK-Typen als 3D-Geometrie in einer Familie erzeugen oder ergänzen; der erste ausgewählte Typ wird platziert"/>
             <TextBlock Width="10" />
             <Button Content="BGK aus Referenzprojekt übernehmen" Command="{Binding ImportBgkFromReference}"
                     ToolTip="Baugruppencode, Typnummer und Beschreibung aus einem geöffneten Referenzprojekt übernehmen: exakter, eindeutiger Familien- und Typname."
-                    Margin="8,3,0,0" Padding="8,2" MinHeight="26">
+                    Margin="8,3,0,0" Padding="8,2" MinHeight="26" AutomationProperties.Name="Baugruppencode, Typnummer und Beschreibung aus einem geöffneten Referenzprojekt übernehmen: exakter, eindeutiger Familien- und Typname.">
                 <Button.ContentTemplate>
                     <DataTemplate>
                         <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
@@ -348,10 +387,10 @@
             </Button>
             <Button Content="BGK-Daten löschen" Command="{Binding ClearSelectedBgk}"
                     ToolTip="BGK-Typwerte der im Revit-Modell ausgewählten Elemente leeren. Betrifft alle Instanzen dieser Typen."
-                    Margin="8,3,0,0" Padding="8,2" MinHeight="26"/>
+                    Margin="8,3,0,0" Padding="8,2" MinHeight="26" AutomationProperties.Name="BGK-Typwerte der im Revit-Modell ausgewählten Elemente leeren. Betrifft alle Instanzen dieser Typen." Style="{DynamicResource DangerButton}"/>
         </WrapPanel>
 
-        <Border Grid.Column="0" Grid.ColumnSpan="5" Grid.Row="9" Margin="0,2,0,0" Background="#FFF3F3F3" BorderBrush="#FFDDDDDD" BorderThickness="1" Padding="6">
+        <Border Grid.Column="0" Grid.ColumnSpan="5" Grid.Row="9" Margin="0,2,0,0" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="6">
             <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap" />
         </Border>
         <!-- Typ-Kommentar wurde entfernt -->

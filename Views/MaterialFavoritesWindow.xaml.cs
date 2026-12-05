@@ -34,6 +34,7 @@ namespace BIMassist.Views
             _assignMaterialEvent = ExternalEvent.Create(_assignMaterialHandler);
 
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
             FavoritesListBox.ItemsSource = FavoriteMaterials;
             LoadFavorites();
             UpdateStatusForCurrentSelection();
@@ -67,7 +68,7 @@ namespace BIMassist.Views
         internal void SetStatus(string message, bool isError = false)
         {
             StatusTextBlock.Text = message ?? string.Empty;
-            StatusTextBlock.Foreground = isError ? System.Windows.Media.Brushes.Firebrick : System.Windows.Media.Brushes.DimGray;
+            StatusTextBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, isError ? "Brush.Error" : "Brush.TextSecondary");
         }
 
         internal void RestoreAndActivate()

@@ -23,7 +23,7 @@ int validation = command.IndexOf("SurfaceEnclosureBuilder.TryBuild(", StringComp
 int exactSource = command.IndexOf("SurfaceEnclosureBuilder.TryReuseCompleteSourceSolid(", StringComparison.Ordinal);
 if (exactSource < 0 || exactSource >= validation)
     throw new Exception("Vollständig ausgewählte Quellkörper müssen vor einer Flächenrekonstruktion exakt übernommen werden.");
-int naming = command.IndexOf("Microsoft.VisualBasic.Interaction.InputBox(", StringComparison.Ordinal);
+int naming = command.IndexOf("BIMassist.UI.LegacyDialogs.LegacyPrompt.Show(", StringComparison.Ordinal);
 if (validation < 0 || naming <= validation)
     throw new Exception("Vor der Familienbenennung muss die ausgewählte Geometrie geprüft werden.");
 int invalidSelection = command.IndexOf("if (!SurfaceEnclosureBuilder.TryBuild(", StringComparison.Ordinal);

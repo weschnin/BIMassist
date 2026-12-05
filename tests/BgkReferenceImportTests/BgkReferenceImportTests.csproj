@@ -17,4 +17,5 @@
     <Compile Include="..\..\Core\BgkClearSelectionSession.cs" Link="BgkClearSelectionSession.cs" />
     <Compile Include="..\AvaTakeoffTests\BgkReferenceTransferTests.cs" Link="BgkReferenceTransferTests.cs" />
   </ItemGroup>
+  <Import Project="../UiKit.SourceLinks.targets" />
 </Project>

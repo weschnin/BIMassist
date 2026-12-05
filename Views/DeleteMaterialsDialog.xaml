@@ -25,7 +25,7 @@
             </ListBox.ItemTemplate>
         </ListBox>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom">
-            <Button Content="Löschen" Width="90" Margin="0,0,10,0" Click="Delete_Click"/>
+            <Button Content="Löschen" Width="90" Margin="0,0,10,0" Click="Delete_Click" Style="{DynamicResource DangerButton}"/>
             <Button Content="Abbrechen" Width="90" Click="Cancel_Click"/>
         </StackPanel>
     </Grid>

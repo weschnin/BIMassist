@@ -20,10 +20,10 @@ namespace BIMassist.Commands
             bool isFamilyDoc = doc.IsFamilyDocument;
 
             // 1. Eingaben
-            string familyName = Microsoft.VisualBasic.Interaction.InputBox("Name der Familie (bei Projektdokument):", "Familienname", "ExtrusionFamilie");
+            string familyName = BIMassist.UI.LegacyDialogs.LegacyPrompt.Show("Name der Familie (bei Projektdokument):", "Familienname", "ExtrusionFamilie", uiapp.MainWindowHandle);
             if (string.IsNullOrWhiteSpace(familyName)) return Result.Cancelled;
 
-            string depthStr = Microsoft.VisualBasic.Interaction.InputBox("Tiefe der Extrusion (in Metern):", "Tiefe", "1.0");
+            string depthStr = BIMassist.UI.LegacyDialogs.LegacyPrompt.Show("Tiefe der Extrusion (in Metern):", "Tiefe", "1.0", uiapp.MainWindowHandle);
             if (!double.TryParse(depthStr.Replace(',', '.'), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double depthMeters) || depthMeters <= 0)
             {
                 Autodesk.Revit.UI.TaskDialog.Show("Fehler", "Ungültige Tiefe.");

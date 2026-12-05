@@ -11,6 +11,7 @@ namespace BIMassist.Views
         public BoreholeManagerWindow()
         {
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
 
             HolesGrid.SelectionChanged += HolesGrid_SelectionChanged;
             LayersGrid.SelectionChanged += LayersGrid_SelectionChanged;

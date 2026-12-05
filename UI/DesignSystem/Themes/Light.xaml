@@ -1,0 +1,44 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:sys="clr-namespace:System;assembly=System.Runtime">
+  <Color x:Key="Color.Background">#F5F6F8</Color>
+  <SolidColorBrush x:Key="Brush.Background" Color="{StaticResource Color.Background}"/>
+  <Color x:Key="Color.Surface">#FFFFFF</Color>
+  <SolidColorBrush x:Key="Brush.Surface" Color="{StaticResource Color.Surface}"/>
+  <Color x:Key="Color.SurfaceElevated">#FFFFFF</Color>
+  <SolidColorBrush x:Key="Brush.SurfaceElevated" Color="{StaticResource Color.SurfaceElevated}"/>
+  <Color x:Key="Color.SurfaceHover">#E9EDF3</Color>
+  <SolidColorBrush x:Key="Brush.SurfaceHover" Color="{StaticResource Color.SurfaceHover}"/>
+  <Color x:Key="Color.SurfacePressed">#DDE3EC</Color>
+  <SolidColorBrush x:Key="Brush.SurfacePressed" Color="{StaticResource Color.SurfacePressed}"/>
+  <Color x:Key="Color.Border">#D5DAE2</Color>
+  <SolidColorBrush x:Key="Brush.Border" Color="{StaticResource Color.Border}"/>
+  <Color x:Key="Color.Accent">#2563EB</Color>
+  <SolidColorBrush x:Key="Brush.Accent" Color="{StaticResource Color.Accent}"/>
+  <Color x:Key="Color.AccentHover">#1D4ED8</Color>
+  <SolidColorBrush x:Key="Brush.AccentHover" Color="{StaticResource Color.AccentHover}"/>
+  <Color x:Key="Color.AccentPressed">#1E40AF</Color>
+  <SolidColorBrush x:Key="Brush.AccentPressed" Color="{StaticResource Color.AccentPressed}"/>
+  <Color x:Key="Color.AccentSecondary">#3B82F6</Color>
+  <SolidColorBrush x:Key="Brush.AccentSecondary" Color="{StaticResource Color.AccentSecondary}"/>
+  <Color x:Key="Color.AccentSubtle">#DBEAFE</Color>
+  <SolidColorBrush x:Key="Brush.AccentSubtle" Color="{StaticResource Color.AccentSubtle}"/>
+  <Color x:Key="Color.TextPrimary">#181A1F</Color>
+  <SolidColorBrush x:Key="Brush.TextPrimary" Color="{StaticResource Color.TextPrimary}"/>
+  <Color x:Key="Color.TextSecondary">#4B5563</Color>
+  <SolidColorBrush x:Key="Brush.TextSecondary" Color="{StaticResource Color.TextSecondary}"/>
+  <Color x:Key="Color.TextMuted">#596273</Color>
+  <SolidColorBrush x:Key="Brush.TextMuted" Color="{StaticResource Color.TextMuted}"/>
+  <Color x:Key="Color.TextDisabled">#6B7280</Color>
+  <SolidColorBrush x:Key="Brush.TextDisabled" Color="{StaticResource Color.TextDisabled}"/>
+  <Color x:Key="Color.Success">#21845B</Color>
+  <SolidColorBrush x:Key="Brush.Success" Color="{StaticResource Color.Success}"/>
+  <Color x:Key="Color.Warning">#946200</Color>
+  <SolidColorBrush x:Key="Brush.Warning" Color="{StaticResource Color.Warning}"/>
+  <Color x:Key="Color.Error">#C62828</Color>
+  <SolidColorBrush x:Key="Brush.Error" Color="{StaticResource Color.Error}"/>
+  <Color x:Key="Color.Information">#2563EB</Color>
+  <SolidColorBrush x:Key="Brush.Information" Color="{StaticResource Color.Information}"/>
+  <Color x:Key="Color.TextOnAccent">#FFFFFF</Color>
+  <SolidColorBrush x:Key="Brush.TextOnAccent" Color="{StaticResource Color.TextOnAccent}"/>
+  <Color x:Key="Color.TextAccent">#1D4ED8</Color>
+  <SolidColorBrush x:Key="Brush.TextAccent" Color="{StaticResource Color.TextAccent}"/>
+</ResourceDictionary>

@@ -194,7 +194,8 @@ internal static class Program
                     "Existing position editor did not open exactly the saved LV ancestor chain");
                 var selected = tree.SelectedItem as TreeViewItem;
                 Check(selected is { Tag: CatalogTreeNode { SourceId: "saved" }, IsVisible: true }
-                    && child.BuildPosition().Id == saved.Id, "Saved position row was not selected and visible");
+                    && child.BuildPosition().Id == saved.Id,
+                    $"Saved position row was not selected and visible (selected={selected?.Tag}, visible={selected?.IsVisible}, result={child.BuildPosition().Id}, expected={saved.Id})");
                 var header = (TextBlock)selected!.Header;
                 var viewport = VisualDescendants<ScrollContentPresenter>(tree).First();
                 var location = header.TranslatePoint(new Point(0, 0), viewport);
@@ -276,10 +277,10 @@ internal static class Program
                 Check(expander.IsVisible, "The LV expander was not realized");
                 Ignore(expander, "LV expander");
                 root.IsExpanded = true;
+                editor.SelectLvEntry("target");
                 var target = TreeRows(tree).Single(row => row.Tag is CatalogTreeNode { SourceId: "target" });
                 var header = (TextBlock)target.Header;
                 editor.UpdateLayout();
-                header.BringIntoView(); editor.UpdateLayout();
                 Check(header.IsVisible, "The LV target position was not realized");
                 var quantity = Field<TextBox>(editor, "constantValue");
                 quantity.Text = "0";

@@ -9,6 +9,7 @@ internal sealed class LvPositionDetailsWindow : Window
 {
     internal LvPositionDetailsWindow(Catalog<LvEntry> catalog, LvEntry entry)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         Title = "LV-Langtext – " + LvPositionDisplay.Heading(entry);
         Width = 780; Height = 600; MinWidth = 480; MinHeight = 320;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;

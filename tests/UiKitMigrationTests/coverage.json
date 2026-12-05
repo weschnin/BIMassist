@@ -1,0 +1,231 @@
+{
+  "boundaries": {
+    "baseline_named_window_classes": 27,
+    "baseline_ad_hoc_visible_windows": 3,
+    "baseline_winforms_forms": 2,
+    "baseline_visual_basic_input_boxes": 9,
+    "current_wpf_named_window_classes": 30,
+    "current_dock_roots": 2,
+    "current_ad_hoc_wpf_window_sites": 3,
+    "migrated_wpf_prompt_call_sites": 9,
+    "remaining_winforms_forms": 0,
+    "remaining_visual_basic_input_boxes": 0,
+    "hidden_owner": "excluded, unshown native common-dialog owner",
+    "native_revit_dialogs": "unchanged; not styled by the kit"
+  },
+  "surfaces": [
+    {
+      "surface": "AvaQuantityRunWindow",
+      "path": "Ava/Views/AvaQuantityRunWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "AvaTemplateWindow",
+      "path": "Ava/Views/AvaTemplateWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "BgkEntryEditorWindow",
+      "path": "Ava/Views/BgkEntryEditorWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "LvPositionDetailsWindow",
+      "path": "Ava/Views/LvPositionDetailsWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "LvPositionPickerWindow",
+      "path": "Ava/Views/LvPositionPickerWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "LvSupplementEditorWindow",
+      "path": "Ava/Views/LvSupplementEditorWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "LvProjectTitleEditorWindow",
+      "path": "Ava/Views/LvSupplementEditorWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "LvX82ViewerWindow",
+      "path": "Ava/Views/LvX82ViewerWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "MappingEditorWindow",
+      "path": "Ava/Views/MappingEditorWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "ConditionEditorWindow",
+      "path": "Ava/Views/MappingEditorWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "ParameterChoiceWindow",
+      "path": "Ava/Views/ParameterChoiceWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "ParameterSourceWindow",
+      "path": "Ava/Views/ParameterSourceEditor.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "PositionEditorWindow",
+      "path": "Ava/Views/PositionEditorWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "FormulaVariableWindow",
+      "path": "Ava/Views/PositionEditorWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "X31FileViewerWindow",
+      "path": "Ava/Views/X31FileViewerWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "X31ReviewWindow",
+      "path": "Ava/Views/X31ReviewWindow.cs",
+      "kind": "code-window",
+      "root": "this"
+    },
+    {
+      "surface": "BoreholeManagerWindow",
+      "path": "Views/BoreholeManagerWindow.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "DeleteMaterialsDialog",
+      "path": "Views/DeleteMaterialsDialog.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "Einstellungen",
+      "path": "Views/Einstellungen.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "ElementCoordinatesWindow",
+      "path": "Views/ElementCoordinatesWindow.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "Hauptfenster",
+      "path": "Views/Hauptfenster.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "LevelPickerWindow",
+      "path": "Views/LevelPickerWindow.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "MaterialFavoritesWindow",
+      "path": "Views/MaterialFavoritesWindow.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "MaterialPickerWindow",
+      "path": "Views/MaterialPickerWindow.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "MetadataUserControl",
+      "path": "Views/MetadataUserControl.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "NamePromptWindow",
+      "path": "Views/NamePromptWindow.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "SectionBoxSaveWindow",
+      "path": "Views/SectionBoxSaveWindow.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "SnapshotManagerWindow",
+      "path": "Views/SnapshotManagerWindow.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "SnapshotPickerWindow",
+      "path": "Views/SnapshotPickerWindow.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "Info",
+      "path": "Info.cs",
+      "kind": "legacy-dialog-window",
+      "root": "this"
+    },
+    {
+      "surface": "PipePlaceholderOptionsWindow",
+      "path": "UI/LegacyDialogs/PipePlaceholderOptionsWindow.cs",
+      "kind": "legacy-dialog-window",
+      "root": "this"
+    },
+    {
+      "surface": "LegacyPromptWindow",
+      "path": "UI/LegacyDialogs/LegacyPrompt.cs",
+      "kind": "legacy-dialog-window",
+      "root": "this"
+    },
+    {
+      "surface": "LV longtext",
+      "path": "Ava/Views/LvPositionPickerWindow.cs",
+      "kind": "ad-hoc-window",
+      "root": "detail",
+      "method": "ShowLongText"
+    },
+    {
+      "surface": "BGK reference selector",
+      "path": "Commands/BgkTransferFromReferenceCommand.cs",
+      "kind": "ad-hoc-window",
+      "root": "window",
+      "method": "SelectReferenceProject"
+    },
+    {
+      "surface": "Ground area name",
+      "path": "Services/ExternalEvents.cs",
+      "kind": "ad-hoc-window",
+      "root": "dialog",
+      "method": "AskAreaName"
+    }
+  ]
+}

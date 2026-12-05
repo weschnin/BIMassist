@@ -1,0 +1,11 @@
+<Project>
+  <!-- Share the real source and compiled BAML with source-linked WPF harnesses.
+       Production-assembly smoke deliberately does not import this file. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../Helpers/RelayCommand.cs" Link="Helpers/RelayCommand.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../UI/**/*.cs" LinkBase="UI" />
+    <Page Include="$(MSBuildThisFileDirectory)../UI/**/*.xaml">
+      <Link>UI/%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </Page>
+  </ItemGroup>
+</Project>

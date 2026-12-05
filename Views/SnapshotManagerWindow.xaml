@@ -30,7 +30,7 @@
         <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
             <Button x:Name="BtnShow" Content="Zeigen/Aktivieren" Margin="0,0,8,0" Click="OnShowClick" IsDefault="True"/>
             <Button x:Name="BtnRename" Content="Umbenennen" Margin="0,0,8,0" Click="OnRenameClick"/>
-            <Button x:Name="BtnDelete" Content="Löschen" Margin="0,0,8,0" Click="OnDeleteClick"/>
+            <Button x:Name="BtnDelete" Content="Löschen" Margin="0,0,8,0" Click="OnDeleteClick" Style="{DynamicResource DangerButton}"/>
             <Button x:Name="BtnClose" Content="Schließen" Click="OnCloseClick" />
         </StackPanel>
 

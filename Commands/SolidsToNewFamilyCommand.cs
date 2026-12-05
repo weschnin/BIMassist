@@ -29,8 +29,8 @@ namespace BIMassist.Commands
                     return Result.Cancelled;
                 }
 
-                string familyName = Microsoft.VisualBasic.Interaction.InputBox(
-                    "Bitte einen neuen Familiennamen eingeben:", "Texteingabe", "").Trim();
+                string familyName = BIMassist.UI.LegacyDialogs.LegacyPrompt.Show(
+                    "Bitte einen neuen Familiennamen eingeben:", "Texteingabe", "", uiapp.MainWindowHandle).Trim();
                 if (familyName.Length == 0)
                     return Result.Cancelled;
 

@@ -21,6 +21,7 @@ namespace BIMassist.Views
         public LevelPickerWindow(IEnumerable<LevelOption> levels, string prompt, ElementId? preferredLevelId = null)
         {
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
 
             PromptTextBlock.Text = string.IsNullOrWhiteSpace(prompt)
                 ? "Ebene aus dem aktuellen Revit-Dokument auswählen"

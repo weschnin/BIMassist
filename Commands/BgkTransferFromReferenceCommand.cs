@@ -146,6 +146,7 @@ internal static class BgkReferenceImportWorkflow
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
             ShowInTaskbar = false, FontFamily = new System.Windows.Media.FontFamily("Segoe UI"), FontSize = 13
         };
+        BIMassist.UI.Services.ThemeService.Apply(window);
         if (application.MainWindowHandle != IntPtr.Zero)
             new System.Windows.Interop.WindowInteropHelper(window).Owner = application.MainWindowHandle;
         var panel = new StackPanel { Margin = new Thickness(18) };

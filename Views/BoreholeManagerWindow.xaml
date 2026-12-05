@@ -8,6 +8,14 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
 
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/BIMassist;component/UI/DesignSystem/DesignSystem.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -17,17 +25,17 @@
         <ScrollViewer Grid.Row="0" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
             <WrapPanel Margin="8" Orientation="Horizontal">
                 <WrapPanel.Resources>
-                    <Style TargetType="GroupBox">
+                    <Style TargetType="GroupBox" BasedOn="{StaticResource Ui.GroupBox}">
                         <Setter Property="Margin" Value="4"/>
                         <Setter Property="Padding" Value="8,6"/>
                         <Setter Property="VerticalAlignment" Value="Top"/>
                     </Style>
-                    <Style TargetType="Button">
+                    <Style TargetType="Button" BasedOn="{StaticResource Ui.Button}">
                         <Setter Property="Margin" Value="3"/>
                         <Setter Property="Padding" Value="10,6"/>
                         <Setter Property="MinHeight" Value="30"/>
                     </Style>
-                    <Style TargetType="TextBlock">
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Ui.TextBlock}">
                         <Setter Property="VerticalAlignment" Value="Center"/>
                     </Style>
                 </WrapPanel.Resources>
@@ -52,11 +60,11 @@
                         </WrapPanel>
                         <TextBlock Text="{Binding BoundaryStatusText}" Margin="6,8,3,0" FontWeight="SemiBold">
                             <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Foreground" Value="#B00020"/>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Ui.TextBlock}">
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Error}"/>
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding HasSavedBoundary}" Value="True">
-                                            <Setter Property="Foreground" Value="#107C10"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -64,11 +72,11 @@
                         </TextBlock>
                         <TextBlock Text="{Binding AxisStatusText}" Margin="6,3,3,0" FontWeight="SemiBold">
                             <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Foreground" Value="#B00020"/>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Ui.TextBlock}">
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Error}"/>
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding HasSavedAxis}" Value="True">
-                                            <Setter Property="Foreground" Value="#107C10"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -82,10 +90,10 @@
                         <WrapPanel>
                             <Button Content="Neue Bohrung" Command="{Binding NewBoreholeCmd}"/>
                             <Button Content="Koordinate wählen" ToolTip="Rechts-/Hochwert durch Klick in der aktuellen Ansicht setzen" Command="{Binding PickCoordinateCmd}"/>
-                            <Button Content="Bohrung löschen" Command="{Binding DeleteHoleCmd}"/>
+                            <Button Content="Bohrung löschen" Command="{Binding DeleteHoleCmd}" Style="{DynamicResource DangerButton}"/>
                             <Button Content="Neue Schicht" Command="{Binding NewLayerCmd}"/>
-                            <Button Content="Schicht löschen" Command="{Binding DeleteLayerCmd}"/>
-                            <Button Content="Alle Daten löschen" Command="{Binding ClearAllCmd}"/>
+                            <Button Content="Schicht löschen" Command="{Binding DeleteLayerCmd}" Style="{DynamicResource DangerButton}"/>
+                            <Button Content="Alle Daten löschen" Command="{Binding ClearAllCmd}" Style="{DynamicResource DangerButton}"/>
                         </WrapPanel>
                         <WrapPanel Margin="0,8,0,0">
                             <TextBlock Text="Ø [cm]:" Margin="3,0,6,0"/>
@@ -141,7 +149,7 @@
                 </DataGrid.ContextMenu>
             </DataGrid>
 
-            <GridSplitter Grid.Row="1" Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Center" Background="#22000000" ShowsPreview="True" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"/>
+            <GridSplitter Grid.Row="1" Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Center" Background="{DynamicResource Brush.Border}" ShowsPreview="True" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"/>
 
             <DataGrid x:Name="LayersGrid"
                       Grid.Row="2"

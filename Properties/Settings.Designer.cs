@@ -254,5 +254,12 @@ namespace BIMassist.Properties {
             get { return ((string)(this["Bgk3DTextDepthMm"])); }
             set { this["Bgk3DTextDepthMm"] = value; }
         }
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("Dark")]
+        public string UiThemeName {
+            get { return ((string)(this["UiThemeName"])); }
+            set { this["UiThemeName"] = value; }
+        }
     }
 }

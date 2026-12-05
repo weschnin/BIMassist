@@ -14,7 +14,7 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" BorderBrush="#FFD0D0D0" BorderThickness="1" CornerRadius="4" Padding="10" Background="#FFF8F8F8">
+        <Border Grid.Row="0" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" CornerRadius="4" Padding="10" Background="{DynamicResource Brush.Surface}">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -59,7 +59,7 @@
             </Grid>
         </GroupBox>
 
-        <TextBlock Grid.Row="4" x:Name="StatusText" Foreground="Gray" TextWrapping="Wrap"
+        <TextBlock Grid.Row="4" x:Name="StatusText" Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap"
                    Text="Einheit: Meter. Z-Höhe bleibt unverändert."/>
 
         <Grid Grid.Row="6">
@@ -72,7 +72,7 @@
             <Button Grid.Column="0" Content="Anderes Element auswählen" MinWidth="170" Padding="10,4" Click="OnSelectElementClick"/>
 
             <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="Neue Koordinaten setzen" Width="170" Padding="10,4" Margin="0,0,8,0" Click="OnApplyClick"/>
+                <Button Content="Neue Koordinaten setzen" Width="170" Padding="10,4" Margin="0,0,8,0" Click="OnApplyClick" Style="{DynamicResource PrimaryButton}"/>
                 <Button Content="Setzen und schließen" Width="150" Padding="10,4" Click="OnApplyAndCloseClick"/>
             </StackPanel>
         </Grid>

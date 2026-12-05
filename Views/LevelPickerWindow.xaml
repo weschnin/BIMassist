@@ -44,7 +44,7 @@
                                    FontWeight="SemiBold" />
                         <TextBlock Grid.Column="1"
                                    Text="{Binding ElevationText}"
-                                   Foreground="DimGray"
+                                   Foreground="{DynamicResource Brush.TextSecondary}"
                                    Margin="16,0,0,0" />
                     </Grid>
                 </DataTemplate>
@@ -58,7 +58,7 @@
             <Button Content="Übernehmen"
                     Width="100"
                     Margin="0,0,10,0"
-                    Click="OkButton_Click" />
+                    Click="OkButton_Click"  Style="{DynamicResource PrimaryButton}"/>
             <Button Content="Abbrechen"
                     Width="100"
                     Click="CancelButton_Click" />

@@ -38,6 +38,7 @@ namespace BIMassist
         {
             _app = this;
             _isShuttingDown = false;
+            Properties.UiThemePreferences.Initialize();
 
             string tabName = "BIMassist";
             PushButtonData btnData;
@@ -587,20 +588,14 @@ namespace BIMassist
                 foreach (Window window in windows.OfType<Window>().ToList())
                 {
                     if (window is SnapshotManagerWindow || window is Einstellungen || window is ElementCoordinatesWindow
-                        || window is AvaQuantityRunWindow || window is X31FileViewerWindow || window is LvX82ViewerWindow)
+                        || window is AvaQuantityRunWindow || window is X31FileViewerWindow || window is LvX82ViewerWindow || window is Info)
                     {
                         try { window.Close(); } catch { }
                     }
                 }
             }
 
-            foreach (System.Windows.Forms.Form form in System.Windows.Forms.Application.OpenForms.Cast<System.Windows.Forms.Form>().ToList())
-            {
-                if (form is Info)
-                {
-                    try { form.Close(); } catch { }
-                }
-            }
+
         }
 
     }

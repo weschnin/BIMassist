@@ -20,6 +20,7 @@ namespace BIMassist.Fenster
         public DeleteMaterialsDialog(List<Material> unusedMaterials)
         {
             InitializeComponent();
+            BIMassist.UI.Services.ThemeService.Apply(this);
             Materials = new ObservableCollection<MaterialCheck>(
                 unusedMaterials.Select(m => new MaterialCheck { Material = m, Name = m.Name, IsChecked = true }));
             MaterialListBox.ItemsSource = Materials;
