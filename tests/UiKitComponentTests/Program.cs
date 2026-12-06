@@ -154,6 +154,15 @@ internal static class Program
             Check(password.Template.FindName("PART_ContentHost", password) is ScrollViewer, "Native PasswordBox content host");
             text.SelectAll(); text.SelectedText = "changed"; Check(text.Text == "changed", "Native text selection/replacement");
             text.IsReadOnly = true; Check(text.IsReadOnly && text.IsEnabled, "Read-only stays selectable");
+            var editableNotes = new TextBox { Text = "Erste Zeile\nZweite Zeile", AcceptsReturn = true, Height = 96 };
+            var longText = new TextBox { Text = "Langtext", IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Height = 96 };
+            panel.Children.Add(editableNotes);
+            panel.Children.Add(longText);
+            Pump();
+            foreach (var box in new[] { editableNotes, longText })
+                Check(box.VerticalContentAlignment == VerticalAlignment.Top && box.GetRectFromCharacterIndex(0).Top < 24,
+                    "Multiline content starts at the top even in a tall TextBox");
+            Check(text.VerticalContentAlignment == VerticalAlignment.Center, "Compact single-line inputs keep centered alignment");
             Check(combo.SelectedItem?.ToString() == "Beta", "ComboBox selected value");
             combo.IsDropDownOpen = true; Pump();
             Check(combo.Template.FindName("PART_Popup", combo) is System.Windows.Controls.Primitives.Popup { IsOpen: true }, "Native combo popup opens");

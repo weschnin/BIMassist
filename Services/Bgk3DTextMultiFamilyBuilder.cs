@@ -255,7 +255,7 @@ namespace BIMassist.Services
                     if (transaction.Commit() != TransactionStatus.Committed)
                         throw new InvalidOperationException("Die Familientypen konnten nicht vorbereitet werden.");
                 }
-                if (isNew) VerifyUnitParameter(manager);
+                if (isNew) VerifyUnitParameter(manager, "nach Vorbereitung der Familientypen");
 
                 Dictionary<string, List<Solid>> geometry = new(StringComparer.OrdinalIgnoreCase);
                 if (legacy)
@@ -413,7 +413,7 @@ namespace BIMassist.Services
                     if (!ValidateAvaParameter(FindParameter(manager, AvaName), legacySharedAva))
                         throw new InvalidOperationException("AVA_Anzahl fehlt nach erneutem Öffnen der BGK-Familie.");
                     VerifyAvaDefaults(manager, avaDefaultedTypes);
-                    VerifyUnitParameter(manager);
+                    VerifyUnitParameter(manager, "nach Speichern und erneutem Öffnen der RFA");
                 }
                 else
                 {
@@ -480,7 +480,7 @@ namespace BIMassist.Services
                         if (!ValidateAvaParameter(FindParameter(manager, AvaName), legacySharedAva))
                             throw new InvalidOperationException("AVA_Anzahl fehlt in der erneut geöffneten BGK-Familie.");
                         VerifyAvaDefaults(manager, avaDefaultedTypes);
-                        if (isNew) VerifyUnitParameter(manager);
+                        if (isNew) VerifyUnitParameter(manager, "in der erneut geöffneten Projektfamilie");
                         if (legacySharedAva)
                             VerifyProjectAvaDefinition(project, priorInstances.Count > 0);
                         reloadPhase = "Projekttypen und vorhandene Exemplare prüfen";
@@ -702,23 +702,33 @@ namespace BIMassist.Services
                 throw new InvalidOperationException($"Exemplar-Familienparameter '{AvaName}' konnte nicht in der BGK-Familie gespeichert werden.");
         }
 
-        private static void VerifyUnitParameter(FamilyManager manager)
+        private static void VerifyUnitParameter(FamilyManager manager, string stage)
         {
             FamilyParameter[] matches = manager.GetParameters()
                 .Where(p => string.Equals(p.Definition.Name, UnitName, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (matches.Length != 1)
-                throw new InvalidOperationException($"Der BGK-Familienparameter '{UnitName}' fehlt oder ist nicht eindeutig.");
+                throw new InvalidOperationException($"BGK-Familienparameter '{UnitName}' ({stage}): genau ein Treffer erwartet, {matches.Length} gefunden.");
 
             FamilyParameter parameter = matches[0];
-            if (parameter.Definition.Name != UnitName || parameter.IsShared || !parameter.IsInstance
-                || parameter.IsReadOnly || !parameter.UserModifiable || parameter.StorageType != StorageType.String
-                || !parameter.Definition.GetDataType().Equals(SpecTypeId.String.Text)
-                || !parameter.Definition.GetGroupTypeId().Equals(GroupTypeId.Data))
-                throw new InvalidOperationException($"'{UnitName}' ist kein editierbarer lokaler Exemplar-Textparameter in der Gruppe 'Daten'.");
+            Definition definition = parameter.Definition;
+            ForgeTypeId dataType = definition.GetDataType();
+            ForgeTypeId group = definition.GetGroupTypeId();
+            bool isShared = parameter.IsShared;
+            bool isInstance = parameter.IsInstance;
+            bool isReadOnly = parameter.IsReadOnly;
+            bool hasFormula = parameter.IsDeterminedByFormula;
+            StorageType storage = parameter.StorageType;
+            // RevitDBAPI 26.5 liefert bei lokalen Familienparametern für UserModifiable
+            // den Wert von IsReadOnly. Schreibschutz und Formel stattdessen direkt prüfen.
+            if (definition.Name != UnitName || isShared || !isInstance || isReadOnly || hasFormula
+                || storage != StorageType.String || !dataType.Equals(SpecTypeId.String.Text) || !group.Equals(GroupTypeId.Data))
+                throw new InvalidOperationException($"'{UnitName}' ist {stage} kein editierbarer lokaler Exemplar-Textparameter in der Gruppe 'Daten'. "
+                    + $"Gefunden: Name='{definition.Name}', Shared={isShared}, Exemplar={isInstance}, Schreibgeschützt={isReadOnly}, "
+                    + $"Formel={hasFormula}, Speicher={storage}, Datentyp='{dataType.TypeId}', Gruppe='{group.TypeId}'.");
 
             foreach (FamilyType type in manager.Types.Cast<FamilyType>())
                 if (!string.IsNullOrEmpty(type.AsString(parameter)))
-                    throw new InvalidOperationException($"'{UnitName}' muss für den Familientyp '{type.Name}' leer sein.");
+                    throw new InvalidOperationException($"'{UnitName}' muss {stage} für den Familientyp '{type.Name}' leer sein.");
         }
 
         private static string ResolveTemplate(UIApplication app)

@@ -22,6 +22,10 @@ internal static class Program
             Environment.SetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES", Path.Combine(scratch, "parameter-choices.json"));
             ManageProjectSupplementsThroughCatalog();
             Console.WriteLine("PASS catalog adds, edits, moves and explicitly removes only project supplements");
+            LvCatalogExportButtonsWriteOnlyNewQuantityFreeFiles();
+            Console.WriteLine("PASS both LV catalog buttons save quantity-free exports without replacing protected or existing files");
+            AddedSupplementRevealsAndFocusesExactRow();
+            Console.WriteLine("PASS added supplement wins competing selection and is visible, in the viewport and focused");
             MasterReplacementPromptsPreserveDiscardOrCancelSupplements();
             Console.WriteLine("PASS master-LV replacement explicitly preserves, discards or cancels project supplements with mapping impact");
             ReassignUnresolvedSupplementThroughCatalog();
@@ -191,6 +195,143 @@ internal static class Program
             });
         }
         finally { window.Close(); }
+    }
+
+    private static void AddedSupplementRevealsAndFocusesExactRow()
+    {
+        var fixture = SnapshotFixture();
+        string neighbors = string.Concat(Enumerable.Range(1, 80).Select(i =>
+            $"<Item ID=\"Neighbor{i}\" RNoPart=\"{i:0000}\"><QU>St</QU></Item>"));
+        string xml = $"""
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><BoQ ID="deep"><BoQInfo>
+            <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+            <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+            <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody>
+            <BoQCtgy ID="outer" RNoPart="01"><BoQBody><BoQCtgy ID="deep-title" RNoPart="02"><BoQBody><Itemlist>
+            {neighbors}<Item ID="second" RNoPart="0081"><QU>St</QU></Item>
+            </Itemlist></BoQBody></BoQCtgy></BoQBody></BoQCtgy></BoQBody></BoQ></GAEB>
+            """;
+        fixture.LvCatalog = CatalogReaders.ReadX82(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml)), "deep.x82");
+        var window = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No, ShowInTaskbar = false, Width = 900, Height = 620 };
+        try
+        {
+            var editor = Field<TemplateEditor>(window, "editor");
+            editor.ImportJson(TemplateJson.Serialize(fixture));
+            typeof(AvaTemplateWindow).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null);
+            var tree = (TreeView)window.FindName("LvCatalogTree");
+            var tabs = ((DockPanel)window.Content).Children.OfType<TabControl>().Single();
+            tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(tab => tab.Content is DockPanel panel && panel.Children.Contains(tree));
+            window.Show();
+            var filter = Field<TextBox>(window, "lvCatalogSearch");
+            filter.Text = "0081"; // Visible anchor but hides the new item. Reveal must clear the filter, not lose the addition.
+            var anchor = Row(tree, "item:second");
+            anchor.IsSelected = true;
+            var add = (Button)window.FindName("LvSupplementAdd");
+            add.Focus();
+            DriveEditor(window, () => add.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)), child =>
+            {
+                ((TextBox)child.FindName("LvSupplementNumber")).Text = "0082";
+                ((TextBox)child.FindName("LvSupplementText")).Text = "Neu im tiefen Titel";
+                ((TextBox)child.FindName("LvSupplementUnit")).Text = "St";
+                Row(tree, "category:outer").IsSelected = true;
+            });
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var id = editor.Document.LvSupplements!.Single().Id;
+            Check(tree.SelectedItem is TreeViewItem selected && selected.Tag is CatalogTreeNode node && node.SourceId == id,
+                "A competing selection, not the exact new supplement ID, remained selected");
+            var row = Row(tree, "item:" + id);
+            var header = (TextBlock)row.Header;
+            var viewport = Descendant<ScrollContentPresenter>(tree);
+            Check(row.IsVisible && header.IsVisible, "New supplement row was not visible");
+            Check(row.IsKeyboardFocusWithin, $"New supplement row was not keyboard-focused (active={window.IsActive}; logical={FocusManager.GetFocusedElement(window)}; keyboard={Keyboard.FocusedElement})");
+            var bounds = header.TransformToAncestor(viewport).TransformBounds(new Rect(header.RenderSize));
+            string Sizes(Panel panel) => string.Join(" ", panel.Children.OfType<FrameworkElement>()
+                .Select(e => $"{e.GetType().Name}:{e.ActualHeight:N0}"));
+            Check(bounds.Top >= -1 && bounds.Bottom <= viewport.ActualHeight + 1,
+                $"New row header remained outside the scroll viewport: row={bounds}; viewport={viewport.ActualHeight}; tree={tree.ActualHeight}; window={window.ActualHeight}; outer={Sizes((Panel)window.Content)}; tab={Sizes((Panel)((TabItem)tabs.SelectedItem).Content)}");
+        }
+        finally { window.Close(); }
+    }
+
+    private static T Descendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        T? Find(DependencyObject node)
+        {
+            if (node is T found) return found;
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(node); i++)
+                if (Find(System.Windows.Media.VisualTreeHelper.GetChild(node, i)) is { } child) return child;
+            return null;
+        }
+        return Find(root) ?? throw new InvalidOperationException("Missing visual " + typeof(T).Name);
+    }
+
+    private static void LvCatalogExportButtonsWriteOnlyNewQuantityFreeFiles()
+    {
+        const string xml = """
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3">
+            <GAEBInfo><Version>3.3</Version><VersDate>2021-05</VersDate><Date>2026-01-01</Date></GAEBInfo><Award><DP>82</DP><BoQ ID="boq">
+            <BoQInfo><Name>Original</Name><LblBoQ>Original catalog</LblBoQ><OutlCompl>AllTxt</OutlCompl>
+            <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody><Itemlist>
+            <Item ID="second" RNoPart="0010"><Qty>3</Qty><QU>m2</QU></Item>
+            </Itemlist></BoQBody></BoQ></Award></GAEB>
+            """;
+        var fixture = SnapshotFixture();
+        fixture.LvCatalog = CatalogReaders.ReadX82(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml)), "source.x82");
+        fixture.LvSupplements = [new("Added", new("boq", "", []), "second", "0020", "Zusatz", "m²", "Geändert")];
+        var dir = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS"))!, "lv-exports");
+        Directory.CreateDirectory(dir);
+        var workspace = new AvaWorkspace(Path.Combine(dir, "workspace.json"));
+        var window = new AvaTemplateWindow(workspace) { PendingPrompt = () => MessageBoxResult.No };
+        try
+        {
+            var editor = Field<TemplateEditor>(window, "editor");
+            editor.ImportJson(TemplateJson.Serialize(fixture));
+            typeof(AvaTemplateWindow).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null);
+            var additions = window.FindName("LvExportSupplements") as Button;
+            var complete = window.FindName("LvExportComplete") as Button;
+            Check(additions is { IsEnabled: true } && complete is { IsEnabled: true }, "Missing enabled X82 catalog export buttons");
+            string? path = null;
+            bool canceled = false;
+            window.LvCatalogExportPathSelector = only => canceled ? null : path ?? Path.Combine(dir, only ? "additions.x82" : "full.x82");
+            var failures = new List<Exception>();
+            window.ErrorReporter = failures.Add;
+            var before = TemplateJson.Serialize(editor.Document);
+            canceled = true;
+            additions!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(failures.Count == 0 && !Directory.EnumerateFiles(dir).Any(), "Cancel wrote a file or reported an error");
+            canceled = false;
+            foreach (var (button, name, ids) in new[] { (additions!, "additions.x82", new[] { "Added" }), (complete!, "full.x82", new[] { "second", "Added" }) })
+            {
+                button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                var output = Path.Combine(dir, name);
+                Check(failures.Count == 0 && File.Exists(output), "No catalog X82 saved: " + string.Join("; ", failures.Select(f => f.Message)));
+                using var input = File.OpenRead(output);
+                Check(CatalogReaders.ReadX82(input, output).Entries.Select(entry => entry.Id).SequenceEqual(ids), "Wrong mode saved");
+                Check(!System.Xml.Linq.XDocument.Load(output).Descendants().Any(element => element.Name.LocalName == "Qty"), "Catalog saved a quantity");
+            }
+            path = Path.Combine(dir, "full.x82");
+            var existing = File.ReadAllBytes(path);
+            additions!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(failures.Count == 1 && existing.SequenceEqual(File.ReadAllBytes(path)), "Catalog overwrote existing output");
+            path = workspace.SettingsPath;
+            complete!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(failures.Count == 2 && !File.Exists(path), "Catalog created the protected workspace file");
+            path = Path.Combine(dir, "project.rvt");
+            window.LvExportProjectPath = path;
+            complete!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(failures.Count == 3 && !File.Exists(path), "Catalog created a file at the protected project path");
+
+            foreach (bool only in new[] { false, true })
+            {
+                var picker = AvaFileDialogs.SaveLvCatalog(only);
+                Check(picker.Filter.StartsWith("GAEB DA82/3.3 (*.x82)|*.x82|", StringComparison.Ordinal)
+                    && picker.FilterIndex == 1 && picker.AddExtension && picker.DefaultExt.TrimStart('.') == "x82"
+                    && !picker.CheckFileExists && picker.CheckPathExists && !picker.CreateTestFile
+                    && !picker.CreatePrompt && !picker.OverwritePrompt, "Catalog picker must not touch the target before protected publication");
+            }
+            Check(before == TemplateJson.Serialize(editor.Document), "Catalog export mutated AVA template");
+        }
+        finally { window.Close(); Directory.Delete(dir, true); }
     }
 
     private static void DriveEditor(Window parent, Action open, Action<LvSupplementEditorWindow> prepare)

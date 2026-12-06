@@ -321,8 +321,8 @@ internal static class Program
                 var kinds = ((System.Windows.Controls.ComboBox)typeof(BIMassist.Ava.Views.ParameterSourceEditor)
                     .GetField("kind", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(editor)!).Items
                     .Cast<System.Windows.Controls.ComboBoxItem>().Select(item => (ParameterKind)item.Tag).ToArray();
-                Check(kinds.SequenceEqual([ParameterKind.SharedGuid, ParameterKind.ByName]),
-                    "BuiltIn and LocalFamily source modes remain user-selectable");
+                Check(kinds.SequenceEqual([ParameterKind.ByName, ParameterKind.SharedGuid]),
+                    "Parameter source menu must list exact name first, then explicit shared GUID only");
             });
             Test("BuiltIn sources do not advertise unsupported MATERIAL reads", () =>
                 Check(!BuiltInParameterCatalog.Specifications.Contains("MATERIAL", StringComparer.Ordinal),
@@ -433,7 +433,7 @@ internal static class Program
                 Check(sourceLabel != null && sourceLabel.Contains("Parameterquelle", StringComparison.Ordinal), "Parameter source label missing");
                 var kinds = (System.Windows.Controls.ComboBox)typeof(BIMassist.Ava.Views.ParameterSourceEditor).GetField("kind", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(source)!;
                 Check(kinds.Items.OfType<System.Windows.Controls.ComboBoxItem>().Select(x => (ParameterKind)x.Tag)
-                    .SequenceEqual([ParameterKind.SharedGuid, ParameterKind.ByName]), "UI still exposes LocalFamily/BuiltIn modes");
+                    .SequenceEqual([ParameterKind.ByName, ParameterKind.SharedGuid]), "Expected exact name first, with shared GUID as the only alternative");
                 Check(kinds.Items.OfType<System.Windows.Controls.ComboBoxItem>().Single(x => x.Tag is ParameterKind.ByName)
                     .Content.ToString()!.Contains("Systemfamilie", StringComparison.Ordinal), "universal name source scope is not explained");
                 var namedTemplate = ValidTemplate();

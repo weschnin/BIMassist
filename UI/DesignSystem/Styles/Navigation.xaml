@@ -88,6 +88,8 @@
   <!-- Native TabControl, Expander, GroupBox and ScrollViewer templates retain layout and keyboard paths;
   scrollbar templates retain PART_Track and native line/page/drag commands. -->
   <Style x:Key="Ui.TabControl" TargetType="TabControl">
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="VerticalContentAlignment" Value="Stretch"/>
     <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
     <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
@@ -113,8 +115,8 @@
     <Setter Property="FontSize" Value="{DynamicResource FontSize.Body}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="Padding" Value="{DynamicResource Padding.Compact}"/>
-    <Setter Property="HorizontalContentAlignment" Value="Center"/>
-    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="VerticalContentAlignment" Value="Stretch"/>
     <!-- Only the header chrome is replaced. TabControl still owns the tab panel,
          selected-content presenter, selection, focus and access-key routing. -->
     <Setter Property="Template">
@@ -125,8 +127,7 @@
                     BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
                     Padding="{TemplateBinding Padding}">
               <ContentPresenter x:Name="ContentSite" ContentSource="Header" RecognizesAccessKey="True"
-                                HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                 SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
             </Border>
             <Border x:Name="SelectionIndicator" Background="{DynamicResource Brush.Accent}"

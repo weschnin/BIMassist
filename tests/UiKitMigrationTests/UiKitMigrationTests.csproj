@@ -8,6 +8,11 @@
   <ItemGroup>
     <Resource Include="../../Resources/**/*" LinkBase="Resources" />
     <Compile Include="Program.cs"/><Compile Include="RootStubs.cs"/><Compile Include="VectorMigrationSpecs.cs"/>
+    <Compile Include="BgkLayoutSpecs.cs"/>
+    <Compile Include="../../Models/Baugruppe.cs" Link="Models/Baugruppe.cs"/>
+    <Compile Include="../../Models/Typmarkierung.cs" Link="Models/Typmarkierung.cs"/>
+    <Compile Include="../../Models/GroundModelAxis.cs" Link="Models/GroundModelAxis.cs"/>
+    <Compile Include="../../ViewModels/ViewModelBase.cs" Link="ViewModels/ViewModelBase.cs"/>
     <Compile Include="../../Converters/SearchTextConverter.cs" Link="Converters/SearchTextConverter.cs"/>
     <Compile Include="../../Converters/BooleanNegationConverter.cs" Link="Converters/BooleanNegationConverter.cs"/>
     <Compile Include="../../Helpers/InverseBoolConverter.cs" Link="Helpers/InverseBoolConverter.cs"/>
@@ -18,6 +23,8 @@
     <Compile Include="../../Views/Einstellungen.xaml.cs" Link="Views/Einstellungen.xaml.cs"/>
     <Page Include="../../Views/ElementCoordinatesWindow.xaml" Link="Views/ElementCoordinatesWindow.xaml"/>
     <Page Include="../../Views/Hauptfenster.xaml" Link="Views/Hauptfenster.xaml"/>
+    <Compile Include="../../Views/BgkTypeColumnSizing.cs" Link="Views/BgkTypeColumnSizing.cs"/>
+    <Compile Include="../../Views/BgkPaneMinimumHeightConverter.cs" Link="Views/BgkPaneMinimumHeightConverter.cs"/>
     <Page Include="../../Views/LevelPickerWindow.xaml" Link="Views/LevelPickerWindow.xaml"/>
     <Page Include="../../Views/MaterialFavoritesWindow.xaml" Link="Views/MaterialFavoritesWindow.xaml"/>
     <Page Include="../../Views/MaterialPickerWindow.xaml" Link="Views/MaterialPickerWindow.xaml"/>

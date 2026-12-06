@@ -59,8 +59,24 @@ internal static class Program
             });
             var sourceKinds = Field<ComboBox>(sources, "kind").Items.Cast<ComboBoxItem>()
                 .Select(item => (ParameterKind)item.Tag).ToArray();
-            Check(sourceKinds.SequenceEqual([ParameterKind.SharedGuid, ParameterKind.ByName]),
-                "parameter source selection should expose only shared GUID and universal exact-name lookup, not LocalFamily/BuiltIn modes");
+            Check(sourceKinds.SequenceEqual([ParameterKind.ByName, ParameterKind.SharedGuid]),
+                "Exact parameter name should be the first parameter source option");
+            var freshCondition = new ConditionEditorWindow(t, null, ConditionJoin.And, true);
+            var freshFormula = new FormulaVariableWindow(t, null);
+            var freshPosition = new PositionEditorWindow(t, null);
+            foreach (var source in new[]
+            {
+                ((ScrollViewer)((DockPanel)freshCondition.Content).Children[1]).Content as StackPanel,
+                ((ScrollViewer)((DockPanel)freshFormula.Content).Children[1]).Content as StackPanel
+            })
+                Check(Field<ComboBox>(source!.Children.OfType<ParameterSourceEditor>().Single(), "kind").SelectedItem is ComboBoxItem { Tag: ParameterKind.ByName },
+                    "New conditions and formula variables must start with an exact parameter name");
+            Check(Field<ComboBox>(Field<ParameterSourceEditor>(freshPosition, "quantity"), "kind").SelectedItem is ComboBoxItem { Tag: ParameterKind.ByName },
+                "A new position's parameter quantity must start with an exact parameter name");
+            var shared = new SharedParameter(Guid.NewGuid(), "Spezial", "LENGTH", "");
+            var savedGuidEditor = new ParameterSourceEditor([shared], new ParameterSource { Kind = ParameterKind.SharedGuid, SharedGuid = shared.Guid });
+            Check(savedGuidEditor.ReadSource().SharedGuid == shared.Guid, "An explicitly saved GUID must remain selected");
+            freshCondition.Close(); freshFormula.Close(); freshPosition.Close();
             Check(Field<ComboBox>(sources, "kind").SelectedItem is ComboBoxItem { Tag: ParameterKind.ByName }
                 && sources.ReadSource() is { Kind: ParameterKind.ByName, Name: "Durchmesser", Spec: "LENGTH", Scope: ParameterScope.Instance },
                 "opening a legacy named source did not simplify it to universal name lookup");
@@ -123,13 +139,6 @@ internal static class Program
                 "BGK expansion state was lost when the filtered tree refreshed");
             Field<TextBox>(group, "typeSearch").Text = "";
             Field<Button>(group, "bgkCollapseAll").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            var newAssignment = new MappingEditorWindow(t, null);
-            var assignmentRoot = (TreeViewItem)Field<TreeView>(newAssignment, "bgk").Items[0];
-            ((TreeViewItem)assignmentRoot.Items[0]).IsSelected = true;
-            newAssignment.UpsertPosition(new MappingPosition { LvItemId = "pieces" });
-            Check(newAssignment.BuildRule().BgkKey == "44-40" && newAssignment.BuildRule().TypeNumber == "110",
-                "Selecting a type in the hierarchical BGK tree did not populate the new assignment");
-            newAssignment.Close();
             t.Mappings = [group.BuildRule()]; group.Close(); TemplateEditor.EnsureValid(t);
             var position = new PositionEditorWindow(t, second); Layout(position);
             Check(Field<ListBox>(position, "variables").DisplayMemberPath == "Name", "formula list shows class names instead of parameter names");
@@ -670,15 +679,14 @@ internal static class Program
             var unusedType = FindMappingTreeItem(tree, "bgk:44-30/typ:110"); unusedType.IsSelected = true;
             ClickInTab(mappingTab, "Ausgewählte entfernen");
             var unusedBgk = FindMappingTreeItem(tree, "bgk:44-30");
-            Check(unusedBgk.Items.Count == 0 && editor.Document.Mappings.Single().BgkKey == "44-20",
-                "Removing a leftover type did not hide only that unmapped type");
+            Check(unusedBgk.Items.Count == 1 && editor.Document.Mappings.Single().BgkKey == "44-20",
+                "Removing an empty type must leave it available for future mappings");
             unusedBgk.IsSelected = true;
             ClickInTab(mappingTab, "Ausgewählte entfernen");
-            Check(!HasNode("bgk:44-30") && HasNode("bgk:44-20")
+            Check(HasNode("bgk:44-30") && HasNode("bgk:44-20")
                 && System.Text.Json.JsonSerializer.Serialize(editor.Document.BgkCatalog) == originalCatalog,
-                "Removing a leftover BGK did not hide it without changing the catalog or adjacent branches");
-            window.RefreshMappings();
-            Check(!HasNode("bgk:44-30"), "An unrelated refresh brought back the hidden BGK");
+                "Removing an empty BGK must leave the catalog and both branches available");
+            editor.Document.HiddenMappingGroups = ["bgk:44-30", "bgk:44-30/typ:110"];
             editor.SaveAs(path);
             var reopened = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No };
             try
@@ -688,8 +696,9 @@ internal static class Program
                 var reopenedTree = Field<TreeView>(reopened, "mappings");
                 var reopenedRoot = FindMappingTreeItem(reopenedTree, "bgk:44");
                 var childKeys = reopenedRoot.Items.Cast<TreeViewItem>().Select(item => ((MappingTreeNode)item.Tag).Key).ToArray();
-                Check(!childKeys.Contains("bgk:44-30") && childKeys.Contains("bgk:44-20"),
-                    "Saving and reopening the template brought back the removed BGK or hid its live neighbor");
+                Check(childKeys.Contains("bgk:44-30") && childKeys.Contains("bgk:44-20")
+                    && FindMappingTreeItem(reopenedTree, "bgk:44-30/typ:110") != null,
+                    "Older templates with view-only hidden groups must not make BGK/types unavailable");
             }
             finally { reopened.Close(); }
             editor.UpsertMapping(lastRule); window.RefreshMappings();
@@ -701,13 +710,14 @@ internal static class Program
             typeof(AvaTemplateWindow).GetMethod("RemoveSelectedMapping", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, null);
             Check(Field<TemplateEditor>(window, "editor").Document.Mappings.Count == 0,
                 "Confirmed parent-BGK deletion did not remove every descendant mapping");
-            Check(tree.Items.Count == 0 && System.Text.Json.JsonSerializer.Serialize(editor.Document.BgkCatalog) == originalCatalog,
-                "Confirmed parent deletion should also remove its branch from the mapping tree and leave the source catalog untouched");
-            ClickInTab(mappingTab, "Ausgeblendete BGK / Typen anzeigen");
-            Check(HasNode("bgk:44-30/typ:110") && HasNode("bgk:44-20/typ:100") && editor.Document.Mappings.Count == 0,
-                "Restoring hidden catalog nodes modified or recreated deleted mappings");
+            Check(HasNode("bgk:44-30/typ:110") && HasNode("bgk:44-20/typ:100")
+                && System.Text.Json.JsonSerializer.Serialize(editor.Document.BgkCatalog) == originalCatalog,
+                "Deleting all rules must keep the original catalog and assignments' target nodes");
+            Check(!((DockPanel)mappingTab.Content).Children.OfType<WrapPanel>()
+                .SelectMany(panel => panel.Children.OfType<Button>()).Any(button => Equals(button.Content, "Ausgeblendete BGK / Typen anzeigen")),
+                "The obsolete hidden-groups button is still visible");
             window.Close();
-            Console.WriteLine("PASS counted mapping removal and reversible view-only cleanup of unmapped BGK/types");
+            Console.WriteLine("PASS counted mapping removal; BGK/types stay available even when hidden in older templates");
 
             bool HasNode(string key)
             {
@@ -728,6 +738,8 @@ internal static class Program
         var second = new MappingRule { BgkKey = "44-40", TypeNumber = "110", Positions = [new MappingPosition { LvItemId = "move-lv" }] };
         var otherType = new MappingRule { BgkKey = "44-40", TypeNumber = "120", Positions = [new MappingPosition { LvItemId = "move-lv" }] };
         template.Mappings.AddRange([first, otherType, second]);
+        template.BgkCatalog.Entries.Add(new("45", "Original", "", [new("110/typ:120", "Originaltyp")]));
+        template.BgkCatalog.Entries.Add(new("45/typ:110", "Andere BGK", "", [new("120", "Anderer Typ")]));
         var path = Path.Combine(Path.GetTempPath(), "ava-move-ui-" + Guid.NewGuid() + ".json");
         try
         {
@@ -735,7 +747,50 @@ internal static class Program
             var window = new AvaTemplateWindow(new AvaWorkspace(path + ".workspace.json"));
             Field<TemplateEditor>(window, "editor").Open(path); window.RefreshMappings(); Layout(window);
             var tree = Field<TreeView>(window, "mappings");
-            ClickInTab(Tabs(window).Single(x => x.Header.ToString()!.Contains("Zuordnungen")), "Alle aufklappen");
+            var mappingTab = Tabs(window).Single(x => x.Header.ToString()!.Contains("Zuordnungen"));
+            mappingTab.IsSelected = true;
+            ClickInTab(mappingTab, "Alle aufklappen");
+            var add = ((DockPanel)mappingTab.Content).Children.OfType<WrapPanel>()
+                .SelectMany(panel => panel.Children.OfType<Button>()).Single(button => Equals(button.Content, "Zuordnung hinzufügen…"));
+            Check(!add.IsEnabled, "Adding requires an explicitly selected BGK or type");
+            FindMappingTreeItem(tree, "bgk:44-40").IsSelected = true;
+            Check(add.IsEnabled, "A selected BGK with types should enable adding");
+            var parentDialog = new MappingEditorWindow(template, null, bgkKey: "44-40");
+            try
+            {
+                var type = ((DockPanel)parentDialog.Content).Children.OfType<StackPanel>().Single()
+                    .Children.OfType<ComboBox>().Single();
+                Check(type.SelectedIndex == -1 && type.Items.Count == 2, "BGK-only selection should ask only for a type of that BGK");
+                type.SelectedIndex = 1;
+                parentDialog.UpsertPosition(new MappingPosition { LvItemId = "move-lv" });
+                Check(parentDialog.BuildRule() is { BgkKey: "44-40", TypeNumber: "120" }, "Type selection must keep the original BGK fixed");
+            }
+            finally { parentDialog.Close(); }
+            FindMappingTreeItem(tree, "bgk:45").Items.Cast<TreeViewItem>().Single().IsSelected = true;
+            Check(add.IsEnabled, "A selected BGK/type should enable adding");
+            bool sawAddDialog = false;
+            var failure = new List<Exception>();
+            window.Show(); Layout(window);
+            window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                var dialog = window.OwnedWindows.OfType<MappingEditorWindow>().SingleOrDefault();
+                try
+                {
+                    Check(dialog != null, "Adding from a type must open the mapping dialog");
+                    var tabs = ((DockPanel)dialog!.Content).Children.OfType<TabControl>().Single();
+                    Check(tabs.Items.Count == 2 && !tabs.Items.OfType<TabItem>().Any(item => item.Header.ToString()!.Contains("BGK")),
+                        "Adding must not ask for BGK again in a separate tab");
+                    dialog.UpsertPosition(new MappingPosition { LvItemId = "move-lv" });
+                    Check(dialog.BuildRule() is { BgkKey: "45", TypeNumber: "110/typ:120" },
+                        "Adding must keep the selected BGK and type even if they contain the tree key delimiter");
+                    sawAddDialog = true;
+                }
+                catch (Exception ex) { failure.Add(ex); }
+                finally { dialog?.Close(); }
+            }));
+            add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (failure.Count > 0) throw failure[0];
+            Check(sawAddDialog, "The add dialog did not execute its modal interaction");
             var up = (Button)window.FindName("MoveMappingUp")!; var down = (Button)window.FindName("MoveMappingDown")!;
             var firstNode = "rule:" + first.Id;
             var rules = Field<TemplateEditor>(window, "editor").Document.Mappings;

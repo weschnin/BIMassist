@@ -150,6 +150,12 @@
       <Trigger Property="IsReadOnly" Value="True">
         <Setter Property="Background" Value="{DynamicResource Brush.Background}"/>
       </Trigger>
+      <Trigger Property="AcceptsReturn" Value="True">
+        <Setter Property="VerticalContentAlignment" Value="Top"/>
+      </Trigger>
+      <Trigger Property="TextWrapping" Value="Wrap">
+        <Setter Property="VerticalContentAlignment" Value="Top"/>
+      </Trigger>
       <Trigger Property="Validation.HasError" Value="True">
         <Setter Property="BorderBrush" Value="{DynamicResource Brush.Error}"/>
         <Setter Property="BorderThickness" Value="2"/>

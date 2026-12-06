@@ -26,13 +26,15 @@ internal sealed class MappingEditorWindow : Window
     private string selectedTypeNumber;
     public MappingRule? Result { get; private set; }
 
-    public MappingEditorWindow(AvaTemplate template, MappingRule? existing, IReadOnlyList<string>? manualUnitChoices = null)
+    public MappingEditorWindow(AvaTemplate template, MappingRule? existing, IReadOnlyList<string>? manualUnitChoices = null,
+        string? bgkKey = null, string? typeNumber = null)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
         this.template = template;
         this.manualUnitChoices = manualUnitChoices ?? UnitCatalog.AllUnits;
         draft = existing == null ? new() : TemplateJson.Copy(existing);
-        selectedBgkKey = draft.BgkKey; selectedTypeNumber = draft.TypeNumber;
+        selectedBgkKey = existing?.BgkKey ?? bgkKey ?? "";
+        selectedTypeNumber = existing?.TypeNumber ?? typeNumber ?? "";
 
         bgkExpandAll = EditorUi.Button("Alles aufklappen", () => ExpandBgk(true)); bgkExpandAll.Name = "BgkExpandAll";
         bgkCollapseAll = EditorUi.Button("Alles zuklappen", () => ExpandBgk(false)); bgkCollapseAll.Name = "BgkCollapseAll";
@@ -46,37 +48,29 @@ internal sealed class MappingEditorWindow : Window
             Result = candidate; DialogResult = true;
         })));
         buttons.Children.Add(EditorUi.Button("Abbrechen", () => DialogResult = false));
-        var tabs = new W.TabControl(); root.Children.Add(tabs);
-        var selector = new W.DockPanel { Margin = new Thickness(12) };
-        var hint = EditorUi.Text("Eine Zuordnung gilt für BGK + Typ. Bedingungen können mit UND oder ODER verknüpft werden; UND bindet stärker als ODER. Darunter können beliebig viele Leistungspositionen mit jeweils eigener Menge stehen.");
-        W.DockPanel.SetDock(hint, W.Dock.Top); selector.Children.Add(hint);
-        var grid = new W.Grid();
-        grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        void Column(int index, string label, W.TextBox search, UIElement list)
+        if (existing == null)
         {
-            var panel = new W.DockPanel { Margin = new Thickness(0, 0, 12, 0) }; W.Grid.SetColumn(panel, index);
-            var text = EditorUi.Text(label); W.DockPanel.SetDock(text, W.Dock.Top); panel.Children.Add(text);
-            W.DockPanel.SetDock(search, W.Dock.Top); panel.Children.Add(search); panel.Children.Add(list); grid.Children.Add(panel);
+            var group = template.BgkCatalog.Entries.Single(entry => entry.Key == selectedBgkKey);
+            var context = new W.StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+            W.DockPanel.SetDock(context, W.Dock.Top); root.Children.Add(context);
+            context.Children.Add(EditorUi.Text("BGK: " + group.Key + " — " + group.Description));
+            if (selectedTypeNumber.Length > 0)
+            {
+                var type = group.Types.Single(candidate => candidate.Number == selectedTypeNumber);
+                context.Children.Add(EditorUi.Text("Typ: " + type.Number + " — " + type.Description));
+            }
+            else
+            {
+                var choices = group.Types.OrderBy(type => type.Number, StringComparer.Ordinal)
+                    .Select(type => (type.Number, type.Number + " — " + type.Description));
+                var type = EditorUi.Choice(choices, group.Types.Count == 1 ? group.Types[0].Number : "");
+                if (type.SelectedItem != null) selectedTypeNumber = EditorUi.Selected<string>(type);
+                type.SelectionChanged += (_, _) => selectedTypeNumber = type.SelectedItem == null ? "" : EditorUi.Selected<string>(type);
+                EditorUi.Field(context, "Typ der ausgewählten BGK", type);
+            }
         }
-        var bgkColumn = new W.DockPanel { Margin = new Thickness(0, 0, 12, 0) };
-        var bgkLabel = EditorUi.Text("BGK suchen / wählen"); W.DockPanel.SetDock(bgkLabel, W.Dock.Top); bgkColumn.Children.Add(bgkLabel);
-        W.DockPanel.SetDock(bgkSearch, W.Dock.Top); bgkColumn.Children.Add(bgkSearch);
-        var bgkButtons = new W.WrapPanel(); W.DockPanel.SetDock(bgkButtons, W.Dock.Top); bgkColumn.Children.Add(bgkButtons);
-        bgkButtons.Children.Add(bgkExpandAll); bgkButtons.Children.Add(bgkCollapseAll);
-        bgkColumn.Children.Add(bgk); W.Grid.SetColumn(bgkColumn, 0); grid.Children.Add(bgkColumn);
-        Column(1, "Typ suchen / wählen", typeSearch, new W.TextBlock { Text = "Typen im BGK-Baum auswählen.", Margin = new Thickness(6) });
-        selector.Children.Add(grid); tabs.Items.Add(new W.TabItem { Header = "1  BGK / Typ", Content = selector });
-        bgkSearch.TextChanged += (_, _) => RefreshBgkTree(); typeSearch.TextChanged += (_, _) => RefreshBgkTree();
-        bgk.SelectedItemChanged += (_, _) =>
-        {
-            if (bgk.SelectedItem is not W.TreeViewItem { Tag: CatalogTreeNode node }) return;
-            if (node.Children.Count > 0) { selectedBgkKey = node.SourceId; selectedTypeNumber = ""; }
-            else if (W.ItemsControl.ItemsControlFromItemContainer((W.TreeViewItem)bgk.SelectedItem) is W.TreeViewItem parent
-                && parent.Tag is CatalogTreeNode parentNode)
-            { selectedBgkKey = parentNode.SourceId; selectedTypeNumber = node.SourceId; }
-        };
-        RefreshBgkTree();
+        var tabs = new W.TabControl(); root.Children.Add(tabs);
+        if (existing != null) tabs.Items.Add(BuildEditTargetTab());
         var conditionPanel = new W.DockPanel { Margin = new Thickness(12) };
         var conditionHint = EditorUi.Text("UND bindet stärker als ODER; z. B. (DN=150 UND Winkel=90) ODER (DN=125 UND Winkel=90). Alle Eingänge werden gelesen; fehlende Werte bleiben Fehler, auch wenn ein anderer Zweig zutrifft.");
         W.DockPanel.SetDock(conditionHint, W.Dock.Top); conditionPanel.Children.Add(conditionHint);
@@ -143,7 +137,7 @@ internal sealed class MappingEditorWindow : Window
             EditCondition(true);
         };
         conditions.ItemsSource = draft.Conditions; conditionPanel.Children.Add(conditions);
-        tabs.Items.Add(new W.TabItem { Header = "2  Bedingungen (UND / ODER)", Content = conditionPanel });
+        tabs.Items.Add(new W.TabItem { Header = existing == null ? "1  Bedingungen (UND / ODER)" : "2  Bedingungen (UND / ODER)", Content = conditionPanel });
 
         var positionPanel = new W.DockPanel { Margin = new Thickness(12) };
         var positionHint = EditorUi.Text("Jede Zeile ist eine eigene Leistungsposition mit eigener Mengenquelle: feste Zahl, Parameter oder Formel. Änderungen werden erst mit 'Zuordnung übernehmen' gespeichert.");
@@ -173,9 +167,43 @@ internal sealed class MappingEditorWindow : Window
         positions.Columns.Add(new W.DataGridTextColumn { Header = "Eigene Mengenvorschrift", Binding = new Binding("Quantity"), Width = 330 });
         positionPanel.Children.Add(positions); RefreshPositions();
         if (existing?.Positions.Count > 0) positions.SelectedIndex = 0;
-        tabs.Items.Add(new W.TabItem { Header = "3  Leistungspositionen / Mengen", Content = positionPanel });
+        tabs.Items.Add(new W.TabItem { Header = existing == null ? "2  Leistungspositionen / Mengen" : "3  Leistungspositionen / Mengen", Content = positionPanel });
         if (existing != null) tabs.SelectedIndex = 2;
         Content = root;
+    }
+    private W.TabItem BuildEditTargetTab()
+    {
+        var selector = new W.DockPanel { Margin = new Thickness(12) };
+        var hint = EditorUi.Text("Eine Zuordnung gilt für BGK + Typ. Bedingungen können mit UND oder ODER verknüpft werden; UND bindet stärker als ODER. Darunter können beliebig viele Leistungspositionen mit jeweils eigener Menge stehen.");
+        W.DockPanel.SetDock(hint, W.Dock.Top); selector.Children.Add(hint);
+        var grid = new W.Grid();
+        grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        void Column(int index, string label, W.TextBox search, UIElement list)
+        {
+            var panel = new W.DockPanel { Margin = new Thickness(0, 0, 12, 0) }; W.Grid.SetColumn(panel, index);
+            var text = EditorUi.Text(label); W.DockPanel.SetDock(text, W.Dock.Top); panel.Children.Add(text);
+            W.DockPanel.SetDock(search, W.Dock.Top); panel.Children.Add(search); panel.Children.Add(list); grid.Children.Add(panel);
+        }
+        var bgkColumn = new W.DockPanel { Margin = new Thickness(0, 0, 12, 0) };
+        var bgkLabel = EditorUi.Text("BGK suchen / wählen"); W.DockPanel.SetDock(bgkLabel, W.Dock.Top); bgkColumn.Children.Add(bgkLabel);
+        W.DockPanel.SetDock(bgkSearch, W.Dock.Top); bgkColumn.Children.Add(bgkSearch);
+        var bgkButtons = new W.WrapPanel(); W.DockPanel.SetDock(bgkButtons, W.Dock.Top); bgkColumn.Children.Add(bgkButtons);
+        bgkButtons.Children.Add(bgkExpandAll); bgkButtons.Children.Add(bgkCollapseAll);
+        bgkColumn.Children.Add(bgk); W.Grid.SetColumn(bgkColumn, 0); grid.Children.Add(bgkColumn);
+        Column(1, "Typ suchen / wählen", typeSearch, new W.TextBlock { Text = "Typen im BGK-Baum auswählen.", Margin = new Thickness(6) });
+        selector.Children.Add(grid);
+        bgkSearch.TextChanged += (_, _) => RefreshBgkTree(); typeSearch.TextChanged += (_, _) => RefreshBgkTree();
+        bgk.SelectedItemChanged += (_, _) =>
+        {
+            if (bgk.SelectedItem is not W.TreeViewItem { Tag: CatalogTreeNode node }) return;
+            if (node.Children.Count > 0) { selectedBgkKey = node.SourceId; selectedTypeNumber = ""; }
+            else if (W.ItemsControl.ItemsControlFromItemContainer((W.TreeViewItem)bgk.SelectedItem) is W.TreeViewItem parent
+                && parent.Tag is CatalogTreeNode parentNode)
+            { selectedBgkKey = parentNode.SourceId; selectedTypeNumber = node.SourceId; }
+        };
+        RefreshBgkTree();
+        return new W.TabItem { Header = "1  BGK / Typ", Content = selector };
     }
     internal void UpsertPosition(MappingPosition position)
     {
@@ -201,7 +229,7 @@ internal sealed class MappingEditorWindow : Window
     internal MappingRule BuildRule()
     {
         if (string.IsNullOrWhiteSpace(selectedBgkKey) || string.IsNullOrWhiteSpace(selectedTypeNumber))
-            throw new InvalidDataException("Im BGK-Baum einen Typ unterhalb der Baugruppe auswählen.");
+            throw new InvalidDataException("Einen Typ für die Baugruppe auswählen.");
         var b = template.BgkCatalog.Entries.SingleOrDefault(entry => entry.Key == selectedBgkKey);
         var t = b?.Types.SingleOrDefault(type => type.Number == selectedTypeNumber);
         if (b == null || t == null) throw new InvalidDataException("Die gewählte BGK-/Typ-Kombination ist nicht mehr im Katalog enthalten.");

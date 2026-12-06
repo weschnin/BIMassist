@@ -226,17 +226,31 @@ public static class X31Writer
     {
         if (template.LvSupplements is not { Count: > 0 } supplements) return [];
         var measuredIds = rows.Where(row => row != null).Select(row => row.LvItemId).ToHashSet(StringComparer.Ordinal);
-        var selected = supplements.Where(supplement => measuredIds.Contains(supplement.Id)).ToArray();
-        if (selected.Length == 0) return [];
+        return PlaceSupplements(source, template, supplements.Where(supplement => measuredIds.Contains(supplement.Id)).ToArray());
+    }
+
+    internal static IReadOnlyList<LvEntry> PlaceSupplements(XDocument source, AvaTemplate template,
+        IReadOnlyList<LvSupplement> selected, bool includeEmptyProjectTitles = false)
+    {
+        var titles = template.LvProjectTitles ?? [];
+        if (selected.Count == 0 && (!includeEmptyProjectTitles || titles.Count == 0)) return [];
         var layout = LvSourceLayout.From(template.LvCatalog, template.LvProjectTitles);
+        if (includeEmptyProjectTitles)
+        {
+            var placedTitleIds = layout.PlacedProjectTitles.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+            if (titles.FirstOrDefault(t => !placedTitleIds.Contains(t.Id)) is { } unresolvedTitle)
+                throw new InvalidDataException($"LV-Projekttitel „{unresolvedTitle.Text}“ (ID {unresolvedTitle.Id}) ist nicht eindeutig eingeordnet. "
+                    + layout.ProjectTitleErrors.GetValueOrDefault(unresolvedTitle.Id));
+        }
         var placedNumbers = new HashSet<(string Title, string Number)>();
-        var declaredTitleIds = (template.LvProjectTitles ?? []).Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        var declaredTitleIds = titles.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var supplement in selected)
         {
             if (supplement.IsUnresolved || declaredTitleIds.Contains(supplement.Id))
-                throw new InvalidDataException("LV-Ergänzung ist nicht eindeutig eingeordnet: " + supplement.ToEntry().Ordinal);
+                throw new InvalidDataException($"LV-Ergänzung „{supplement.ToEntry().Ordinal} {supplement.Text}“ (ID {supplement.Id}) ist nicht eindeutig eingeordnet.");
             if (TemplateValidator.SupplementInputError(supplement) is { } problem) throw new InvalidDataException(problem);
-            if (layout.CheckPlacement(supplement, placedNumbers) is { } issue) throw new InvalidDataException(issue.Message);
+            if (layout.CheckPlacement(supplement, placedNumbers) is { } issue)
+                throw new InvalidDataException($"LV-Ergänzung „{supplement.ToEntry().Ordinal} {supplement.Text}“ (ID {supplement.Id}): {issue.Message}");
         }
         var elements = source.Descendants().Where(element => element.Name == SourceNs + "BoQ"
             || element.Name == SourceNs + "BoQCtgy" || element.Name == SourceNs + "Item")
@@ -244,6 +258,7 @@ public static class X31Writer
         var usedIds = source.Descendants().Attributes("ID").Select(attribute => attribute.Value).ToHashSet(StringComparer.Ordinal);
         var projectSections = new Dictionary<string, XElement>(StringComparer.Ordinal);
         var neededSections = selected.Select(s => s.Title.Key).ToHashSet(StringComparer.Ordinal);
+        if (includeEmptyProjectTitles) neededSections.UnionWith(titles.Select(t => t.Anchor.Key));
         foreach (var title in layout.PlacedProjectTitles.AsEnumerable().Reverse())
             if (neededSections.Contains(title.Anchor.Key)) neededSections.Add(title.Parent.Key);
         XElement Section(LvTitleAnchor anchor) => projectSections.TryGetValue(anchor.Key, out var project) ? project
@@ -274,7 +289,7 @@ public static class X31Writer
             parentBody.Add(section);
             projectSections.Add(title.Anchor.Key, section);
         }
-        var inserted = new List<LvEntry>(selected.Length);
+        var inserted = new List<LvEntry>(selected.Count);
         foreach (var group in selected.GroupBy(supplement => supplement.Title.Key))
         {
             var title = group.First().Title;
@@ -593,14 +608,17 @@ public static class X31Writer
     }
 
     private static readonly Lazy<System.Xml.Schema.XmlSchemaSet> Schemas = new(() =>
+        LoadOfficialSchema(Ns, "GAEB_DA_XML_31_3.3_2023-01.xsd", MainSchema));
+
+    internal static System.Xml.Schema.XmlSchemaSet LoadOfficialSchema(XNamespace ns, string fileName, string encoded)
     {
         var schemas = new System.Xml.Schema.XmlSchemaSet { XmlResolver = new OfficialSchemaResolver() };
-        using var main = Inflate(MainSchema);
-        using var reader = XmlReader.Create(main, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }, "https://embedded.invalid/GAEB_DA_XML_31_3.3_2023-01.xsd");
-        schemas.Add(Ns.NamespaceName, reader);
+        using var main = Inflate(encoded);
+        using var reader = XmlReader.Create(main, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }, "https://embedded.invalid/" + fileName);
+        schemas.Add(ns.NamespaceName, reader);
         schemas.Compile();
         return schemas;
-    });
+    }
     private static Stream Inflate(string encoded)
     {
         using var compressed = new MemoryStream(Convert.FromBase64String(encoded));

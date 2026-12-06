@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
@@ -23,8 +24,10 @@ internal static class AvaTemplateWindowHost
         if (hostHandle == IntPtr.Zero) return Result.Cancelled;
 
         var document = application.ActiveUIDocument?.Document;
+        var localPath = document is { IsValidObject: true } ? document.PathName : null;
         var origin = new Origin(IsProject(document) ? document : null,
-            owner is null ? null : new WeakReference<AvaQuantityRunWindow>(owner), hostHandle);
+            owner is null ? null : new WeakReference<AvaQuantityRunWindow>(owner), hostHandle,
+            !string.IsNullOrEmpty(localPath) && Path.IsPathFullyQualified(localPath) ? localPath : null);
         if (current is { } existing)
             return existing.TryReopen(origin) ? Result.Succeeded : Result.Cancelled;
 
@@ -59,7 +62,7 @@ internal static class AvaTemplateWindowHost
     private static bool IsProject(Document? document)
         => document is { IsValidObject: true, IsFamilyDocument: false, IsLinked: false };
 
-    private sealed record Origin(Document? Document, WeakReference<AvaQuantityRunWindow>? QuantityOwner, IntPtr RevitOwner)
+    private sealed record Origin(Document? Document, WeakReference<AvaQuantityRunWindow>? QuantityOwner, IntPtr RevitOwner, string? ProjectPath)
     {
         internal bool HasLiveQuantityOwner => QuantityOwner is null ||
             (QuantityOwner.TryGetTarget(out var owner) && owner.IsVisible);
@@ -85,6 +88,7 @@ internal static class AvaTemplateWindowHost
             this.origin = origin;
             window.TakeoffNavigationEnabled = origin.Document != null;
             window.BgkManagerTransferEnabled = origin.Document != null;
+            window.LvExportProjectPath = origin.ProjectPath;
             externalEvent = ExternalEvent.Create(this);
             window.PostTakeoffNavigation = () => Post(null);
             window.PostBgkManagerTransfer = (xml, paths) => Post(new BgkTransfer(xml, paths));
@@ -102,6 +106,7 @@ internal static class AvaTemplateWindowHost
                 origin = newOrigin;
                 editor.TakeoffNavigationEnabled = newOrigin.Document != null;
                 editor.BgkManagerTransferEnabled = newOrigin.Document != null;
+                editor.LvExportProjectPath = newOrigin.ProjectPath;
             }
             if (editor.WindowState == WindowState.Minimized) editor.WindowState = WindowState.Normal;
             editor.Activate();

@@ -58,11 +58,12 @@ internal sealed class ParameterSourceEditor : W.StackPanel
     public ParameterSourceEditor(IReadOnlyList<SharedParameter> catalog, ParameterSource initial)
     {
         this.catalog = catalog;
-        var initialKind = initial.Kind == ParameterKind.SharedGuid ? ParameterKind.SharedGuid : ParameterKind.ByName;
+        var initialKind = initial.Kind == ParameterKind.SharedGuid && initial.SharedGuid != Guid.Empty
+            ? ParameterKind.SharedGuid : ParameterKind.ByName;
         kind = EditorUi.Choice(new[]
         {
-            (ParameterKind.SharedGuid, "Gemeinsamer Parameter – exakte GUID"),
-            (ParameterKind.ByName, "Parameter nach Name – Familie, Systemfamilie oder gemeinsam genutzte Parameter")
+            (ParameterKind.ByName, "Parameter nach Name – Familie, Systemfamilie oder gemeinsam genutzte Parameter"),
+            (ParameterKind.SharedGuid, "Gemeinsam genutzter Parameter – exakte GUID")
         }, initialKind);
         scope = EditorUi.Choice(new[] { (ParameterScope.Instance, "Instanz"), (ParameterScope.Type, "Typ") }, initial.Scope);
         EditorUi.Field(this, "Parameterquelle", kind);

@@ -25,6 +25,7 @@ WpfOwner.ThrowOnShow = false;
 var source = new Document(1);
 app.ActiveUIDocument = new(source);
 var editor = OpenEditor();
+Check(editor.LvExportProjectPath == source.PathName, "Opening the editor must capture the active RVT path for create-new LV export protection.");
 var request = ExternalEvent.LastCreated!;
 Check(WpfOwner.ShowCalls == 2 && editor.TakeoffNavigationEnabled, "Opening in a project must expose navigation.");
 var owner = new AvaQuantityRunWindow();
@@ -66,6 +67,7 @@ OpenEditor(); // Explicit ribbon open detaches the obsolete owner.
 Post(editor);
 app.ActiveUIDocument = new(new Document(2));
 Check(ReferenceEquals(editor, OpenEditor()), "Switching contexts must retain the file draft.");
+Check(editor.LvExportProjectPath == app.ActiveUIDocument!.Document.PathName, "Rebinding the editor must update the protected RVT path.");
 request.Dispatch(app);
 Check(editor.IsVisible && editor.ClosePrompts == 0, "A rebound editor must not replay a queued click in the new project.");
 app.ActiveUIDocument = new(new Document(1));

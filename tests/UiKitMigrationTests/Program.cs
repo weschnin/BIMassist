@@ -36,6 +36,7 @@ internal static class Program
                 Assert(root.TryFindResource("Brush.Background") is Brush, root.GetType().Name + " palette");
             }
             var picker = roots.OfType<BIMassist.Views.MaterialPickerWindow>().Single();
+            BgkLayoutSpecs.Run(roots.OfType<BIMassist.Hauptfenster>().Single());
             var materials = (ListBox)picker.FindName("MaterialListBox");
             Assert(materials.Items.Count == 2, "real material picker deduplicates");
             ((TextBox)picker.FindName("SearchTextBox")).Text = "Steel";

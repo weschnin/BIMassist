@@ -53,6 +53,12 @@ internal static class Program
         Test("official DA82 schema fixture matches the pinned vendor SHA256", () =>
         {
             var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Official", Da82SchemaFile));
+            var encoded = (string)typeof(X82QuantityWriter).GetField("CatalogMainSchema",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetRawConstantValue()!;
+            using var compressed = new MemoryStream(Convert.FromBase64String(encoded));
+            using var gzip = new System.IO.Compression.GZipStream(compressed, System.IO.Compression.CompressionMode.Decompress);
+            using var decoded = new MemoryStream(); gzip.CopyTo(decoded);
+            Require(bytes.SequenceEqual(decoded.ToArray()), "Catalog writer DA82 schema differs from the vendor fixture");
             Equal("6FCF94F41AEAC0A060D29251CA085E29AA659B1C6B2D4872A76788CC7512C52B", Convert.ToHexString(SHA256.HashData(bytes)));
         });
         Test("X82 exact bytes survive portable template JSON; optional metadata leaves legacy readable", () =>
@@ -809,6 +815,153 @@ internal static class Program
             Equal("6,25=", approach.Substring(31, 38).Trim());
             Equal(2, template.LvCatalog.Entries.Count);
             Equal(savedTemplate, TemplateJson.Serialize(template));
+        });
+        Test("catalog X82 exports exact full or supplement-only hierarchy without quantities or stale amounts", () =>
+        {
+            var source = Fixture
+                .Replace("<QDetermItem><QTakeoff Row=\"do not copy me\"/></QDetermItem>", "<Qty>999</Qty>", StringComparison.Ordinal)
+                .Replace("</BoQInfo>", "<Totals><Total>100</Total></Totals><QtyDetermInfo ID=\"FirstItem\"><MethodDescription>REB23003-2009</MethodDescription></QtyDetermInfo></BoQInfo>", StringComparison.Ordinal)
+                .Replace("<Totals><Total>100", """
+                    <CtlgAssign><CtlgID>ab</CtlgID><CtlgCode>abs</CtlgCode><Quantity Type="Absolut">8</Quantity></CtlgAssign>
+                    <CtlgAssign><CtlgID>pct</CtlgID><CtlgCode>pct</CtlgCode><Quantity Type="Pct">42</Quantity></CtlgAssign><Totals><Total>100
+                    """, StringComparison.Ordinal)
+                .Replace("<Qty>999</Qty><QU>m2</QU>", "<Qty>999</Qty><QtySplit><Qty>13</Qty></QtySplit><PredQty>88</PredQty><QU>m2</QU><UP>7.50</UP><DiscountPcnt>2</DiscountPcnt><IT>100</IT>", StringComparison.Ordinal)
+                .Replace("<QtyDeterm><Qty>999", "<Product><Article><ArtNo>123</ArtNo><Qty>7</Qty><QU>St</QU></Article></Product><QtyDeterm><Qty>999", StringComparison.Ordinal)
+                .Replace("</Itemlist></BoQBody></BoQCtgy>", """
+                    <MarkupItem ID="OriginalMarkup" RNoPart="0030"><MarkupType>IdentAsMark</MarkupType><MarkupSubQty><RefItem IDRef="FirstItem"/><SubQty>5</SubQty></MarkupSubQty><ITMarkup>100</ITMarkup><Markup>12.5</Markup><IT>12.5</IT><Description><OutlineText><OutlTxt><TextOutlTxt><p><span>Zuschlag</span></p></TextOutlTxt></OutlTxt></OutlineText></Description></MarkupItem>
+                    </Itemlist></BoQBody></BoQCtgy><BoQCtgy ID="EmptySourceTitle" RNoPart="02"><LblTx><p><span>Leer, aber Teil des LV</span></p></LblTx></BoQCtgy>
+                    """, StringComparison.Ordinal)
+                .Replace("</BoQ></Award>", """
+                    <LotGrp ID="Lots"><LotGrNo>group</LotGrNo><RefLotNo IDRef="OriginalCategory"/><RefLotNo IDRef=" EmptySourceTitle "/></LotGrp></BoQ>
+                    <WgChange><LblRefWage>Example</LblRefWage><RefItem IDRef=" FirstItem "/><WgChangeRate>1.5</WgChangeRate><RefBoQ IDRef="OriginalBoQ"/><WgChangeRate>2</WgChangeRate></WgChange></Award>
+                    """, StringComparison.Ordinal);
+            ValidateX82(XDocument.Parse(source));
+            var template = Read(source);
+            var emptyProjectTitle = new LvProjectTitle("EmptyProjectTitle", new("OriginalBoQ", "", []), "04", "Projekt ohne Position");
+            var projectTitle = new LvProjectTitle("ProjectTitle", emptyProjectTitle.Parent, "03", "Projekttitel");
+            template.LvProjectTitles = [projectTitle, emptyProjectTitle];
+            template.LvSupplements = [
+                new("AddedAtMaster", new("OriginalBoQ", "OriginalCategory", ["01"]), "FirstItem", "0015", "Im Stamm-Titel", "m²", ""),
+                new("AddedAtProject", projectTitle.Anchor, "", "0001", "Im Projekttitel", "m", "Erster Absatz\nZweiter Absatz")];
+            var before = TemplateJson.Serialize(template);
+            foreach (var supplementsOnly in new[] { true, false })
+            {
+                var target = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".x82");
+                XDocument output;
+                try
+                {
+                    X82QuantityWriter.SaveCatalog(target, template, supplementsOnly);
+                    output = XDocument.Load(target);
+                    ValidateX82(output);
+                }
+                finally { File.Delete(target); }
+                var boq = output.Descendants(SourceNs + "BoQ").Single();
+                Equal("OriginalBoQ", (string?)boq.Attribute("ID"));
+                Equal("Original source catalog", (string?)boq.Descendants(SourceNs + "LblBoQ").Single());
+                var positions = boq.Descendants(SourceNs + "Item").ToArray();
+                Require(positions.Select(item => (string?)item.Attribute("ID")).SequenceEqual(supplementsOnly
+                    ? ["AddedAtMaster", "AddedAtProject"] : ["FirstItem", "AddedAtMaster", "SecondItem", "AddedAtProject"]), "Unexpected catalog positions or sequence");
+                Require(positions.Select(item => (string?)item.Element(SourceNs + "QU")).SequenceEqual(supplementsOnly
+                    ? ["m²", "m"] : ["m2", "m²", "m3", "m"]), "Catalog units changed");
+                Require(boq.Descendants(SourceNs + "BoQCtgy").Select(title => (string?)title.Attribute("ID")).SequenceEqual(supplementsOnly
+                    ? ["OriginalCategory", "ProjectTitle"] : ["OriginalCategory", "EmptySourceTitle", "ProjectTitle", "EmptyProjectTitle"]), "Unexpected catalog hierarchy");
+                Equal("01", (string?)positions.Single(i => (string?)i.Attribute("ID") == "AddedAtMaster")
+                    .Ancestors(SourceNs + "BoQCtgy").Single().Attribute("RNoPart"));
+                Equal("0015", (string?)positions.Single(i => (string?)i.Attribute("ID") == "AddedAtMaster").Attribute("RNoPart"));
+                foreach (var name in new[] { "Qty", "QtySplit", "PredQty", "QtyDeterm", "QtyDetermInfo", "Totals", "SubQty", "ITMarkup", "IT" })
+                    Require(!boq.Descendants(SourceNs + name).Any(), "Quantity-free catalog leaked " + name);
+                var assignments = boq.Descendants(SourceNs + "CtlgAssign").ToArray();
+                Require(assignments.Select(e => (string?)e.Element(SourceNs + "CtlgCode")).SequenceEqual(["abs", "pct"]), "Catalog assignment identity changed");
+                Equal("42", boq.Descendants(SourceNs + "Quantity").Single().Value);
+                Require(boq.Descendants(SourceNs + "RefLotNo").Select(e => (string?)e.Attribute("IDRef")).SequenceEqual(supplementsOnly
+                    ? ["OriginalCategory"] : ["OriginalCategory", " EmptySourceTitle "]), "Wrong lot reference pruning");
+                Require(output.Descendants(SourceNs + "WgChangeRate").Select(e => e.Value).SequenceEqual(supplementsOnly ? ["2"] : ["1.5", "2"]),
+                    "Incorrect removal of wage adjustment for an excluded position");
+                if (!supplementsOnly)
+                {
+                    Equal("7.50", (string?)positions[0].Element(SourceNs + "UP"));
+                    Equal("2", (string?)positions[0].Element(SourceNs + "DiscountPcnt"));
+                    Equal("12.5", (string?)boq.Descendants(SourceNs + "Markup").Single());
+                    Equal("FirstItem", (string?)boq.Descendants(SourceNs + "RefItem").Single().Attribute("IDRef"));
+                    Equal("St", (string?)positions[0].Descendants(SourceNs + "Article").Single().Element(SourceNs + "QU"));
+                }
+            }
+            Equal(before, TemplateJson.Serialize(template));
+        });
+        Test("catalog X82 rejects output beyond the import byte limit before creating a file", () =>
+        {
+            var template = Read(Fixture);
+            template.LvSupplements = [new("LargeSupplement", new("OriginalBoQ", "OriginalCategory", ["01"]),
+                "FirstItem", "0015", "Ergänzung", "m²", new string('ä', CatalogReaders.MaxBytes / 2))];
+            var target = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".x82");
+            try
+            {
+                try { X82QuantityWriter.SaveCatalog(target, template, supplementsOnly: true); }
+                catch (InvalidDataException ex) when (ex.Message.Contains("32 MiB", StringComparison.Ordinal)) { }
+                Require(!File.Exists(target), "Export created a catalog which exceeds the importer byte limit");
+            }
+            finally { File.Delete(target); }
+        });
+        Test("catalog X82 fails closed if a nested unit requires its quantity", () =>
+        {
+            var source = Fixture.Replace("<QtyDeterm><QDetermItem><QTakeoff Row=\"do not copy me\"/></QDetermItem></QtyDeterm>", """
+                <SumDescr>Yes</SumDescr><SubDescr><SubDNo>1</SubDNo>
+                <Description><OutlineText><OutlTxt><TextOutlTxt><p><span>Unterbeschreibung</span></p></TextOutlTxt></OutlTxt></OutlineText></Description>
+                <Qty>3</Qty><QU>kg</QU></SubDescr>
+                """, StringComparison.Ordinal);
+            ValidateX82(XDocument.Parse(source));
+            var template = Read(source);
+            try
+            {
+                X82QuantityWriter.SerializeCatalog(template, supplementsOnly: false);
+                throw new Exception("Catalog erased the nested unit or exported its quantity");
+            }
+            catch (InvalidDataException ex) { Require(ex.Message.Contains("FirstItem", StringComparison.Ordinal), "Error must name the affected position"); }
+            template = Read(source.Replace("<Qty>3</Qty><QU>kg</QU>", "<Qty>3</Qty>", StringComparison.Ordinal));
+            var output = XDocument.Parse(X82QuantityWriter.SerializeCatalog(template, supplementsOnly: false));
+            ValidateX82(output);
+            Require(output.Descendants(SourceNs + "SubDescr").Single().Element(SourceNs + "Qty") == null, "Nested quantity was not removed");
+        });
+        Test("catalog X82 refuses a mismatched catalog or unauthentic snapshot", () =>
+        {
+            var template = Read(Fixture);
+            template.LvCatalog.Entries[1] = template.LvCatalog.Entries[0];
+            foreach (var only in new[] { true, false }) Reject(() => X82QuantityWriter.SerializeCatalog(template, only));
+            template = Read(Fixture);
+            template.LvCatalog = template.LvCatalog with { Source = template.LvCatalog.Source with { Sha256 = new string('0', 64) } };
+            foreach (var only in new[] { true, false }) Reject(() => X82QuantityWriter.SerializeCatalog(template, only));
+        });
+        Test("catalog X82 rejects unresolved supplements and refuses creation at protected paths", () =>
+        {
+            var template = Read(Fixture);
+            var supplement = new LvSupplement("MissingPosition", new("OriginalBoQ", "OriginalCategory", ["01"]), "FirstItem", "0015", "Nicht eingeordnet", "m²", "");
+            template.LvSupplements = [supplement with { IsUnresolved = true }];
+            foreach (var only in new[] { true, false })
+            {
+                var target = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".x82");
+                try
+                {
+                    X82QuantityWriter.SaveCatalog(target, template, only);
+                    throw new Exception("Catalog exported while a supplement was unresolved");
+                }
+                catch (InvalidDataException ex) { Require(ex.Message.Contains(supplement.Id, StringComparison.Ordinal), "Error must identify the unresolved supplement"); }
+                Require(!File.Exists(target), "Failed build left an export file");
+            }
+            template.LvSupplements = [supplement];
+            foreach (var key in new[] { "BIMASSIST_AVA_WORKSPACE_SETTINGS", "BIMASSIST_AVA_PARAMETER_CHOICES" })
+            {
+                var file = key == "BIMASSIST_AVA_WORKSPACE_SETTINGS" ? "ava-workspace.json" : "ava-parameter-choices.json";
+                var path = Environment.GetEnvironmentVariable(key)
+                    ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BIMassist", file);
+                bool existed = File.Exists(path);
+                var original = existed ? File.ReadAllBytes(path) : null;
+                foreach (var only in new[] { true, false }) Reject(() => X82QuantityWriter.SaveCatalog(path, template, only));
+                Require(existed == File.Exists(path) && (!existed || original!.SequenceEqual(File.ReadAllBytes(path))), "Catalog modified settings " + key);
+            }
+            var sourcePath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".x82");
+            template.LvCatalog = template.LvCatalog with { Source = template.LvCatalog.Source with { FileName = sourcePath } };
+            foreach (var only in new[] { true, false }) Reject(() => X82QuantityWriter.SaveCatalog(sourcePath, template, only));
+            Require(!File.Exists(sourcePath), "Catalog created the protected original source path");
         });
         Test("A project position in an empty LV title gets a schema-valid list; duplicate or unresolved targets are rejected", () =>
         {

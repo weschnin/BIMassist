@@ -128,7 +128,14 @@ if (!builder.Contains("!avaDefaultsMissing", StringComparison.Ordinal)
 
 // Host-free source contract for the FamilyManager workflow; not a Revit runtime test.
 const string addUnit = "manager.AddParameter(UnitName, GroupTypeId.Data, SpecTypeId.String.Text, true)";
-const string verifyUnit = "VerifyUnitParameter(manager)";
+const string verifyUnit = """VerifyUnitParameter\(manager, "[^"\r\n]+"\);""";
+int validatorStart = builder.IndexOf("void VerifyUnitParameter(", familyResult, StringComparison.Ordinal);
+int validatorEnd = builder.IndexOf("private static ", validatorStart, StringComparison.Ordinal);
+string unitValidator = builder[validatorStart..validatorEnd];
+// Installed Autodesk RevitDBAPI 26.5.10.38: for !IsShared, FamilyParameter.UserModifiable
+// returns IsReadOnly, so requiring both !IsReadOnly and UserModifiable rejects every local parameter.
+if (unitValidator.Contains(".UserModifiable", StringComparison.Ordinal))
+    throw new Exception("A writable local 'Einheit' must not be rejected by Revit's FamilyParameter.UserModifiable getter.");
 int prepare = builder.IndexOf("new Transaction(familyDoc, \"BGK-3DText-Typen und Modelltext vorbereiten\")", StringComparison.Ordinal);
 int prepareCommit = builder.IndexOf("transaction.Commit() != TransactionStatus.Committed", prepare, StringComparison.Ordinal);
 int afterPrepare = builder.IndexOf("Dictionary<string, List<Solid>> geometry", prepareCommit, StringComparison.Ordinal);
@@ -144,21 +151,24 @@ if (!Regex.IsMatch(builder[..prepare], @"if\s*\(isNew && FindParameter\(manager,
     throw new Exception("A conflicting family-template parameter must be rejected before the family transaction.");
 if (!builder[loadGroup..projectReload].Contains("group.Start() != TransactionStatus.Started", StringComparison.Ordinal))
     throw new Exception("Do not load a family without a started transaction group: failed 'Einheit' read-back must be able to roll it back.");
-if (!Regex.IsMatch(builder[prepareCommit..afterPrepare], newOnly + Regex.Escape(verifyUnit))
-    || !Regex.IsMatch(builder[reopen..projectReload], Regex.Escape(verifyUnit) + @";\s*\}\s*else")
-    || !Regex.IsMatch(builder[reopenLoaded..finalizeLoad], newOnly + Regex.Escape(verifyUnit)))
-    throw new Exception("Verify 'Einheit' after the family commit, after opening the .rfa, and after reopening the loaded family before finalizing the project transaction group.");
-int validatorStart = builder.IndexOf("void VerifyUnitParameter(", familyResult, StringComparison.Ordinal);
-int validatorEnd = builder.IndexOf("private static ", validatorStart, StringComparison.Ordinal);
-string unitValidator = builder[validatorStart..validatorEnd];
-if (!unitValidator.Contains(".GetGroupTypeId().Equals(GroupTypeId.Data)", StringComparison.Ordinal)
-    || !unitValidator.Contains(".GetDataType().Equals(SpecTypeId.String.Text)", StringComparison.Ordinal)
+if (!Regex.IsMatch(builder[prepareCommit..afterPrepare], newOnly + verifyUnit)
+    || !Regex.IsMatch(builder[reopen..projectReload], verifyUnit + @"\s*\}\s*else")
+    || !Regex.IsMatch(builder[reopenLoaded..finalizeLoad], newOnly + verifyUnit)
+    || !builder[finalizeLoad..familyResult].Contains("group.RollBack()", StringComparison.Ordinal))
+    throw new Exception("Verify 'Einheit' after the family commit, after opening the .rfa, and after reopening the loaded family before finalizing the project transaction group; roll back on failure.");
+if (!unitValidator.Contains(".GetGroupTypeId()", StringComparison.Ordinal)
+    || !unitValidator.Contains("GroupTypeId.Data", StringComparison.Ordinal)
+    || !unitValidator.Contains(".GetDataType()", StringComparison.Ordinal)
+    || !unitValidator.Contains("SpecTypeId.String.Text", StringComparison.Ordinal)
     || !unitValidator.Contains(".IsInstance", StringComparison.Ordinal)
     || !unitValidator.Contains(".IsShared", StringComparison.Ordinal)
-    || !unitValidator.Contains(".UserModifiable", StringComparison.Ordinal)
     || !unitValidator.Contains(".IsReadOnly", StringComparison.Ordinal)
+    || !unitValidator.Contains(".IsDeterminedByFormula", StringComparison.Ordinal)
+    || !unitValidator.Contains(".StorageType", StringComparison.Ordinal)
+    || !unitValidator.Contains("StorageType.String", StringComparison.Ordinal)
+    || !unitValidator.Contains("stage", StringComparison.Ordinal)
     || !Regex.IsMatch(unitValidator, @"string\.IsNullOrEmpty\(type\.AsString\(\w+\)\)"))
-    throw new Exception("'Einheit' read-back must check its group, text spec, local instance scope, editability and empty defaults.");
+    throw new Exception("'Einheit' read-back must check its group, text spec, local instance scope, write protection/formula and empty defaults, and name the stage on failure.");
 
 if (!builder.Contains("p.Id.Value > 0 || !p.IsReadOnly", StringComparison.Ordinal))
     throw new Exception("Relevant read-only user instance parameters must be included in preservation snapshots.");

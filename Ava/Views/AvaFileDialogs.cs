@@ -41,4 +41,13 @@ public static class AvaFileDialogs
         CreatePrompt = false, OverwritePrompt = false, CheckPathExists = true,
         FileName = "BGK-Katalog.xml"
     };
+
+    public static SaveFileDialog SaveLvCatalog(bool supplementsOnly) => new()
+    {
+        Title = (supplementsOnly ? "LV-Ergänzungen" : "Vollständigen LV-Katalog") + " als neue X82-Datei speichern (ohne Mengen)",
+        Filter = Filter("GAEB DA82/3.3", ".x82"), FilterIndex = 1,
+        DefaultExt = ".x82", AddExtension = true, CheckFileExists = false, CreateTestFile = false,
+        CreatePrompt = false, OverwritePrompt = false, CheckPathExists = true,
+        FileName = supplementsOnly ? "LV-Ergaenzungen.x82" : "LV-Katalog-vollstaendig.x82"
+    };
 }

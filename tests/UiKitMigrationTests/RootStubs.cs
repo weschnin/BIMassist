@@ -4,7 +4,7 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using BIMassist.UI.Services;
-namespace BIMassist { public sealed class MainViewModel { } public sealed class Baugruppe { } }
+namespace BIMassist { public sealed class MainViewModel { } }
 namespace BIMassist.Views { public partial class BoreholeManagerWindow : Window {
     public BoreholeManagerWindow() { InitializeComponent(); ThemeService.Apply(this); }
     private void HolesGrid_RowEditEnding(object sender, EventArgs e) { }

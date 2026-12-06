@@ -10,6 +10,9 @@ internal sealed class MappingTreeNode(string key, string kind, string label, Map
     public string Label { get; } = label;
     public MappingRule? Rule { get; } = rule;
     public MappingPosition? Position { get; } = position;
+    public string? BgkKey { get; init; } = rule?.BgkKey;
+    public string? TypeNumber { get; init; } = rule?.TypeNumber;
+    public (string Key, string? Bgk, string? Type) Identity => (Key, BgkKey, TypeNumber);
     public bool IsLvSupplement { get; init; }
     public List<MappingTreeNode> Children { get; } = [];
 }
@@ -24,10 +27,11 @@ internal static class MappingTreeModel
             .ToDictionary(entry => entry.Key, StringComparer.Ordinal);
         var nodes = entries.Values.ToDictionary(bgk => bgk.Key, bgk =>
         {
-            var bgkNode = new MappingTreeNode("bgk:" + bgk.Key, "BGK", bgk.Key + " " + bgk.Description);
+            var bgkNode = new MappingTreeNode("bgk:" + bgk.Key, "BGK", bgk.Key + " " + bgk.Description) { BgkKey = bgk.Key };
             foreach (var type in bgk.Types.OrderBy(type => type.Number, StringComparer.Ordinal))
             {
-                var typeNode = new MappingTreeNode(bgkNode.Key + "/typ:" + type.Number, "Typ", "Typ " + type.Number + " — " + type.Description);
+                var typeNode = new MappingTreeNode(bgkNode.Key + "/typ:" + type.Number, "Typ", "Typ " + type.Number + " — " + type.Description)
+                    { BgkKey = bgk.Key, TypeNumber = type.Number };
                 bgkNode.Children.Add(typeNode);
                 foreach (var rule in template.Mappings.Where(rule => rule.BgkKey == bgk.Key && rule.TypeNumber == type.Number))
                 {

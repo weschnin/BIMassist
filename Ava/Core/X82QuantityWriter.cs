@@ -4,11 +4,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
+using System.Xml.Schema;
 
 namespace BIMassist.Ava.Core;
 
-/// <summary>Creates a measured-only DA82 LV from the immutable source snapshot with cumulative position quantities.</summary>
-public static class X82QuantityWriter
+/// <summary>Creates DA82 exports from the verified, immutable source snapshot.</summary>
+public static partial class X82QuantityWriter
 {
     private static readonly XNamespace Ns = "http://www.gaeb.de/GAEB_DA_XML/DA82/3.3";
 
@@ -17,12 +18,7 @@ public static class X82QuantityWriter
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(rows);
         if (rows.Count == 0) throw new InvalidDataException("Keine Mengenzeilen für den X82-Export vorhanden.");
-        var source = template.LvCatalog.Source ?? throw new InvalidDataException("Die LV-Quelle fehlt.");
-        var bytes = LoadSnapshot(source);
-        using var input = new MemoryStream(bytes, false);
-        using var reader = XmlReader.Create(input, SafeSettings());
-        var document = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
-        VerifyCatalogSnapshot(source, template.LvCatalog.Entries, bytes);
+        var document = ReadVerifiedCatalog(template);
 
         var supplementEntries = X31Writer.PlaceMeasuredSupplements(document, template, rows);
         var catalog = template.LvCatalog.Entries.Concat(supplementEntries).ToDictionary(entry => entry.Id, StringComparer.Ordinal);
@@ -142,12 +138,115 @@ public static class X82QuantityWriter
             }
         }
         SetExporterInfo(document.Root!);
+        var result = WriteDocument(document);
+        ValidateSerializedResult(result, totals, catalog, includeRebDetails);
+        return result;
+    }
+
+    /// <summary>Exports the full LV or only project supplement positions, without quantities in either output.</summary>
+    public static string SerializeCatalog(AvaTemplate template, bool supplementsOnly)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        var document = ReadVerifiedCatalog(template);
+        var supplements = template.LvSupplements ?? [];
+        if (supplementsOnly && supplements.Count == 0)
+            throw new InvalidDataException("Keine LV-Ergänzungspositionen für den X82-Export vorhanden.");
+
+        // Insert against the original anchors first, then remove the master items in the subset.
+        var inserted = X31Writer.PlaceSupplements(document, template, supplements, includeEmptyProjectTitles: !supplementsOnly);
+        if (supplementsOnly)
+        {
+            var ids = inserted.Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
+            var before = CatalogIds(document);
+            document.Descendants(Ns + "Item").Where(item => !ids.Contains(RequiredAttribute(item, "ID"))).Remove();
+            document.Descendants(Ns + "BoQBody").Concat(document.Descendants(Ns + "Itemlist"))
+                .Elements().Where(element => element.Name.Namespace == Ns
+                    && element.Name.LocalName is "MarkupItem" or "Remark" or "PerfDescr").Remove();
+            PruneEmptyContainers(document.Root!);
+            before.ExceptWith(CatalogIds(document));
+            PruneCatalogReferences(document, before);
+        }
+
+        RemoveCatalogQuantities(document);
+        SetExporterInfo(document.Root!);
+        var result = WriteDocument(document);
+        if (Encoding.UTF8.GetByteCount(result) > CatalogReaders.MaxBytes)
+            throw new InvalidDataException("Der X82-Katalog überschreitet die Importgrenze von 32 MiB.");
+        using var input = new StringReader(result);
+        using var reader = XmlReader.Create(input, SafeSettings());
+        var serialized = XDocument.Load(reader);
+        var errors = new List<string>();
+        serialized.Validate(CatalogSchema.Value, (_, args) => errors.Add(args.Message));
+        if (errors.Count != 0)
+            throw new InvalidDataException("Ungültiger GAEB DA82/3.3-Katalog: " + string.Join("; ", errors.Take(5)));
+        return result;
+    }
+
+    // These are the elements whose ID attribute is xs:ID in the pinned DA82 schema.
+    // In particular, Description, TextComplement and QtyDetermInfo IDs are not reference targets.
+    private static HashSet<string> CatalogIds(XDocument document) => document.Descendants()
+        .Where(element => element.Name.Namespace == Ns && element.Name.LocalName is
+            "BoQ" or "BoQCtgy" or "Item" or "MarkupItem" or "Remark" or "PerfDescr" or "LotGrp")
+        .Attributes("ID").Select(attribute => XmlId(attribute.Value))
+        .ToHashSet(StringComparer.Ordinal);
+
+    // xs:ID and xs:IDREF collapse XML whitespace. Compare the normalized tokens
+    // without modifying the original spelling of references retained in the output.
+    private static string XmlId(string value) => value.Trim(' ', '\t', '\r', '\n');
+
+    private static void PruneCatalogReferences(XDocument document, HashSet<string> removed)
+    {
+        bool WasRemoved(XElement reference) => (string?)reference.Attribute("IDRef") is { } id && removed.Contains(XmlId(id));
+        document.Descendants(Ns + "LotGrp").Elements(Ns + "RefLotNo").Where(WasRemoved).Remove();
+        foreach (var wageChange in document.Descendants(Ns + "WgChange").ToArray())
+        {
+            // In tgWgChange, each rate follows its group of one or more references.
+            bool hasReferenceInGroup = false;
+            foreach (var element in wageChange.Elements().ToArray())
+            {
+                if (element.Name == Ns + "WgChangeRate")
+                {
+                    if (!hasReferenceInGroup) element.Remove();
+                    hasReferenceInGroup = false;
+                }
+                else if (WasRemoved(element)) element.Remove();
+                else if (element.Attribute("IDRef") != null) hasReferenceInGroup = true;
+            }
+            if (!wageChange.Elements().Attributes("IDRef").Any()) wageChange.Remove();
+        }
+    }
+
+    /// <summary>Saves a verified quantity-free catalog only to a new file.</summary>
+    public static void SaveCatalog(string path, AvaTemplate template, bool supplementsOnly, IEnumerable<string?>? protectedPaths = null)
+    {
+        var content = SerializeCatalog(template, supplementsOnly);
+        SaveDocument(path, content, template.LvCatalog.Source, destination: null, protectedPaths);
+    }
+
+    private static void RemoveCatalogQuantities(XDocument document)
+    {
+        // DA82's SubDescr groups optional QU with required Qty. Never drop or alter an LV unit just to pass the schema.
+        foreach (var subDescription in document.Descendants(Ns + "SubDescr"))
+        {
+            if (subDescription.Element(Ns + "Qty") == null || subDescription.Element(Ns + "QU") == null) continue;
+            var item = subDescription.Ancestors(Ns + "Item").First();
+            throw new InvalidDataException($"Position „{RequiredAttribute(item, "ID")}“ enthält eine Unterbeschreibung mit eigener Mengeneinheit. DA82 erlaubt diese Einheit nicht ohne Menge; der Export würde die Einheit verlieren.");
+        }
+
+        // Remove optional amount groups, but preserve quantity flags, references, units, prices and rates.
+        document.Descendants().Where(element => element.Name.Namespace == Ns && (element.Name.LocalName is
+            "Qty" or "QtySplit" or "PredQty" or "BillQty" or "QtyDeterm" or "QtyDetermInfo" or "Totals"
+            or "ITMarkup" or "IT" or "SubQty"
+            || element.Name.LocalName == "Quantity" && element.Parent?.Name == Ns + "CtlgAssign"
+                && (string?)element.Attribute("Type") != "Pct")).Remove();
+    }
+
+    private static string WriteDocument(XDocument document)
+    {
         using var output = new MemoryStream();
         using (var writer = XmlWriter.Create(output, new XmlWriterSettings { Encoding = new UTF8Encoding(false, true), Indent = true, NewLineHandling = NewLineHandling.Entitize }))
             document.Save(writer);
-        var result = new UTF8Encoding(false, true).GetString(output.ToArray());
-        ValidateSerializedResult(result, totals, catalog, includeRebDetails);
-        return result;
+        return new UTF8Encoding(false, true).GetString(output.ToArray());
     }
 
     public static void Save(string path, AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows,
@@ -158,12 +257,17 @@ public static class X82QuantityWriter
     {
         ArgumentNullException.ThrowIfNull(template);
         var content = Serialize(template, rows, includeRebDetails);
+        SaveDocument(path, content, template.LvCatalog.Source, destination, protectedPaths: null);
+    }
+
+    private static void SaveDocument(string path, string content, SourceStamp? source, AvaExportDestination? destination,
+        IEnumerable<string?>? protectedPaths)
+    {
         var bytes = new UTF8Encoding(false, true).GetBytes(content);
-        var source = template.LvCatalog.Source;
-        var protectedPaths = AvaExportDestination.UserSettingsPaths()
+        var paths = AvaExportDestination.UserSettingsPaths().Concat(protectedPaths ?? [])
             .Concat(source != null && Path.IsPathFullyQualified(source.FileName) ? [source.FileName] : [])
             .ToArray();
-        (destination ?? AvaExportDestination.NewFile(path, protectedPaths)).SavePrepared(path, output =>
+        (destination ?? AvaExportDestination.NewFile(path, paths)).SavePrepared(path, output =>
         {
             output.Write(bytes);
             output.Flush();
@@ -171,7 +275,18 @@ public static class X82QuantityWriter
             var saved = new byte[bytes.Length];
             output.ReadExactly(saved);
             if (!bytes.AsSpan().SequenceEqual(saved)) throw new IOException("Die gespeicherte X82-Datei stimmt nicht mit der geprüften Ausgabe überein.");
-        }, protectedPaths, source);
+        }, paths, source);
+    }
+
+    private static XDocument ReadVerifiedCatalog(AvaTemplate template)
+    {
+        var source = template.LvCatalog.Source ?? throw new InvalidDataException("Die LV-Quelle fehlt.");
+        var bytes = LoadSnapshot(source);
+        using var input = new MemoryStream(bytes, false);
+        using var reader = XmlReader.Create(input, SafeSettings());
+        var document = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
+        VerifyCatalogSnapshot(source, template.LvCatalog.Entries, bytes);
+        return document;
     }
 
     private static byte[] LoadSnapshot(SourceStamp source)
@@ -193,7 +308,7 @@ public static class X82QuantityWriter
         var imported = read.Entries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
         foreach (var entry in entries)
         {
-            if (!imported.TryGetValue(entry.Id, out var actual) || actual.BoqId != entry.BoqId || actual.Ordinal != entry.Ordinal
+            if (!imported.Remove(entry.Id, out var actual) || actual.BoqId != entry.BoqId || actual.Ordinal != entry.Ordinal
                 || !actual.NumberParts.SequenceEqual(entry.NumberParts, StringComparer.Ordinal)
                 || actual.Text != entry.Text || actual.Description != entry.Description || actual.Unit != entry.Unit)
                 throw new InvalidDataException("Die AVA-LV-Position „" + entry.Ordinal + "“ weicht vom unveränderten X82-Quellsnapshot ab.");

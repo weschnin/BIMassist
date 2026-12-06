@@ -178,6 +178,9 @@ internal static class DataChromeSpecs
                 Check(presenter.RecognizesAccessKey && Equals(presenter.Content, first.Header), "Tab header keeps content/access-key contract");
                 Check(firstContent.IsVisible && !secondContent.IsVisible && ReferenceEquals(tabs.SelectedContent, firstContent),
                     "Native selected-content presenter retains the correct page");
+                var page = Part<ContentPresenter>(tabs, "PART_SelectedContentHost");
+                Check(page.VerticalAlignment == VerticalAlignment.Stretch && page.HorizontalAlignment == HorizontalAlignment.Stretch,
+                    "Centering tab labels must not center the content page");
                 ColorIs(surface.Background, Token(window, "Brush.AccentSubtle"), $"Selected tab surface / {theme} / {placement}");
                 ColorIs(first.Foreground, Token(window, "Brush.TextPrimary"), "Selected tab contrast token");
                 PixelIs(tabs, surface, surface.ActualWidth - 8, surface.ActualHeight / 2,
