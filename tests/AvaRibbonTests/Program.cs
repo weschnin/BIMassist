@@ -165,9 +165,15 @@ if (!ava.Success || info <= ava.Index) throw new Exception("AVA group must prece
 int nextGroup = ribbon.IndexOf("new PushButtonData(\"Metadaten\"", ava.Index, StringComparison.Ordinal);
 if (nextGroup <= ava.Index || nextGroup >= info) throw new Exception("Metadata ribbon group boundary was not found.");
 string segment = ribbon[ava.Index..nextGroup];
+var avaLabels = Regex.Matches(segment, "new PushButtonData\\(\"[^\"]+\",\\s*\"([^\"]+)\"")
+    .Select(match => match.Groups[1].Value).ToArray();
+Check(avaLabels.SequenceEqual(["AVA-Vorlage verwalten", "Mengenermittlung"]),
+    "BGK/GAEB must contain exactly AVA-Vorlage verwalten and Mengenermittlung. Actual: " + string.Join(", ", avaLabels));
+Check(!ribbon.Contains("GetBGKManagerDockablePaneID") && !ribbon.Contains("BGKManagerPaneProvider")
+    && ribbon.Contains("GetMetadataDockablePaneID"), "The BGK pane must not be registered or managed; metadata docking must remain.");
 if (segment.Contains("BIMassist.Commands.AvaLvViewerCommand", StringComparison.Ordinal)
     || segment.Contains("BIMassist.Commands.BgkTransferFromReferenceCommand", StringComparison.Ordinal))
-    throw new Exception("File viewers belong in Mengenermittlung and reference transfer belongs in BGK-Manager, not separate ribbon entries.");
+    throw new Exception("File viewers belong in Mengenermittlung and reference transfer belongs in the AVA BGK catalog, not separate ribbon entries.");
 string viewerCommand = File.ReadAllText(Path.Combine(root, "Commands", "AvaLvViewerCommand.cs"));
 if (!viewerCommand.Contains("TransactionMode.ReadOnly", StringComparison.Ordinal)
     || !viewerCommand.Contains("new FileOpenDialog(\"GAEB-LV (*.x82)", StringComparison.Ordinal)
@@ -175,12 +181,11 @@ if (!viewerCommand.Contains("TransactionMode.ReadOnly", StringComparison.Ordinal
     throw new Exception("The LV viewer command must open a selected X82 through the read-only Revit file dialog.");
 if (!segment.Contains("Image = GetImageSource(\"label_16px.png\")", StringComparison.Ordinal)
     || !segment.Contains("LargeImage = GetImageSource(\"label_24px.png\")", StringComparison.Ordinal)
-    || segment.IndexOf("Image = GetImageSource", StringComparison.Ordinal) > segment.IndexOf("new PushButtonData(\"BGK-Manager\"", StringComparison.Ordinal)
-    || segment.IndexOf("LargeImage = GetImageSource", StringComparison.Ordinal) > segment.IndexOf("new PushButtonData(\"BGK-Manager\"", StringComparison.Ordinal)
-    || !segment.Contains("new PushButtonData(\"BGK-Manager\", \"BGK-Manager\"", StringComparison.Ordinal)
+    || segment.IndexOf("Image = GetImageSource", StringComparison.Ordinal) > segment.IndexOf("new PushButtonData(", StringComparison.Ordinal)
+    || segment.IndexOf("LargeImage = GetImageSource", StringComparison.Ordinal) > segment.IndexOf("new PushButtonData(", StringComparison.Ordinal)
     || !segment.Contains("BIMassist.Commands.AvaTemplateCommand", StringComparison.Ordinal)
     || !segment.Contains("BIMassist.Commands.AvaQuantityTakeoffCommand", StringComparison.Ordinal)
-    || !segment.Contains("Vorlagen verwalten", StringComparison.Ordinal))
+    || !segment.Contains("AVA-Vorlage verwalten", StringComparison.Ordinal))
     throw new Exception("BGK/GAEB group must carry the former BGK icon while its commands remain icon-free.");
 int takeoff = segment.IndexOf("new PushButtonData(\"AVA Mengenermittlung\", \"Mengenermittlung\"", StringComparison.Ordinal);
 int review = segment.IndexOf("new PushButtonData(\"AVA Mengenermittlung kontrollieren oder prüfen\"", StringComparison.Ordinal);

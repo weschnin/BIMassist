@@ -8,7 +8,6 @@ using BIMassist.Helpers;
 using BIMassist.ViewModels;
 using System;
 using BIMassist.Views;
-using System.IO;
 using System.Reflection;
 using System.Linq;
 using System.Windows;
@@ -21,9 +20,7 @@ namespace BIMassist
     {
 
         public static MetadataUserControl MetadataCtrl;
-        public static Hauptfenster BGKManagerCtrl;
         bool MetadataCtrlPane = false;
-        bool BGKManagerCtrlPane = false;
         private bool _isShuttingDown;
 
         internal static App _app = null;
@@ -31,8 +28,7 @@ namespace BIMassist
         {
             get { return _app; }
         }
-        // keep track of last active document path to detect project/document switches
-        private string _lastActiveDocumentPath = null;
+
         private string _lastMetadataDocumentKey = null;
         public Result OnStartup(UIControlledApplication a)
         {
@@ -55,9 +51,6 @@ namespace BIMassist
                 // requests it during registration.
                 a.RegisterDockablePane(new DockablePaneId(GuidCollection.GetMetadataDockablePaneID()),
                     "Metadaten", new MetadataPaneProvider());
-
-                a.RegisterDockablePane(new DockablePaneId(GuidCollection.GetBGKManagerDockablePaneID()),
-                    "BGK-Manager", new BGKManagerPaneProvider());
             }
             catch
             {
@@ -74,11 +67,8 @@ namespace BIMassist
                     Image = GetImageSource("label_16px.png"),
                     LargeImage = GetImageSource("label_24px.png"),
                 }) as PulldownButton ?? throw new InvalidOperationException("Die BGK-Gruppe konnte nicht angelegt werden.");
-                bgkGroup.AddPushButton(new PushButtonData("BGK-Manager", "BGK-Manager", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.BGKManagerCommandStartup")
-                { ToolTip = "BGK-Manager öffnen", LongDescription = "Öffnet das BGK-Manager Fenster" });
-
-                bgkGroup.AddPushButton(new PushButtonData("AVA Vorlagen", "AVA-Vorlagen verwalten", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.AvaTemplateCommand")
-                { ToolTip = "AVA-Vorlagen verwalten", LongDescription = "Bearbeitet portable AVA-Vorlagen und Prüfvorschriften." });
+                bgkGroup.AddPushButton(new PushButtonData("AVA Vorlagen", "AVA-Vorlage verwalten", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.AvaTemplateCommand")
+                { ToolTip = "AVA-Vorlage verwalten", LongDescription = "Bearbeitet portable AVA-Vorlagen und bietet die Modellaktionen im BGK-Katalog." });
 
                 bgkGroup.AddPushButton(new PushButtonData("AVA Mengenermittlung", "Mengenermittlung", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.AvaQuantityTakeoffCommand")
                 { ToolTip = "Mengenermittlung öffnen, prüfen und nach X31 oder X82 exportieren" });
@@ -343,25 +333,7 @@ namespace BIMassist
             {
                 a.ViewActivated -= new EventHandler<ViewActivatedEventArgs>(viewActivated);
             }
-
             catch { }
-
-            try
-            {
-                if (BGKManagerPaneProvider.BGKManagerCtrlInstance?.DataContext is MainViewModel mv
-                    && mv.changed)
-                {
-                    var settingsPath = Properties.Settings.Default.PfadBGKDatei;
-                    if (!string.IsNullOrWhiteSpace(settingsPath))
-                    {
-                        mv.TrySaveDataSilently(settingsPath);
-                    }
-
-                    mv.changed = false;
-                }
-            }
-            catch { }
-
             try
             {
                 DisposeMetadataViewModel();
@@ -383,13 +355,6 @@ namespace BIMassist
             try
             {
                 CloseModelessWindows();
-            }
-            catch { }
-
-            try
-            {
-                if (BGKManagerPaneProvider.BGKManagerCtrlInstance?.DataContext is MainViewModel bgkVm)
-                    bgkVm.DisposeEvents();
             }
             catch { }
 
@@ -437,118 +402,7 @@ namespace BIMassist
                     }
                 }
 
-                 if (BGKManagerPaneProvider.BGKManagerCtrlInstance != null)
-                {
-                    // Detect project/document switch: prompt to save BGK changes if any
-                    try
-                    {
-                        var doc = uiapp.ActiveUIDocument.Document;
-                        var currentPath = !string.IsNullOrWhiteSpace(doc?.PathName) ? doc.PathName : doc?.Title ?? string.Empty;
-                        if (!string.IsNullOrWhiteSpace(_lastActiveDocumentPath)
-                            && !_lastActiveDocumentPath.Equals(currentPath, System.StringComparison.OrdinalIgnoreCase))
-                        {
-                            var pane = BGKManagerPaneProvider.BGKManagerCtrlInstance;
-                            if (pane != null && pane.DataContext is MainViewModel mv && mv.changed)
-                            {
-                                // Only prompt if data were actually loaded previously
-                                if (!string.IsNullOrWhiteSpace(mv.EigeneDaten) && File.Exists(mv.EigeneDaten))
-                                {
-                                    var td2 = new Autodesk.Revit.UI.TaskDialog("Änderungen speichern") { MainInstruction = "Die BGK-Daten wurden verändert. Sollen diese vor dem Projektwechsel gespeichert werden?" };
-                                    td2.CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No;
-                                    var td2Res = td2.Show();
-                                    if (td2Res == TaskDialogResult.Yes)
-                                    {
-                                        var settingsPath = Properties.Settings.Default.PfadBGKDatei;
-                                        if (!string.IsNullOrWhiteSpace(settingsPath))
-                                        {
-                                            try
-                                            {
-                                                mv.EigeneDaten = settingsPath;
-                                                var dir = Path.GetDirectoryName(settingsPath);
-                                                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                                                if (!File.Exists(settingsPath)) File.WriteAllText(settingsPath, string.Empty);
-                                                mv.SaveData();
-                                            }
-                                            catch
-                                            {
-                                                mv.SaveData("true");
-                                            }
-                                        }
-                                        else
-                                        {
-                                            mv.SaveData("true");
-                                        }
-                                    }
-                                    else
-                                    {
-                                        // User chose not to save: discard changes by re-loading configured data file
-                                        var settingsPath = Properties.Settings.Default.PfadBGKDatei;
-                                        try
-                                        {
-                                            if (!string.IsNullOrWhiteSpace(settingsPath) && File.Exists(settingsPath))
-                                            {
-                                                mv.LoadDataFromPath(settingsPath);
-                                            }
-                                        }
-                                        catch { }
-                                    }
-                                    // Either saved or user chose not to save; don't ask again for this switch.
-                                    mv.changed = false;
-                                }
-                            }
-                        }
-                        _lastActiveDocumentPath = currentPath;
-                    }
-                    catch { }
-
-                    // Initialize Hauptfenster with MainViewModel via IInitData if not already initialized
-                    try
-                    {
-                        BGKManagerPaneProvider.BGKManagerCtrlInstance.InitDataContext(uiapp, null);
-                    }
-                    catch
-                    {
-                        // If InitDataContext isn't available or fails, set DataContext as fallback
-                        if (BGKManagerPaneProvider.BGKManagerCtrlInstance.DataContext == null)
-                            BGKManagerPaneProvider.BGKManagerCtrlInstance.DataContext = new MainViewModel(uiapp);
-                    }
-
-                    // Ensure BGK data file (XML) from settings is loaded after project/document switch.
-                    try
-                    {
-                        // If the pane uses MainViewModel, prefer existing setting PfadBGKDatei if MainViewModel has no EigeneDaten
-                        if (BGKManagerPaneProvider.BGKManagerCtrlInstance.DataContext is MainViewModel mv)
-                        {
-                            var settingsPath = Properties.Settings.Default.PfadBGKDatei;
-                            // If MainViewModel has no file set but PfadBGKDatei exists, apply it and load
-                            if ((string.IsNullOrWhiteSpace(mv.EigeneDaten) || !File.Exists(mv.EigeneDaten))
-                                && !string.IsNullOrWhiteSpace(settingsPath) && File.Exists(settingsPath))
-                            {
-                                mv.LoadDataFromPath(settingsPath);
-                            }
-
-                            // Also if MainViewModel already has EigeneDaten but file missing and PfadBGKDatei points to a valid file, try that
-                            if (!string.IsNullOrWhiteSpace(settingsPath) && File.Exists(settingsPath)
-                                && (string.IsNullOrWhiteSpace(mv.EigeneDaten) || !File.Exists(mv.EigeneDaten)))
-                            {
-                                mv.LoadDataFromPath(settingsPath);
-                            }
-                        }
-                    }
-                    catch
-                    {
-                        // ignore loading errors here
-                    }
-                }
-
-                DockablePane dp = uiapp.GetDockablePane(new DockablePaneId(GuidCollection.GetBGKManagerDockablePaneID()));
-                if (!BGKManagerCtrlPane && dp.IsShown())
-                {
-                    dp.Hide();
-                    BGKManagerCtrlPane = true;
-                }
-
-                dp = uiapp.GetDockablePane(new DockablePaneId(GuidCollection.GetMetadataDockablePaneID()));
+                DockablePane dp = uiapp.GetDockablePane(new DockablePaneId(GuidCollection.GetMetadataDockablePaneID()));
                 if (!MetadataCtrlPane && dp.IsShown())
                 {
                     dp.Hide();
@@ -587,7 +441,7 @@ namespace BIMassist
             {
                 foreach (Window window in windows.OfType<Window>().ToList())
                 {
-                    if (window is SnapshotManagerWindow || window is Einstellungen || window is ElementCoordinatesWindow
+                    if (window is SnapshotManagerWindow || window is ElementCoordinatesWindow
                         || window is AvaQuantityRunWindow || window is X31FileViewerWindow || window is LvX82ViewerWindow || window is Info)
                     {
                         try { window.Close(); } catch { }

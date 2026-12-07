@@ -1,6 +1,8 @@
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Windows;
+using System.Windows.Documents;
 using System.Xml;
 using System.Xml.Linq;
 using BIMassist.Ava.Core;
@@ -81,5 +83,38 @@ internal static class LvPositionDisplay
         }
         foreach (var node in element.Nodes()) Read(node);
         return text.ToString().Trim('\r', '\n');
+    }
+}
+
+/// <summary>Selectable, plain source text below the bold OZ / Kurztext / Einheit heading.</summary>
+internal sealed class LvPositionDetail : System.Windows.Controls.RichTextBox
+{
+    internal LvPositionDetail(double height)
+    {
+        IsReadOnly = true;
+        Height = height;
+        Margin = new Thickness(0, 12, 0, 0);
+        Document.PagePadding = new Thickness(6);
+        VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto;
+        SetResourceReference(BackgroundProperty, "Brush.Surface");
+        SetResourceReference(BorderBrushProperty, "Brush.Border");
+        SetResourceReference(ForegroundProperty, "Brush.TextPrimary");
+        SetResourceReference(SelectionBrushProperty, "Brush.Accent");
+    }
+
+    internal void ShowPosition(Catalog<LvEntry> catalog, LvEntry? entry)
+    {
+        Document.Blocks.Clear();
+        Visibility = entry == null ? Visibility.Collapsed : Visibility.Visible;
+        if (entry == null) return;
+        var paragraph = new Paragraph { Margin = new Thickness(0), FontWeight = FontWeights.Normal };
+        paragraph.Inlines.Add(new Run(LvPositionDisplay.Heading(entry)) { FontWeight = FontWeights.Bold });
+        foreach (var line in ("\n" + LvPositionDisplay.LongText(catalog, entry)).ReplaceLineEndings("\n").Split('\n'))
+        {
+            paragraph.Inlines.Add(new LineBreak());
+            if (line.Length > 0) paragraph.Inlines.Add(new Run(line));
+        }
+        Document.Blocks.Add(paragraph);
+        ScrollToHome();
     }
 }

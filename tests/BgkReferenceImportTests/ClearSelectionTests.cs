@@ -13,6 +13,7 @@ internal static class ClearSelectionTests
         RequiresCheckedCommitAndReadback();
         RetainsUnsettledTransaction();
         DiscardsRejectedOrClosedRequests();
+        SharedEditorCallbackClearsWithNoAdditionalEvent();
     }
 
     private static void ClearsOnlyConfirmedTypes()
@@ -152,6 +153,27 @@ internal static class ClearSelectionTests
         ExternalEvent.NextRaise = ExternalEventRequest.Accepted; f.Queue(); f.Session.Close();
         Check(f.Event.Disposed && f.App.IdlingSubscribers == 0 && f.Doc.LastTransaction == null, "Closed session must discard pending work and detach");
         Console.WriteLine("PASS BGK clear: denied events and session shutdown are safe");
+    }
+
+    private static void SharedEditorCallbackClearsWithNoAdditionalEvent()
+    {
+        using var f = new Fixture();
+        f.Select(11);
+        var editorSession = new BgkClearSelectionSession(f.App, f.Messages.Add, ownExternalEvent: false);
+        TaskDialog.OnShow = _ => editorSession.Close(inApiContext: false);
+        editorSession.RunInContext(f.App, f.Doc, f.UiDoc.Selection.GetElementIds());
+        Check(f.Doc.LastTransaction == null, "Closing the editor during consent must abort the direct clear path");
+        f.App.Idle();
+        Check(f.App.IdlingSubscribers == 1, "Closed direct clear session retained its recovery callback");
+        TaskDialog.OnShow = null;
+        editorSession = new BgkClearSelectionSession(f.App, f.Messages.Add, ownExternalEvent: false);
+        editorSession.RunInContext(f.App, f.Doc, f.UiDoc.Selection.GetElementIds());
+        Check(ReferenceEquals(ExternalEvent.Last, f.Event) && f.Type.Bgk!.Value == "" && f.Second.Bgk!.Value == "002 BGK"
+            && f.Messages.Last().Contains("gelöscht und geprüft"), "The direct editor path must reuse the checked write, not create another native event");
+        editorSession.Close(inApiContext: false);
+        f.App.Idle();
+        Check(f.App.IdlingSubscribers == 1, "Direct clear teardown must unsubscribe in API context");
+        Console.WriteLine("PASS AVA BGK clear: shared callback, checked model scope and guarded close");
     }
 
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }

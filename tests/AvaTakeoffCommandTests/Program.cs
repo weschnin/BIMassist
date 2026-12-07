@@ -14,7 +14,7 @@ var info = app.IndexOf("new PushButtonData(\"BIMassist Info\"", StringComparison
 Check(ava >= 0 && info > ava && app[ava..info].Contains("BIMassist.Commands.AvaQuantityTakeoffCommand")
     && !app[ava..info].Contains("BIMassist.Commands.BgkTransferFromReferenceCommand")
     && !app[ava..info].Contains("BIMassist.Commands.AvaLvViewerCommand")
-    && app[ava..info].Contains("BIMassist.Commands.BGKManagerCommandStartup")
+    && !app.Contains("BIMassist.Commands.BGKManagerCommandStartup")
     && !app.Contains("new PulldownButtonData(\"BGK\"", StringComparison.Ordinal), "AVA functions are not grouped under AVA or the obsolete BGK group remains");
 var source = File.ReadAllText(Path.Combine(root, "Commands", "AvaQuantityTakeoffCommand.cs"));
 Check(!source.Contains("AvaGroupingDialog") && !source.Contains("AvaTakeoffOptionsWindow"),

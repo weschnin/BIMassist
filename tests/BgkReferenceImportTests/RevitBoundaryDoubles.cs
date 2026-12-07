@@ -54,7 +54,7 @@ public sealed class Document
     public object Identity = new();
     private bool valid = true;
     public bool IsValidObject { get { ApiContext.Require(); return valid; } set { valid = value; } }
-    public bool IsFamilyDocument, IsReadOnly, IsModifiable;
+    public bool IsFamilyDocument, IsReadOnly, IsModifiable, IsLinked;
     public readonly List<FamilySymbol> Symbols = [];
     public readonly List<ElementType> SystemTypes = [];
     public readonly List<Element> Instances = [];

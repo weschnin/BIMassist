@@ -31,6 +31,7 @@ namespace BIMassist
         private BgkAssignRequest _req;
 
         public Action<string> Report { get; set; }
+        internal Func<bool>? CanContinue { get; set; }
 
         public bool TrySetRequest(BgkAssignRequest req)
         {
@@ -44,7 +45,7 @@ namespace BIMassist
             if (ReferenceEquals(_req, req)) _req = null;
         }
 
-        public string GetName() => "BGK Manager – Assign Parameters";
+        public string GetName() => "BIMassist – BGK zuweisen";
 
         public void Execute(UIApplication app)
         {
@@ -52,7 +53,7 @@ namespace BIMassist
 
             UIDocument uidoc = app.ActiveUIDocument;
             Document doc = uidoc?.Document;
-            if (doc == null || _req.TargetDocument == null || !_req.TargetDocument.IsValidObject
+            if (CanContinue?.Invoke() == false || doc == null || _req.TargetDocument == null || !_req.TargetDocument.IsValidObject
                 || !_req.TargetDocument.Equals(doc))
             {
                 Report?.Invoke("Das aktive Dokument wurde gewechselt. Keine BGK-Daten übertragen.");
@@ -79,6 +80,8 @@ namespace BIMassist
                                 "Elemente für BGK-Übertragung wählen und mit ENTER bestätigen")
                                 .Select(reference => reference.ElementId).Distinct().ToList();
                     }
+                    if (CanContinue?.Invoke() == false || !doc.IsValidObject || !doc.Equals(app.ActiveUIDocument?.Document))
+                        throw new InvalidOperationException("Das aktive Revit-Projekt hat sich während der Auswahl geändert.");
                     assigned = AssignInProjectSelection(doc, ids);
                 }
                 else throw new InvalidOperationException("BGK-Übertragung im aktuellen Dokumentmodus nicht möglich.");
@@ -89,7 +92,7 @@ namespace BIMassist
                 {
                     Report?.Invoke($"BGK-Daten auf {assigned} Element(e) übertragen.");
                     if (_req.BestaetigungBGKZUweisung)
-                        TaskDialog.Show("BGK Manager", $"Die Zuweisung auf {assigned} Element(e) wurde durchgeführt.");
+                        TaskDialog.Show("BGK zuweisen", $"Die Zuweisung auf {assigned} Element(e) wurde durchgeführt.");
                 }
             }
             catch (Autodesk.Revit.Exceptions.OperationCanceledException)

@@ -12,6 +12,7 @@ namespace BIMassist.Ava.Views;
 internal sealed class MappingEditorWindow : Window
 {
     private readonly AvaTemplate template;
+    private readonly AvaOwnedEditor childEditors;
     private readonly MappingRule draft;
     private readonly IReadOnlyList<string> manualUnitChoices;
     private readonly W.TreeView bgk = new();
@@ -31,6 +32,7 @@ internal sealed class MappingEditorWindow : Window
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
         this.template = template;
+        childEditors = new(this);
         this.manualUnitChoices = manualUnitChoices ?? UnitCatalog.AllUnits;
         draft = existing == null ? new() : TemplateJson.Copy(existing);
         selectedBgkKey = existing?.BgkKey ?? bgkKey ?? "";
@@ -43,11 +45,12 @@ internal sealed class MappingEditorWindow : Window
         var root = new W.DockPanel { Margin = new Thickness(16) };
         var buttons = new W.WrapPanel(); W.DockPanel.SetDock(buttons, W.Dock.Bottom); root.Children.Add(buttons);
         buttons.Children.Add(EditorUi.Button("Zuordnung übernehmen", () => EditorUi.Guard(this, () => {
+            if (childEditors.IsBusy) return;
             var candidate = BuildRule(); var copy = TemplateJson.Copy(template);
             copy.Mappings.RemoveAll(m => m.Id == candidate.Id); copy.Mappings.Add(candidate); TemplateEditor.EnsureValid(copy);
-            Result = candidate; DialogResult = true;
+            Result = candidate; Close();
         })));
-        buttons.Children.Add(EditorUi.Button("Abbrechen", () => DialogResult = false));
+        buttons.Children.Add(EditorUi.Button("Abbrechen", Close));
         if (existing == null)
         {
             var group = template.BgkCatalog.Entries.Single(entry => entry.Key == selectedBgkKey);
@@ -86,14 +89,16 @@ internal sealed class MappingEditorWindow : Window
         {
             var selected = conditions.SelectedItem as RuleCondition; if (edit && selected == null) return;
             int selectedIndex = edit ? draft.Conditions.IndexOf(selected!) : draft.Conditions.Count;
-            var dialog = new ConditionEditorWindow(template, edit ? selected : null,
+            childEditors.Show(() => new ConditionEditorWindow(template, edit ? selected : null,
                 selectedIndex == 0 ? ConditionJoin.And : edit ? selected!.JoinWithPrevious : ConditionJoin.And,
-                selectedIndex == 0, manualUnitChoices) { Owner = this };
-            if (dialog.ShowDialog() == true && dialog.Result is { } result)
+                selectedIndex == 0, manualUnitChoices), child => child.Result, result =>
             {
-                if (edit) draft.Conditions[selectedIndex] = result; else draft.Conditions.Add(result);
-                RefreshConditions(selectedIndex);
-            }
+                // Legacy conditions do not always have IDs. Use the actual draft row, not UI selection.
+                int index = edit ? draft.Conditions.FindIndex(row => ReferenceEquals(row, selected)) : draft.Conditions.Count;
+                if (index < 0) return;
+                if (edit) draft.Conditions[index] = result; else draft.Conditions.Add(result);
+                RefreshConditions(index);
+            });
         }
         void MoveCondition(int offset)
         {
@@ -148,8 +153,7 @@ internal sealed class MappingEditorWindow : Window
             var selected = positions.SelectedItem as PositionRow; if (edit && selected == null) return;
             var current = edit ? selected!.Position : null;
             var unavailable = draft.Positions.Where(p => p.Id != current?.Id).Select(p => p.LvItemId).ToHashSet(StringComparer.Ordinal);
-            var dialog = new PositionEditorWindow(template, current, unavailable) { Owner = this };
-            if (dialog.ShowDialog() == true && dialog.Result is { } result) UpsertPosition(result);
+            childEditors.Show(() => new PositionEditorWindow(template, current, unavailable), child => child.Result, UpsertPosition);
         }
         positionButtons.Children.Add(EditorUi.Button("Leistungsposition hinzufügen…", () => EditPosition(false)));
         positionButtons.Children.Add(EditorUi.Button("Position / Menge bearbeiten…", () => EditPosition(true)));
@@ -165,6 +169,9 @@ internal sealed class MappingEditorWindow : Window
         positions.Columns.Add(new W.DataGridTextColumn { Header = "OZ", Binding = new Binding("Ordinal"), Width = 130 });
         positions.Columns.Add(new W.DataGridTextColumn { Header = "Leistung", Binding = new Binding("Text"), Width = new W.DataGridLength(1, W.DataGridLengthUnitType.Star) });
         positions.Columns.Add(new W.DataGridTextColumn { Header = "Eigene Mengenvorschrift", Binding = new Binding("Quantity"), Width = 330 });
+        var positionDetail = new LvPositionDetail(150) { Visibility = Visibility.Collapsed };
+        positions.SelectionChanged += (_, _) => positionDetail.ShowPosition(template.LvCatalog, (positions.SelectedItem as PositionRow)?.Entry);
+        W.DockPanel.SetDock(positionDetail, W.Dock.Bottom); positionPanel.Children.Add(positionDetail);
         positionPanel.Children.Add(positions); RefreshPositions();
         if (existing?.Positions.Count > 0) positions.SelectedIndex = 0;
         tabs.Items.Add(new W.TabItem { Header = existing == null ? "2  Leistungspositionen / Mengen" : "3  Leistungspositionen / Mengen", Content = positionPanel });
@@ -223,7 +230,8 @@ internal sealed class MappingEditorWindow : Window
             var supplement = supplements.GetValueOrDefault(p.LvItemId);
             string text = lv?.Text ?? supplement?.Text ?? "";
             if (supplement != null) text += supplement.IsUnresolved ? " — Projekt-Ergänzung (nicht eingeordnet)" : " — Projekt-Ergänzung";
-            return new PositionRow(p, lv?.Ordinal ?? supplement?.ToEntry().Ordinal ?? p.LvItemId, text, p.Quantity?.ToString() ?? "Menge noch offen");
+            var entry = lv ?? supplement?.ToEntry();
+            return new PositionRow(p, entry?.Ordinal ?? p.LvItemId, text, p.Quantity?.ToString() ?? "Menge noch offen", entry);
         }).ToList();
     }
     internal MappingRule BuildRule()
@@ -280,7 +288,7 @@ internal sealed class MappingEditorWindow : Window
         }
         Apply(bgk);
     }
-    private sealed record PositionRow(MappingPosition Position, string Ordinal, string Text, string Quantity);
+    private sealed record PositionRow(MappingPosition Position, string Ordinal, string Text, string Quantity, LvEntry? Entry);
 }
 
 internal sealed class ConditionEditorWindow : Window
@@ -352,8 +360,8 @@ internal sealed class ConditionEditorWindow : Window
             if (errors.Count > 0) throw new InvalidDataException(string.Join("\n", errors));
             // Validate the operand on its own, then apply the connector for its actual place in the rule.
             c.JoinWithPrevious = isFirst ? ConditionJoin.And : EditorUi.Selected<ConditionJoin>(joinWithPrevious);
-            Result = c; DialogResult = true;
+            Result = c; Close();
         })));
-        buttons.Children.Add(EditorUi.Button("Abbrechen", () => DialogResult = false)); Content = root;
+        buttons.Children.Add(EditorUi.Button("Abbrechen", Close)); Content = root;
     }
 }

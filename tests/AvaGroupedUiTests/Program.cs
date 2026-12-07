@@ -17,6 +17,8 @@ internal static class Program
     {
         try
         {
+            TestModelessBgkCompletionLifetime();
+            TestModelessMappingCommit();
             if (args is ["--conditions"])
             {
                 TestSavedConditionUnit(new AvaTemplate());
@@ -198,7 +200,8 @@ internal static class Program
             Check(positionLvTree.Items.Cast<TreeViewItem>().Any(x => ((TextBlock)x.Header).Text.StartsWith("LV ", StringComparison.Ordinal)),
                 "Position editor does not display the LV hierarchy");
             Check(hierarchicalPosition.BuildPosition().LvItemId == "pieces", "Hierarchical LV view lost the selected position");
-            Check(Field<TextBox>(hierarchicalPosition, "lvDetail").Text.Contains("Flansch", StringComparison.Ordinal),
+            var lvDocument = Field<RichTextBox>(hierarchicalPosition, "lvDetail").Document;
+            Check(new System.Windows.Documents.TextRange(lvDocument.ContentStart, lvDocument.ContentEnd).Text.Contains("Flansch", StringComparison.Ordinal),
                 "Position editor does not show details for the selected LV position");
             var positionLvRoot = (TreeViewItem)positionLvTree.Items[0];
             var positionLvTitle = positionLvRoot.Items.Cast<TreeViewItem>().First(x => ((TextBlock)x.Header).Text == "01 Baustelleneinrichtung");
@@ -353,17 +356,17 @@ internal static class Program
                 var catalogTree = (TreeView)main.FindName("CatalogTree");
                 editorTabs.SelectedIndex = Array.FindIndex(headers, h => h!.Contains("BGK-Katalog", StringComparison.Ordinal)); Layout(main);
                 var bgkActions = ((DockPanel)editorTabs.SelectedContent).Children.OfType<WrapPanel>().SelectMany(panel => panel.Children.OfType<Button>()).Select(button => button.Content?.ToString()).ToArray();
-                Check(new[] { "BGK hinzufügen…", "BGK bearbeiten…", "BGK / Typ entfernen…", "BGK-Katalog in Revit BGK-Manager übertragen", "BGK-Katalog extern speichern" }.All(label => bgkActions.Contains(label))
+                Check(new[] { "BGK hinzufügen…", "BGK bearbeiten…", "BGK / Typ entfernen…" }.All(label => bgkActions.Contains(label))
                     && !bgkActions.Contains("BGK-Manager-XML exportieren…")
                     && !bgkActions.Contains("AVA-JSON-Vorlage mit BGK-Katalog exportieren…"),
-                    "BGK must provide independent manager transfer and external save; full JSON export belongs in the main toolbar");
+                    "BGK catalog CRUD should stay available; complete JSON export belongs in the main toolbar");
                 Check(((TreeViewItem)catalogTree.Items[0]).Items.Count == 1, "BGK catalog is not displayed as a hierarchy");
                 var bgkRoot = (TreeViewItem)catalogTree.Items[0]; var bgkType = (TreeViewItem)bgkRoot.Items[0];
-                Check(bgkRoot.IsExpanded && !bgkType.IsExpanded, "BGK catalog must initially expose its first level without expanding it");
+                Check(!bgkRoot.IsExpanded && !bgkType.IsExpanded, "BGK catalog must initially collapse every first-level branch");
                 bgkType.IsExpanded = false; ((Button)main.FindName("BgkCatalogExpandAll")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(bgkType.IsExpanded, "BGK expand-all did not expand types");
                 ((Button)main.FindName("BgkCatalogCollapseAll")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(bgkRoot.IsExpanded && !bgkType.IsExpanded, "BGK collapse-all did not restore the first-level view");
+                Check(!bgkRoot.IsExpanded && !bgkType.IsExpanded, "BGK collapse-all did not restore the first-level view");
                 editorTabs.SelectedIndex = Array.FindIndex(headers, h => h!.Contains("LV-Katalog", StringComparison.Ordinal)); Layout(main);
                                 var mainLvTree = (TreeView)main.FindName("LvCatalogTree");
                                                 var lvRoot = (TreeViewItem)mainLvTree.Items[0];
@@ -422,6 +425,204 @@ internal static class Program
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
     private static void Layout(Window w) { w.Measure(new Size(1200, 850)); w.Arrange(new Rect(0, 0, 1200, 850)); w.UpdateLayout(); }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr handle);
+
+    private static void TestModelessMappingCommit()
+    {
+        var (template, rule) = ConditionFixture();
+        template.LvCatalog.Entries[0] = template.LvCatalog.Entries[0] with { Description = "Erste Zeile\n\n  < 5 und vollständig" };
+        template.BgkCatalog.Entries.Add(new("90", "Zielgruppe", "", []));
+        template.BgkCatalog.Entries.Add(new("90-01", "Ziel-Untergruppe", "", [new("110", "Typ")]));
+        for (int i = 0; i < 50; i++)
+            template.Mappings.Add(new() { BgkKey = rule.BgkKey, TypeNumber = rule.TypeNumber, Positions = [new() { LvItemId = "position" }] });
+        var host = new Window { Width = 1000, Height = 750, ShowInTaskbar = false };
+        var window = new AvaTemplateWindow { Width = 900, Height = 620, ShowInTaskbar = false, PendingPrompt = () => MessageBoxResult.No };
+        var path = Path.Combine(Path.GetTempPath(), "ava-modeless-" + Guid.NewGuid() + ".json");
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        bool enteredNestedLoop = false;
+        timer.Tick += (_, _) =>
+        {
+            enteredNestedLoop = true;
+            timer.Stop();
+            foreach (Window child in window.OwnedWindows.Cast<Window>().ToArray()) child.Close();
+        };
+        try
+        {
+            TemplateJson.Save(path, template);
+            Check(window.OpenPath(path, import: true), "Could not open mapping lifecycle fixture");
+            var editor = Field<TemplateEditor>(window, "editor");
+            host.Show();
+            var hostHandle = new System.Windows.Interop.WindowInteropHelper(host).Handle;
+            new System.Windows.Interop.WindowInteropHelper(window).Owner = hostHandle;
+            window.Show();
+            var tabs = (TabControl)window.FindName("EditorTabs");
+            var tab = Tabs(window)[4]; tabs.SelectedItem = tab;
+            var tree = Field<TreeView>(window, "mappings");
+            FindMappingTreeItem(tree, "bgk:44").IsExpanded = true;
+            FindMappingTreeItem(tree, "bgk:44/typ:110").IsExpanded = true;
+            var destination = FindMappingTreeItem(tree, "bgk:90-01/typ:110");
+            FindMappingTreeItem(tree, "bgk:90").IsExpanded = true;
+            FindMappingTreeItem(tree, "bgk:90-01").IsExpanded = true;
+            destination.IsSelected = true;
+            Pump(window);
+
+            timer.Start();
+            ClickInTab(tab, "Zuordnung hinzufügen…");
+            timer.Stop();
+            Check(!enteredNestedLoop, "Add must return before its owned mapping editor closes");
+            var child = window.OwnedWindows.OfType<MappingEditorWindow>().Single();
+            Check(child.IsVisible && ReferenceEquals(child.Owner, window) && IsWindowEnabled(hostHandle), "Mapping editor disabled Revit's native owner or lost WPF ownership");
+            ClickInTab(tab, "Zuordnung hinzufügen…");
+            Check(window.OwnedWindows.Count == 1, "A second mapping editor overlapped the first");
+
+            // Change the selected root row and collapse the target while the child is open.
+            FindMappingTreeItem(tree, "bgk:44").IsSelected = true;
+            FindMappingTreeItem(tree, "bgk:90").IsExpanded = false;
+            Field<TextBox>(window, "bgkCatalogSearch").Text = "no matching BGK catalog entry";
+            tabs.SelectedIndex = 0;
+            var targetTab = Tabs(child)[1]; targetTab.IsSelected = true;
+            ClickInTab(targetTab, "Leistungsposition hinzufügen…");
+            var position = child.OwnedWindows.OfType<PositionEditorWindow>().Single();
+            Check(position.IsVisible && IsWindowEnabled(hostHandle), "Nested position editor disabled host interaction");
+            position.SelectLvEntry("position");
+            Pump(position);
+            CheckDetail(position);
+            ClickFooter(position, "Position übernehmen");
+            Pump(child);
+            CheckDetail(child);
+            ClickFooter(child, "Zuordnung übernehmen");
+            Pump(window);
+            var addedRule = editor.Document.Mappings.Single(m => m.BgkKey == "90-01");
+            var selected = (TreeViewItem)tree.SelectedItem;
+            var scroll = VisualChildren<ScrollViewer>(tree).First();
+            var viewport = VisualChildren<ScrollContentPresenter>(scroll).First();
+            var header = (TextBlock)selected.Header;
+            var top = header.TranslatePoint(new Point(), viewport).Y;
+            Check(tabs.SelectedItem == tab && ((MappingTreeNode)selected.Tag).Rule?.Id == addedRule.Id
+                && FindMappingTreeItem(tree, "bgk:90").IsExpanded && FindMappingTreeItem(tree, "bgk:90-01").IsExpanded
+                && FindMappingTreeItem(tree, "bgk:90-01/typ:110").IsExpanded, "Commit did not select the exact new rule and expand its parents on tab 5");
+            Check(scroll.VerticalOffset > 0 && top >= 0 && top + header.ActualHeight <= viewport.ActualHeight + 1,
+                $"Committed mapping is offscreen (offset {scroll.VerticalOffset}, top {top}, viewport {viewport.ActualHeight})");
+            Check(ReferenceEquals(FocusManager.GetFocusedElement(window), selected), "New mapping did not receive logical focus");
+        }
+        finally { timer.Stop(); window.Close(); host.Close(); File.Delete(path); }
+        Console.WriteLine("PASS owning an AVA mapping and nested position leaves the native host enabled; accepted mapping is focused and scrolled into tab 5");
+
+        static void CheckDetail(Window editorWindow)
+        {
+            var detail = VisualChildren<RichTextBox>(editorWindow).SingleOrDefault();
+            Check(detail is { IsReadOnly: true }, "LV position detail must have a formatted, read-only heading and long text");
+            var range = new System.Windows.Documents.TextRange(detail!.Document.ContentStart, detail.Document.ContentEnd);
+            var runs = detail.Document.Blocks.OfType<System.Windows.Documents.Paragraph>()
+                .SelectMany(p => p.Inlines.OfType<System.Windows.Documents.Run>()).ToArray();
+            Check(runs[0].Text == "01 Position (St)" && runs[0].FontWeight == FontWeights.Bold
+                && runs.Skip(1).All(run => run.FontWeight == FontWeights.Normal)
+                && range.Text.Replace("\r\n", "\n").TrimEnd('\n') == "01 Position (St)\n\nErste Zeile\n\n  < 5 und vollständig",
+                "OZ, Kurztext and Einheit must be bold without applying formatting to the exact long text");
+        }
+    }
+
+    private static void TestModelessBgkCompletionLifetime()
+    {
+        var (template, _) = ConditionFixture();
+        var path = Path.Combine(Path.GetTempPath(), "ava-modeless-bgk-" + Guid.NewGuid() + ".json");
+        var window = new AvaTemplateWindow { ShowInTaskbar = false, PendingPrompt = () => MessageBoxResult.No };
+        TemplateJson.Save(path, template);
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        bool enteredNestedLoop = false;
+        timer.Tick += (_, _) =>
+        {
+            enteredNestedLoop = true;
+            timer.Stop();
+            foreach (Window child in window.OwnedWindows.Cast<Window>().ToArray()) child.Close();
+        };
+        try
+        {
+            Check(window.OpenPath(path, import: true), "Could not open BGK lifecycle fixture");
+            window.Show();
+            var tab = Tabs(window)[1]; tab.IsSelected = true;
+            var editor = Field<TemplateEditor>(window, "editor");
+            var original = TemplateJson.Serialize(editor.Document);
+            var draft = OpenDraft();
+            var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(draft), Environment.TickCount, Key.Escape)
+                { RoutedEvent = Keyboard.KeyDownEvent };
+            draft.RaiseEvent(escape); Pump(window);
+            Check(!draft.IsVisible && TemplateJson.Serialize(editor.Document) == original, "Cancelling BGK modified the template");
+
+            draft = OpenDraft();
+            Field<TextBox>(draft, "typeNumber").Text = "110:120";
+            Field<TextBox>(draft, "typeDescription").Text = "Ursprünglicher Typ";
+            window.PendingPrompt = () => MessageBoxResult.Cancel;
+            window.Close();
+            Check(window.IsVisible && draft.IsVisible, "Cancelling the root close must keep its draft editor open");
+            window.PendingPrompt = () => MessageBoxResult.No;
+            Accept(draft, "45"); Pump(window);
+            Check(editor.Document.BgkCatalog.Entries.Single(entry => entry.Key == "45").Description == "Neuer Eintrag", "Owned BGK editor did not commit its typed result");
+
+            var bgkTree = (TreeView)window.FindName("CatalogTree");
+            var exactBgk = bgkTree.Items.Cast<TreeViewItem>().Single(row => row.Tag is CatalogTreeNode { SourceId: "45" });
+            exactBgk.IsExpanded = true;
+            ((TreeViewItem)exactBgk.Items[0]).IsSelected = true;
+            ClickInTab(tab, "BGK bearbeiten…");
+            var edit = window.OwnedWindows.OfType<BgkEntryEditorWindow>().SingleOrDefault();
+            Check(edit != null && Field<TextBox>(edit, "typeNumber").Text == "110:120", "Catalog type edit lost the exact BGK/type pair at a delimiter");
+            Field<TextBox>(edit!, "typeDescription").Text = "Exakter Typ aktualisiert";
+            ClickFooter(edit!, "Übernehmen"); Pump(window);
+            Check(editor.Document.BgkCatalog.Entries.Single(entry => entry.Key == "45").Types.Single().Description == "Exakter Typ aktualisiert",
+                "Modeless BGK type edit did not commit the correct type back to the catalog");
+
+            draft = OpenDraft();
+            Accept(draft, "46");
+            Check(window.OpenPath(path, import: true), "Could not replace the current template");
+            Pump(window);
+            editor = Field<TemplateEditor>(window, "editor");
+            Check(TemplateJson.Serialize(editor.Document) == original && window.OwnedWindows.Count == 0, "A queued result reached a replaced template");
+
+            draft = OpenDraft();
+            Accept(draft, "47");
+            window.CloseForShutdown(); Pump(window);
+            Check(!window.IsVisible && TemplateJson.Serialize(editor.Document) == original, "A queued result reached a closing template");
+
+            BgkEntryEditorWindow OpenDraft()
+            {
+                timer.Start(); ClickInTab(tab, "BGK hinzufügen…"); timer.Stop();
+                Check(!enteredNestedLoop, "BGK Add waited in a nested dispatcher loop");
+                return window.OwnedWindows.OfType<BgkEntryEditorWindow>().Single();
+            }
+            static void Accept(BgkEntryEditorWindow draft, string key)
+            {
+                Field<TextBox>(draft, "key").Text = key;
+                Field<TextBox>(draft, "description").Text = "Neuer Eintrag";
+                ClickFooter(draft, "Übernehmen");
+                Check(!draft.IsVisible && draft.Result?.Key == key, "BGK accept did not close with a typed result");
+            }
+        }
+        finally { timer.Stop(); window.Close(); File.Delete(path); }
+        Console.WriteLine("PASS modeless BGK cancel and commit; queued results discarded on template replacement or shutdown");
+    }
+
+    private static void ClickFooter(Window window, string name) => ((DockPanel)window.Content).Children.OfType<WrapPanel>()
+        .SelectMany(panel => panel.Children.OfType<Button>()).Single(button => Equals(button.Content, name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    private static void Pump(Window window)
+    {
+        window.UpdateLayout();
+        var frame = new DispatcherFrame();
+        window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
+        window.UpdateLayout();
+    }
+
+    private static IEnumerable<T> VisualChildren<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var nested in VisualChildren<T>(child)) yield return nested;
+        }
+    }
     private static void TestSavedConditionUnit(AvaTemplate template)
     {
         foreach (var (spec, savedUnit) in new[] { ("LENGTH", "mm"), ("AREA", "m²"), ("ANGLE", "deg"), ("NUMBER", "1") })
@@ -446,7 +647,8 @@ internal static class Program
                 dialog.Loaded += (_, _) => dialog.Dispatcher.BeginInvoke(new Action(() =>
                     ((DockPanel)dialog.Content).Children.OfType<WrapPanel>().Single().Children.OfType<Button>()
                         .Single(button => Equals(button.Content, "Übernehmen")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
-                Check(dialog.ShowDialog() == true && dialog.Result is { Number: 12.5m, JoinWithPrevious: ConditionJoin.Or, Source.Name: "Geänderter Messwert" }
+                dialog.Show(); Pump(dialog);
+                Check(!dialog.IsVisible && dialog.Result is { Number: 12.5m, JoinWithPrevious: ConditionJoin.Or, Source.Name: "Geänderter Messwert" }
                     && dialog.Result.Unit == savedUnit, "Accepting the edit lost the numeric value, unit, or OR connector");
             }
             finally { dialog.Close(); }
@@ -523,8 +725,7 @@ internal static class Program
         var list = ((DockPanel)conditionTab.Content).Children.OfType<ListBox>().Single();
         var grid = ((DockPanel)positionTab.Content).Children.OfType<DataGrid>().Single();
         var seen = new List<string>();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
-        timer.Tick += (_, _) =>
+        void ObserveAndClose()
         {
             if (group.OwnedWindows.OfType<ConditionEditorWindow>().FirstOrDefault() is { } condition)
             {
@@ -538,17 +739,21 @@ internal static class Program
                 seen.Add($"position:{opened.Id}:{opened.Quantity?.ConstantValue}");
                 position.Close();
             }
-        };
+            Pump(group);
+        }
         try
         {
-            group.Show(); timer.Start();
+            group.Show();
             tabs.SelectedIndex = 1; list.SelectedIndex = 1; Layout(group);
             var conditionRow = list.ItemContainerGenerator.ContainerFromIndex(1) as ListBoxItem;
             Check(conditionRow != null, "Condition row was not realized");
             ClickInTab(conditionTab, "Bearbeiten");
+            ObserveAndClose();
             DoubleClick(list, list); DoubleClick(list, conditionRow!, MouseButton.Right);
+            ObserveAndClose();
             Check(seen.SequenceEqual(["condition:200:mm"]), "A blank or right double-click opened the selected condition editor");
             DoubleClick(list, conditionRow!);
+            ObserveAndClose();
             Check(seen.SequenceEqual(["condition:200:mm", "condition:200:mm"]), "Condition row double-click did not reuse the selected Edit action");
 
             tabs.SelectedIndex = 2; grid.SelectedIndex = 0; Layout(group);
@@ -557,12 +762,15 @@ internal static class Program
             seen.Clear();
             string expected = $"position:{rule.Positions[0].Id}:7";
             ClickInTab(positionTab, "Position / Menge bearbeiten…");
+            ObserveAndClose();
             DoubleClick(grid, grid); DoubleClick(grid, positionRow!, MouseButton.Right);
+            ObserveAndClose();
             Check(seen.SequenceEqual([expected]), "A blank or right double-click opened the selected position editor");
             DoubleClick(grid, positionRow!);
+            ObserveAndClose();
             Check(seen.SequenceEqual([expected, expected]), "Position row double-click did not reuse the selected Edit action");
         }
-        finally { timer.Stop(); group.Close(); }
+        finally { group.Close(); }
         Console.WriteLine("PASS double-click edits exact condition/LV rows; blank space and right button do not edit");
         static void DoubleClick(Control list, DependencyObject origin, MouseButton mouseButton = MouseButton.Left) =>
             list.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, mouseButton)
@@ -789,8 +997,9 @@ internal static class Program
                 finally { dialog?.Close(); }
             }));
             add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump(window);
             if (failure.Count > 0) throw failure[0];
-            Check(sawAddDialog, "The add dialog did not execute its modal interaction");
+            Check(sawAddDialog, "The add editor was not shown modelessly");
             var up = (Button)window.FindName("MoveMappingUp")!; var down = (Button)window.FindName("MoveMappingDown")!;
             var firstNode = "rule:" + first.Id;
             var rules = Field<TemplateEditor>(window, "editor").Document.Mappings;
@@ -829,18 +1038,18 @@ internal static class Program
         var path = Path.Combine(Path.GetTempPath(), "ava-open-duplicate-" + Guid.NewGuid() + ".json");
         var window = new AvaTemplateWindow(new AvaWorkspace(path + ".workspace.json")) { PendingPrompt = () => MessageBoxResult.No, ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000 };
-        int modals = 0;
+        int mappingEditors = 0;
         var openedPositions = new List<Guid>();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
-        timer.Tick += (_, _) =>
+        void CollectEditors()
         {
-            foreach (var dialog in window.OwnedWindows.OfType<MappingEditorWindow>().ToArray()) { modals++; dialog.Close(); }
+            foreach (var dialog in window.OwnedWindows.OfType<MappingEditorWindow>().ToArray()) { mappingEditors++; dialog.Close(); }
             foreach (var dialog in window.OwnedWindows.OfType<PositionEditorWindow>().ToArray())
             {
                 openedPositions.Add(dialog.BuildPosition().Id);
                 dialog.Close();
             }
-        };
+            Pump(window);
+        }
         try
         {
             TemplateJson.Save(path, template);
@@ -854,22 +1063,25 @@ internal static class Program
             Check(!root.IsExpanded && !type.IsExpanded && !source.IsExpanded && !unrelated.IsExpanded,
                 "The mapping tree should open with all branches collapsed");
             root.IsExpanded = true; type.IsExpanded = true; source.IsExpanded = true; source.IsSelected = true; Layout(window);
-            timer.Start();
             var positionNode = FindMappingTreeItem(tree, $"position:{rule.Id}:{rule.Positions[0].Id}");
             positionNode.IsSelected = true;
             ClickInTab(tab, "Ausgewählte bearbeiten…");
+            CollectEditors();
             tree.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent });
+            CollectEditors();
             Check(openedPositions.SequenceEqual([rule.Positions[0].Id]), "A blank click in the main mapping tree opened the selected position");
             tree.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
                 { RoutedEvent = Control.MouseDoubleClickEvent, Source = positionNode });
+            CollectEditors();
             Check(openedPositions.SequenceEqual([rule.Positions[0].Id, rule.Positions[0].Id]),
                 "Double-click in the main mapping tree did not use the position's Edit action");
             source.IsSelected = true;
             var duplicateButton = ((DockPanel)tab.Content).Children.OfType<WrapPanel>().First().Children.OfType<Button>()
                 .Single(button => button.Content.ToString()!.StartsWith("Zuordnung duplizieren", StringComparison.Ordinal));
             duplicateButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            CollectEditors();
             Layout(window);
-            Check(modals == 0 && editor.Document.Mappings.Count == 2, "Duplicate should immediately add a mapping without opening a modal editor");
+            Check(mappingEditors == 0 && editor.Document.Mappings.Count == 2, "Duplicate should immediately add a mapping without opening an editor");
             var clone = editor.Document.Mappings.Single(m => m.Id != rule.Id);
             var original = editor.Document.Mappings.Single(m => m.Id == rule.Id);
             var conditionIds = clone.Conditions.Select(c => c.Id).ToArray();
@@ -890,7 +1102,7 @@ internal static class Program
             Check(window.OpenPath(path, false) && !FindMappingTreeItem(tree, "bgk:44").IsExpanded && tree.SelectedItem == null,
                 "Opening a template should reset the mapping tree to a collapsed, unselected state");
         }
-        finally { timer.Stop(); window.Close(); File.Delete(path); File.Delete(path + ".workspace.json"); }
+        finally { window.Close(); File.Delete(path); File.Delete(path + ".workspace.json"); }
         Console.WriteLine("PASS collapsed mapping tree on open, direct independent duplicate and preserved expansion/selection");
         static FormulaVariable Binding(string name) => new() { Name = name, Unit = "m", Source = new()
         { Kind = ParameterKind.ByName, Name = name, Spec = "LENGTH", Scope = ParameterScope.Instance } };

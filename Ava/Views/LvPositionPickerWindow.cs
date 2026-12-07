@@ -21,6 +21,7 @@ internal sealed class LvPositionPickerWindow : Window
     private bool updatingChecks;
 
     internal Func<int, bool>? TitleSelectionPrompt { get; set; }
+    internal IReadOnlyList<string>? Result { get; private set; }
     internal IReadOnlyList<string> SelectedPositionIds => effectiveEntries
         .Where(item => selectedIds.Contains(item.Id)).Select(item => item.Id).ToArray();
 
@@ -43,9 +44,10 @@ internal sealed class LvPositionPickerWindow : Window
         var buttons = new W.WrapPanel(); W.DockPanel.SetDock(buttons, W.Dock.Bottom); root.Children.Add(buttons);
         buttons.Children.Add(EditorUi.Button("Auswahl übernehmen", () => {
             if (selectedIds.Count == 0) { EditorUi.Error(this, new InvalidDataException("Mindestens eine LV-Position auswählen.")); return; }
-            DialogResult = true;
+            Result = SelectedPositionIds;
+            Close();
         }));
-        buttons.Children.Add(EditorUi.Button("Abbrechen", () => DialogResult = false));
+        buttons.Children.Add(EditorUi.Button("Abbrechen", Close));
         W.DockPanel.SetDock(selectionCount, W.Dock.Bottom); root.Children.Add(selectionCount);
 
         var toolbar = new W.WrapPanel { Margin = new Thickness(0, 0, 0, 6) };

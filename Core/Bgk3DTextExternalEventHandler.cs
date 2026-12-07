@@ -11,6 +11,7 @@ namespace BIMassist.Core
         internal double HeightMm { get; set; }
         internal double DepthMm { get; set; }
         internal Action<string>? Report { get; set; }
+        internal Func<bool>? CanContinue { get; set; }
 
         public void Execute(UIApplication app)
         {
@@ -23,7 +24,7 @@ namespace BIMassist.Core
             string familyStatus = string.Empty;
             try
             {
-                if (target == null || !target.IsValidObject || !target.Equals(app.ActiveUIDocument?.Document))
+                if (CanContinue?.Invoke() == false || target == null || !target.IsValidObject || !target.Equals(app.ActiveUIDocument?.Document))
                     throw new InvalidOperationException("Das Projekt wurde seit dem Klick gewechselt oder geschlossen. Bitte erneut auslösen.");
                 Bgk3DTextBuildResult result = Bgk3DTextMultiFamilyBuilder.Build(app, target, batch, HeightMm, DepthMm);
                 FamilySymbol symbol = result.Symbol;
@@ -33,6 +34,7 @@ namespace BIMassist.Core
                     : result.AddedTypes > 0
                         ? $"3DText-Familie '{batch.FamilyName}' um {result.AddedTypes} Typ(en) ergänzt"
                         : $"3DText-Familie '{batch.FamilyName}' enthält die ausgewählten Typen bereits";
+                if (CanContinue?.Invoke() == false) return;
                 // Die Familie muss vor der interaktiven Ebenen- oder Flächenwahl vollständig geladen sein.
                 TaskDialog dialog = new TaskDialog("BGK-3DText platzieren")
                 {
@@ -57,8 +59,8 @@ namespace BIMassist.Core
                 }
                 if (choice != TaskDialogResult.CommandLink1 && choice != TaskDialogResult.CommandLink2)
                     throw new InvalidOperationException("Keine Platzierungsart gewählt.");
-                if (!target.IsValidObject || !target.Equals(app.ActiveUIDocument?.Document))
-                    throw new InvalidOperationException("Projekt vor dem Platzieren gewechselt. Die Familie wurde erstellt, aber nicht platziert.");
+                if (CanContinue?.Invoke() == false || !target.IsValidObject || !target.Equals(app.ActiveUIDocument?.Document))
+                    throw new InvalidOperationException("Projekt vor dem Platzieren gewechselt oder Editor geschlossen. Die Familie wurde erstellt, aber nicht platziert.");
 
                 if (!symbol.IsActive)
                 {
@@ -89,8 +91,8 @@ namespace BIMassist.Core
                         Report?.Invoke(familyStatus + "; Platzierung abgebrochen.");
                         return;
                     }
-                    if (!target.IsValidObject || !target.Equals(app.ActiveUIDocument?.Document))
-                        throw new InvalidOperationException("Projekt nach der Flächenwahl gewechselt. Keine Instanz platziert.");
+                    if (CanContinue?.Invoke() == false || !target.IsValidObject || !target.Equals(app.ActiveUIDocument?.Document))
+                        throw new InvalidOperationException("Projekt nach der Flächenwahl gewechselt oder Editor geschlossen. Keine Instanz platziert.");
                     Face face = target.GetElement(faceReference)?.GetGeometryObjectFromReference(faceReference) as Face
                         ?? throw new InvalidOperationException("Die angeklickte Fläche ist keine Fläche im aktiven Projekt.");
                     XYZ clickPoint = faceReference.GlobalPoint

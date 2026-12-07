@@ -68,8 +68,7 @@ internal static class AvaTemplateWindowHost
             (QuantityOwner.TryGetTarget(out var owner) && owner.IsVisible);
     }
 
-    private sealed record BgkTransfer(string Xml, string?[] ProtectedPaths);
-    private sealed record Request(Origin Target, BgkTransfer? Transfer);
+    private sealed record Request(Origin Target, BgkRevitRequest? Bgk);
 
     private sealed class Session : IExternalEventHandler
     {
@@ -80,6 +79,7 @@ internal static class AvaTemplateWindowHost
         private Origin? origin;
         private Request? pending;
         private ExternalEvent? externalEvent;
+        private AvaBgkRevitActions? bgkActions;
         private bool executing;
 
         internal Session(AvaTemplateWindow window, Origin origin)
@@ -87,11 +87,11 @@ internal static class AvaTemplateWindowHost
             this.window = window;
             this.origin = origin;
             window.TakeoffNavigationEnabled = origin.Document != null;
-            window.BgkManagerTransferEnabled = origin.Document != null;
+            window.BgkRevitActionsEnabled = origin.Document != null;
             window.LvExportProjectPath = origin.ProjectPath;
             externalEvent = ExternalEvent.Create(this);
             window.PostTakeoffNavigation = () => Post(null);
-            window.PostBgkManagerTransfer = (xml, paths) => Post(new BgkTransfer(xml, paths));
+            window.PostBgkRevitAction = request => Post(request);
             window.Closed += OnClosed;
         }
 
@@ -103,9 +103,10 @@ internal static class AvaTemplateWindowHost
             if (!executing)
             {
                 pending = null;
+                CloseBgkActions(inApiContext: true);
                 origin = newOrigin;
                 editor.TakeoffNavigationEnabled = newOrigin.Document != null;
-                editor.BgkManagerTransferEnabled = newOrigin.Document != null;
+                editor.BgkRevitActionsEnabled = newOrigin.Document != null;
                 editor.LvExportProjectPath = newOrigin.ProjectPath;
             }
             if (editor.WindowState == WindowState.Minimized) editor.WindowState = WindowState.Normal;
@@ -113,28 +114,33 @@ internal static class AvaTemplateWindowHost
             return true;
         }
 
-        private void Post(BgkTransfer? transfer)
+        private void Post(BgkRevitRequest? bgk)
         {
             // WPF can only queue and Raise; all document/host API access is in Execute.
             if (IsStopping || executing || pending != null || window is not { IsVisible: true, IsStopping: false } editor
                 || externalEvent is not { } signal || origin is not { Document: not null } target) return;
-            if (transfer == null && !target.HasLiveQuantityOwner)
+            if (bgk == null && !target.HasLiveQuantityOwner)
             {
                 editor.ShowStatus(MissingOwner);
                 return;
             }
 
-            pending = new Request(target, transfer);
+            pending = new Request(target, bgk);
+            void Status(string message)
+            {
+                if (bgk == null) editor.ShowStatus(message);
+                else editor.ShowBgkStatus(message);
+            }
             try
             {
                 if (signal.Raise() is ExternalEventRequest.Accepted or ExternalEventRequest.Pending) return;
                 pending = null;
-                editor.ShowStatus("Revit hat die Anforderung nicht angenommen. Bitte erneut versuchen.");
+                Status("Revit hat die Anforderung nicht angenommen. Bitte erneut versuchen.");
             }
             catch (Exception ex)
             {
                 pending = null;
-                editor.ShowStatus("Die Anforderung konnte nicht gesendet werden: " + ex.Message);
+                Status("Die Anforderung konnte nicht gesendet werden: " + ex.Message);
             }
         }
 
@@ -148,17 +154,16 @@ internal static class AvaTemplateWindowHost
             executing = true;
             try
             {
-                if (request.Transfer is { } transfer)
+                if (request.Bgk is { } bgk)
                 {
-                    bool IsLive() => !IsStopping && ReferenceEquals(window, editor) && editor.IsVisible && !editor.IsStopping;
-                    bool IsCurrent() => IsLive() && IsActiveOrigin(application, target);
-                    if (!IsCurrent()) { editor.ShowStatus(InactiveProject); return; }
-                    var protectedPaths = transfer.ProtectedPaths
-                        .Append(application.ActiveUIDocument!.Document.PathName).ToArray();
-                    var completed = BGKManagerCommandStartup.TransferCatalog(application, transfer.Xml, protectedPaths, IsCurrent);
-                    if (IsLive()) editor.ShowStatus(completed
-                        ? "BGK-Katalog in den Revit BGK-Manager übertragen. Die AVA-Vorlage bleibt unverändert."
-                        : "BGK-Übertragung abgebrochen.");
+                    // A modeless option result may enqueue only for the exact editor binding
+                    // which showed it. This identity check intentionally uses no Revit API.
+                    bool IsBound() => !IsStopping && ReferenceEquals(origin, target)
+                        && ReferenceEquals(window, editor) && editor.IsVisible && !editor.IsStopping;
+                    bool IsCurrent() => IsBound() && IsActiveOrigin(application, target);
+                    if (!IsCurrent()) { editor.ShowBgkStatus(InactiveProject); return; }
+                    bgkActions ??= new AvaBgkRevitActions(editor);
+                    bgkActions.Execute(application, bgk, IsCurrent, next => { if (IsBound()) Post(next); });
                     return;
                 }
                 if (!target.HasLiveQuantityOwner) { editor.ShowStatus(MissingOwner); return; }
@@ -173,8 +178,12 @@ internal static class AvaTemplateWindowHost
             catch (Exception ex)
             {
                 if (IsStopping || editor.IsStopping) return;
-                var message = (request.Transfer == null ? "Die Mengenermittlung konnte nicht geöffnet werden."
-                    : "Der BGK-Katalog konnte nicht übertragen werden.") + "\n\n" + ex.Message;
+                if (request.Bgk != null)
+                {
+                    if (editor.IsVisible) editor.ShowBgkStatus("BGK-Modellaktion fehlgeschlagen: " + ex.Message);
+                    return;
+                }
+                var message = "Die Mengenermittlung konnte nicht geöffnet werden.\n\n" + ex.Message;
                 if (editor.IsVisible) editor.ShowStatus(message);
                 else TaskDialog.Show(DialogTitle, message);
             }
@@ -203,13 +212,22 @@ internal static class AvaTemplateWindowHost
             {
                 editor.Closed -= OnClosed;
                 editor.PostTakeoffNavigation = null;
-                editor.PostBgkManagerTransfer = null;
+                editor.PostBgkRevitAction = null;
             }
             window = null;
             origin = null;
             pending = null;
             if (ReferenceEquals(current, this)) current = null;
+            CloseBgkActions(inApiContext: IsStopping);
             if (!executing) DisposeEvent();
+        }
+
+        private void CloseBgkActions(bool inApiContext)
+        {
+            var actions = bgkActions;
+            bgkActions = null;
+            try { actions?.Close(inApiContext); }
+            catch (Exception ex) { Trace.TraceError("Closing AVA BGK actions: {0}", ex); }
         }
 
         private void DisposeEvent()
@@ -220,6 +238,6 @@ internal static class AvaTemplateWindowHost
             catch (Exception ex) { Trace.TraceError("Disposing AVA template event: {0}", ex); }
         }
 
-        public string GetName() => "AVA-Vorlageneditor – Mengenermittlung / BGK-Manager";
+        public string GetName() => "AVA-Vorlageneditor – Mengenermittlung / BGK-Katalog";
     }
 }

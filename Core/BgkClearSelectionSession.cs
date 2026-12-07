@@ -9,7 +9,7 @@ namespace BIMassist.Core;
 internal sealed class BgkClearSelectionSession : IExternalEventHandler
 {
     private readonly UIApplication application;
-    private readonly ExternalEvent externalEvent;
+    private readonly ExternalEvent? externalEvent;
     private Action<string>? report;
     private Request? selection, pending;
     private bool closed, executing, disposed;
@@ -38,13 +38,15 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
             && Targets.SequenceEqual(other.Targets);
     }
 
-    internal BgkClearSelectionSession(UIApplication application, Action<string> report)
+    internal bool IsBusy => executing || pending != null || transaction != null;
+
+    internal BgkClearSelectionSession(UIApplication application, Action<string> report, bool ownExternalEvent = true)
     {
         this.application = application;
         this.report = report;
-        externalEvent = ExternalEvent.Create(this);
+        if (ownExternalEvent) externalEvent = ExternalEvent.Create(this);
         try { application.Idling += OnIdling; }
-        catch { externalEvent.Dispose(); throw; }
+        catch { externalEvent?.Dispose(); throw; }
     }
 
     // Called from Revit callbacks, not WPF. Deliberately do not use the assignment
@@ -70,12 +72,25 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
         pending = request;
         try
         {
-            var result = externalEvent.Raise();
+            var result = externalEvent!.Raise();
             if (result is ExternalEventRequest.Accepted or ExternalEventRequest.Pending) return;
             Notify("Revit hat die BGK-Löschung nicht angenommen: " + result);
         }
         catch (Exception ex) { Notify("BGK-Löschung konnte nicht gestartet werden: " + ex.Message); }
         pending = null;
+    }
+
+    internal void RunInContext(UIApplication app, Document document, IEnumerable<ElementId> ids)
+    {
+        if (closed || IsBusy) return;
+        CaptureSelection(document, ids);
+        if (selection is not { Ids.Length: > 0 } request)
+        {
+            Notify("Bitte zuerst Elemente im Revit-Modell auswählen.");
+            return;
+        }
+        pending = request;
+        Execute(app);
     }
 
     public void Execute(UIApplication app)
@@ -286,21 +301,21 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
         finally { executing = false; ReleaseIfClosed(); }
     }
 
-    // Manager shutdown calls this in a Revit API callback. An unfinished transaction
-    // retains its Idling subscription so it can still reach a terminal state.
-    internal void Close()
+    // A WPF close clears the target immediately but lets Idling unsubscribe in API
+    // context. An unfinished transaction always retains its recovery subscription.
+    internal void Close(bool inApiContext = true)
     {
         closed = true;
         selection = pending = null;
         report = null;
-        ReleaseIfClosed();
+        if (inApiContext) ReleaseIfClosed();
     }
 
     private void ReleaseIfClosed()
     {
         if (!closed || executing || disposed || transaction != null) return;
         application.Idling -= OnIdling;
-        externalEvent.Dispose();
+        externalEvent?.Dispose();
         disposed = true;
     }
 

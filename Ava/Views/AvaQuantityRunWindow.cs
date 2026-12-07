@@ -33,6 +33,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly Action<bool> postRecalculate;
     private readonly TextBlock status;
     private readonly QuantityGrid grid;
+    private readonly DataGridTextColumn descriptionColumn;
     private readonly ContextMenu cellMenu = new();
     private readonly Dictionary<DataGridColumn, HashSet<object>> columnFilters = [];
     private readonly Style filteredHeaderStyle;
@@ -216,7 +217,12 @@ internal sealed class AvaQuantityRunWindow : Window
         AddColumn("Ergebnis", nameof(RunRow.Result), 100);
         AddColumn("BGK", nameof(RunRow.Bgk), 100, mandatory: true);
         AddColumn("Typ", nameof(RunRow.BgkTypeNumber), 85, mandatory: true);
-        AddColumn("Beschreibung", nameof(RunRow.BgkTypeDescription), 225, mandatory: true);
+        descriptionColumn = AddColumn("Beschreibung", nameof(RunRow.BgkTypeDescription), 120, mandatory: true);
+        descriptionColumn.CanUserResize = false;
+        var descriptionText = new Style(typeof(TextBlock), DataGridTextColumn.DefaultElementStyle);
+        // The spreadsheet/settings formats cap widths; exceptionally long text stays readable by wrapping.
+        descriptionText.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.Wrap));
+        descriptionColumn.ElementStyle = descriptionText;
         var columnMenu = new ContextMenu();
         foreach (var column in grid.Columns.Where(column => column is not MandatoryColumn))
         {
@@ -257,6 +263,7 @@ internal sealed class AvaQuantityRunWindow : Window
         Content = layout;
         SetRun(run);
         RestoreSettings(settings);
+        Loaded += (_, _) => FitDescriptionColumn();
         foreach (var column in grid.Columns)
         {
             foreach (var property in new[] { DataGridColumn.WidthProperty, DataGridColumn.VisibilityProperty })
@@ -314,6 +321,7 @@ internal sealed class AvaQuantityRunWindow : Window
             groupingSelector.ItemsSource = options;
             rows.Clear();
             foreach (var record in run.Records) rows.Add(new RunRow(record));
+            FitDescriptionColumn();
             groupingSelector.SelectedItem = options.FirstOrDefault(choice => choice.DisplayName == selectedParameter) ?? options[0];
             ApplyGrouping(groupingSelector.SelectedItem as GroupingChoice);
             hasRun = true;
@@ -328,6 +336,25 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private string SelectedGrouping() => groupingSelector.SelectedItem is GroupingChoice choice && choice.GroupingProperty.Length > 0
         ? choice.DisplayName : "";
+
+    private void FitDescriptionColumn()
+    {
+        const double maxWidth = 10000; // Width limit shared by the persisted layout and XLSX export.
+        var culture = grid.Language.GetEquivalentCulture();
+        var font = new Typeface(grid.FontFamily, grid.FontStyle, grid.FontWeight, grid.FontStretch);
+        var dpi = VisualTreeHelper.GetDpi(grid).PixelsPerDip;
+        var formatting = TextOptions.GetTextFormattingMode(grid);
+        double width = 120;
+        foreach (var text in rows.Select(row => row.BgkTypeDescription).Distinct(StringComparer.Ordinal))
+        {
+            if (string.IsNullOrEmpty(text)) continue;
+            var measured = new FormattedText(text, culture, grid.FlowDirection, font, grid.FontSize, Brushes.Black, null, formatting, dpi);
+            // Text margin, cell chrome and rounding. Measure all rows, not just realized containers.
+            width = Math.Max(width, Math.Ceiling(measured.WidthIncludingTrailingWhitespace + 24));
+            if (width >= maxWidth) break;
+        }
+        descriptionColumn.Width = new DataGridLength(Math.Min(width, maxWidth));
+    }
 
     internal AvaQuantityViewSettings CaptureSettings() => new()
     {
@@ -519,7 +546,7 @@ internal sealed class AvaQuantityRunWindow : Window
         {
             if (!columns.TryGetValue(setting.Key, out var column) || !restored.Add(setting.Key)) continue;
             if (column is not MandatoryColumn) column.Visibility = setting.Visible ? Visibility.Visible : Visibility.Collapsed;
-            if (double.IsFinite(setting.Width) && setting.Width > 0) column.Width = new DataGridLength(setting.Width);
+            if (column != descriptionColumn && double.IsFinite(setting.Width) && setting.Width > 0) column.Width = new DataGridLength(setting.Width);
             if (column is not MandatoryColumn) order.Add(column);
         }
         order.AddRange(grid.Columns.Where(column => column is not MandatoryColumn && !restored.Contains(ColumnKey(column.SortMemberPath))));
@@ -598,7 +625,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private static string ColumnKey(string sortProperty) => sortProperty == nameof(RunRow.RevitElementIdNumber)
         ? nameof(RunRow.RevitElementId) : sortProperty;
 
-    private void AddColumn(string header, string property, double width, bool mandatory = false)
+    private DataGridTextColumn AddColumn(string header, string property, double width, bool mandatory = false)
     {
         DataGridTextColumn column = mandatory ? new MandatoryColumn() : new DataGridTextColumn();
         column.Header = header;
@@ -608,6 +635,7 @@ internal sealed class AvaQuantityRunWindow : Window
         if (mandatory) column.MinWidth = Math.Min(width, 100);
         column.CanUserReorder = !mandatory;
         grid.Columns.Add(column);
+        return column;
     }
 
     private sealed class MandatoryColumn : DataGridTextColumn

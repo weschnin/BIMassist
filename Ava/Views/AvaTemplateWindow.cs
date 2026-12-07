@@ -11,8 +11,10 @@ namespace BIMassist.Ava.Views;
 public sealed class AvaTemplateWindow : Window
 {
     private TemplateEditor editor = new();
+    private readonly AvaOwnedEditor childEditors;
     private readonly AvaWorkspace workspace;
-    private W.Button bgkManagerTransfer = null!;
+    private readonly List<W.Button> bgkRevitButtons = [];
+    private readonly W.TextBlock bgkRevitStatus = EditorUi.Text("");
     private readonly IReadOnlyList<string> manualUnitChoices;
     private readonly W.TextBlock workspaceWarning = EditorUi.Text("");
     private readonly W.TextBox profileName = EditorUi.Input();
@@ -33,8 +35,16 @@ public sealed class AvaTemplateWindow : Window
     private bool closing;
     private bool closed;
     internal Action? PostTakeoffNavigation { get; set; }
-    internal Action<string, string?[]>? PostBgkManagerTransfer { get; set; }
-    internal bool BgkManagerTransferEnabled { set => bgkManagerTransfer.IsEnabled = value; }
+    internal Action<BgkRevitRequest>? PostBgkRevitAction { get; set; }
+    internal bool BgkRevitActionsEnabled
+    {
+        set
+        {
+            foreach (var button in bgkRevitButtons) button.IsEnabled = value;
+            ShowBgkStatus(value ? "" : "BGK-Modellaktionen sind in einem geöffneten Revit-Projekt verfügbar.");
+        }
+    }
+    internal void ShowBgkStatus(string message) => bgkRevitStatus.Text = message;
     internal bool IsStopping => shuttingDown || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished || Environment.HasShutdownStarted;
     internal bool TakeoffNavigationEnabled
     {
@@ -85,7 +95,7 @@ public sealed class AvaTemplateWindow : Window
     internal Func<BgkEntry, BgkEntry?>? BgkEditPrompt { get; set; }
     internal Func<BgkEntry, string?, BgkEntry?>? BgkEditTargetPrompt { get; set; }
 
-    internal Func<string?>? BgkSeparateSavePathSelector { get; set; }
+
     internal Action<Exception>? ErrorReporter { get; set; }
 
     public AvaTemplateWindow() : this(new AvaWorkspace()) { }
@@ -100,6 +110,7 @@ public sealed class AvaTemplateWindow : Window
         BIMassist.UI.Services.ThemeService.Apply(this);
         this.workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         this.manualUnitChoices = manualUnitChoices ?? throw new ArgumentNullException(nameof(manualUnitChoices));
+        childEditors = new(this);
 
         bgkExpandAll = EditorUi.Button("Alles aufklappen", () => ExpandCatalogs(bgkCatalogTree, bgkCatalogTreeExpansion, true));
         bgkCollapseAll = EditorUi.Button("Alles zuklappen", () => ExpandCatalogs(bgkCatalogTree, bgkCatalogTreeExpansion, false));
@@ -110,7 +121,7 @@ public sealed class AvaTemplateWindow : Window
         ResizeMode = ResizeMode.CanResize; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new W.DockPanel { Margin = new Thickness(16) };
         var toolbar = new W.WrapPanel(); W.DockPanel.SetDock(toolbar, W.Dock.Top); root.Children.Add(toolbar);
-        toolbar.Children.Add(EditorUi.Button("Neu", () => { if (ConfirmPending()) { editor.New(); ResetMappingTree(); Refresh(); } }));
+        toolbar.Children.Add(EditorUi.Button("Neu", () => { if (ConfirmPending()) { editor.New(); childEditors.Cancel(); ResetMappingTree(); Refresh(); } }));
         toolbar.Children.Add(EditorUi.Button("Öffnen…", () => Open(false)));
         toolbar.Children.Add(EditorUi.Button("Speichern", () => Save(false)));
         toolbar.Children.Add(EditorUi.Button("Speichern unter…", () => Save(true)));
@@ -137,7 +148,7 @@ public sealed class AvaTemplateWindow : Window
         };
         templatePathBorder.SetResourceReference(W.Border.BorderBrushProperty, "Brush.Border");
         W.DockPanel.SetDock(templatePathBorder, W.Dock.Top); root.Children.Add(templatePathBorder);
-        var notice = EditorUi.Text("Dateibasierter Vorlageneditor · keine Modellprüfung und keine Revit-Schreibzugriffe im Editor. In Revit öffnen Sie Berechnung und Export über „Zur Mengenermittlung“ oder direkt im Ribbon. Die Prüfliste wird aus der Vorlage abgeleitet; sie ist kein bereits ausgeführter Modellcheck.");
+        var notice = EditorUi.Text("Dateibasierter Vorlageneditor · Modellaktionen gibt es im BGK-Katalog. Berechnung und Export öffnen Sie über „Zur Mengenermittlung“ oder direkt im Ribbon. Die Prüfliste wird aus der Vorlage abgeleitet; sie ist kein bereits ausgeführter Modellcheck.");
         W.DockPanel.SetDock(notice, W.Dock.Top); root.Children.Add(notice);
         workspaceWarning.Name = "WorkspaceWarning"; RegisterName(workspaceWarning.Name, workspaceWarning);
         workspaceWarning.Visibility = Visibility.Collapsed;
@@ -233,17 +244,24 @@ public sealed class AvaTemplateWindow : Window
             buttons.Children.Add(EditorUi.Button("BGK hinzufügen…", AddBgkEntry));
             buttons.Children.Add(EditorUi.Button("BGK bearbeiten…", EditSelectedBgk));
             buttons.Children.Add(EditorUi.Button("BGK / Typ entfernen…", RemoveSelectedBgk));
-            var outputs = new W.WrapPanel(); W.DockPanel.SetDock(outputs, W.Dock.Top); panel.Children.Add(outputs);
-            bgkManagerTransfer = EditorUi.Button("BGK-Katalog in Revit BGK-Manager übertragen", TransferBgkCatalog);
-            bgkManagerTransfer.Name = "TransferBgkCatalog"; RegisterName(bgkManagerTransfer.Name, bgkManagerTransfer);
-            bgkManagerTransfer.IsEnabled = false;
-            bgkManagerTransfer.ToolTip = "Ersetzt nach Bestätigung den konfigurierten XML-Katalog und lädt ihn im Revit BGK-Manager. Ändert keine Revit-Elemente.";
-            W.ToolTipService.SetShowOnDisabled(bgkManagerTransfer, true);
-            outputs.Children.Add(bgkManagerTransfer);
-            var save = EditorUi.Button("BGK-Katalog extern speichern", ExportBgkCatalog);
-            save.Name = "SaveBgkCatalogExternally"; RegisterName(save.Name, save);
-            save.ToolTip = "Speichert eine neue Manager-kompatible XML-Datei, ohne den BGK-Manager zu ändern.";
-            outputs.Children.Add(save);
+            var modelActions = new W.WrapPanel(); W.DockPanel.SetDock(modelActions, W.Dock.Top); panel.Children.Add(modelActions);
+            void AddModelAction(string name, string label, string tip, Action run)
+            {
+                var button = EditorUi.Button(label, run);
+                button.Name = name; button.ToolTip = tip; button.IsEnabled = false;
+                RegisterName(name, button); bgkRevitButtons.Add(button); modelActions.Children.Add(button);
+            }
+            AddModelAction("ApplyBgkToSelection", "BGK zuweisen", "Weist den ausgewählten BGK-Typ am Revit-Elementtyp zu. Die Änderung wirkt auf alle Instanzen des Typs.",
+                () => PostSelectedBgk(type => new BgkRevitRequest.Assign(type)));
+            AddModelAction("ClearBgkFromSelection", "BGK-Daten löschen", "Leert nach Bestätigung die BGK-Typwerte der Revit-Auswahl; der Katalog bleibt unverändert.",
+                () => PostBgk(new BgkRevitRequest.Clear()));
+            AddModelAction("ImportBgkFromReference", "BGK aus Referenzprojekt übernehmen", "Gleicht Revit-Typwerte ab; der Katalog bleibt unverändert.",
+                () => PostBgk(new BgkRevitRequest.ChooseReference()));
+            AddModelAction("GenerateBgk3DText", "3DText generieren…", "Erstellt oder ergänzt die 3DText-Familie für den ausgewählten BGK-Typ.",
+                () => PostSelectedBgk(type => new BgkRevitRequest.ChooseTextSize(type)));
+            bgkRevitStatus.Name = "BgkRevitStatus"; RegisterName(bgkRevitStatus.Name, bgkRevitStatus);
+            W.DockPanel.SetDock(bgkRevitStatus, W.Dock.Top); panel.Children.Add(bgkRevitStatus);
+            BgkRevitActionsEnabled = false;
         }
         else if (kind == "lv")
         {
@@ -254,6 +272,8 @@ public sealed class AvaTemplateWindow : Window
                 RegisterName(name, button); actions.Children.Add(button);
             }
             AddAction("LvTitleAdd", "Projekt-Titel hinzufügen…", AddLvProjectTitle);
+            AddAction("LvTitleEdit", "Titel bearbeiten…", EditLvProjectTitle);
+            AddAction("LvTitleRemove", "Titel löschen…", RemoveLvProjectTitle);
             AddAction("LvSupplementAdd", "LV-Ergänzung hinzufügen…", AddLvSupplement);
             AddAction("LvSupplementEdit", "LV-Ergänzung bearbeiten…", () => { if (SelectedCatalogLv is { IsLvSupplement: true } node) EditLvSupplement(node.SourceId); });
             AddAction("LvSupplementUp", "Ergänzung nach oben", () => MoveLvSupplement(-1));
@@ -329,7 +349,7 @@ public sealed class AvaTemplateWindow : Window
             }
             else
             {
-                var hierarchyHint = EditorUi.Text("Das Stamm-LV bleibt unverändert. Projekt-Titel und -Positionen sind fett markiert. Erfordert die originale LV-Gliederung eine tiefere Ebene, wählen Sie zuerst einen Untertitel oder legen ihn ausdrücklich an.");
+                var hierarchyHint = EditorUi.Text("Das Stamm-LV bleibt unverändert. Projekt-Titel und -Positionen sind fett. Beim Hinzufügen stehen nur die nach der LV-Gliederung zulässigen Ebenen zur Auswahl.");
                 W.DockPanel.SetDock(hierarchyHint, W.Dock.Top); panel.Children.Add(hierarchyHint); panel.Children.Add(tree);
             }
         }
@@ -352,7 +372,9 @@ public sealed class AvaTemplateWindow : Window
         {
             if (FindName(name) is W.Button button) button.IsEnabled = enabled;
         }
-        Enable("LvTitleAdd", selected?.CanAddLvProjectTitle == true);
+        Enable("LvTitleAdd", selected?.LvTitlePlacements.Count > 0);
+        Enable("LvTitleEdit", selected?.IsLvProjectTitle == true);
+        Enable("LvTitleRemove", selected?.IsLvProjectTitle == true);
         Enable("LvSupplementAdd", canAdd);
         if (FindName("LvSupplementAdd") is W.Button add)
         {
@@ -360,7 +382,7 @@ public sealed class AvaTemplateWindow : Window
             W.ToolTipService.SetShowOnDisabled(add, true);
         }
         Enable("LvSupplementEdit", selected?.IsLvSupplement == true);
-        Enable("LvSupplementRemove", isPlacedSupplement);
+        Enable("LvSupplementRemove", selected?.IsLvSupplement == true);
         Enable("LvSupplementUp", isPlacedSupplement && editor.CanMoveLvSupplement(selected!.SourceId, -1));
         Enable("LvSupplementDown", isPlacedSupplement && editor.CanMoveLvSupplement(selected!.SourceId, 1));
         bool hasSource = !string.IsNullOrWhiteSpace(editor.Document.LvCatalog.Source.X82SnapshotBase64);
@@ -415,12 +437,44 @@ public sealed class AvaTemplateWindow : Window
 
     private void AddLvProjectTitle()
     {
-        if (SelectedCatalogLv is not { CanAddLvProjectTitle: true, LvTitle: { } parent } selected) return;
-        var draft = new LvProjectTitle("BIMassistTitel" + Guid.NewGuid().ToString("N"), parent, "", "");
-        var dialog = new LvProjectTitleEditorWindow(draft, selected.Label, editor.AddLvProjectTitle) { Owner = this };
-        if (dialog.ShowDialog() != true) return;
-        lvCatalogTreeExpansion[selected.Key] = true;
-        Refresh();
+        if (SelectedCatalogLv?.LvTitlePlacements is not { Count: > 0 } placements) return;
+        var draft = new LvProjectTitle("BIMassistTitel" + Guid.NewGuid().ToString("N"), placements[0].Parent, "", "");
+        OpenLvProjectTitleEditor(draft, true, placements);
+    }
+
+    private void EditLvProjectTitle()
+    {
+        if (SelectedCatalogLv is not { IsLvProjectTitle: true } node) return;
+        if (editor.Document.LvProjectTitles?.SingleOrDefault(t => t.Id == node.SourceId) is { } title)
+            OpenLvProjectTitleEditor(title, false, []);
+    }
+
+    private void OpenLvProjectTitleEditor(LvProjectTitle draft, bool create, IReadOnlyList<LvProjectTitlePlacement> placements)
+    {
+        ShowEditor(() => new LvProjectTitleEditorWindow(draft, create, placements, value => editor.ValidateLvProjectTitleChange(value, create)),
+            child => child.Result, value =>
+            {
+                if (create) editor.AddLvProjectTitle(value);
+                else editor.EditLvProjectTitle(value.Id, value.Number, value.Text);
+                Refresh();
+                RevealLvCatalogRow(value.Id, projectTitle: true);
+            });
+    }
+
+    private void RemoveLvProjectTitle()
+    {
+        if (SelectedCatalogLv is not { IsLvProjectTitle: true } node) return;
+        try
+        {
+            var source = editor.Document;
+            var impact = editor.ProjectTitleRemovalImpact(node.SourceId);
+            if (impact.BlockReason is { } problem) throw new InvalidDataException(problem);
+            string message = $"„{node.Label}“ löschen?\nBetroffen: {impact.Titles} Projekt-Titel (einschließlich dieses Titels) und {impact.Supplements} Projekt-Position(en). Das Stamm-LV und die Zuordnungen bleiben unverändert.";
+            if (!ConfirmLvRemoval(message, "Projekt-Titel löschen", source)) return;
+            editor.RemoveLvProjectTitle(node.SourceId, removeSubtree: true);
+            Refresh();
+        }
+        catch (Exception ex) when (EditorUi.IsInputError(ex)) { ReportError(ex); }
     }
 
     private void AddLvSupplement()
@@ -456,13 +510,16 @@ public sealed class AvaTemplateWindow : Window
         if (create) RevealAddedLvSupplement(draft.Id);
     }
 
-    private void RevealAddedLvSupplement(string id)
+    private void RevealAddedLvSupplement(string id) => RevealLvCatalogRow(id, projectTitle: false);
+
+    private void RevealLvCatalogRow(string id, bool projectTitle)
     {
         List<W.TreeViewItem>? FindPath(W.ItemsControl parent)
         {
             foreach (var row in parent.Items.OfType<W.TreeViewItem>())
             {
-                if (row.Tag is CatalogTreeNode { IsLvSupplement: true, IsUnresolvedLvSupplement: false } node && node.SourceId == id)
+                if (row.Tag is CatalogTreeNode node && node.SourceId == id
+                    && (projectTitle ? node.IsLvProjectTitle : node.IsLvSupplement && !node.IsUnresolvedLvSupplement))
                     return [row];
                 if (FindPath(row) is { } path)
                 {
@@ -520,14 +577,24 @@ public sealed class AvaTemplateWindow : Window
 
     private void RemoveLvSupplement()
     {
-        if (SelectedCatalogLv is not { IsLvSupplement: true, IsUnresolvedLvSupplement: false } node) return;
-        var impact = editor.LvRemovalImpact([node.SourceId]);
-        string message = $"Projekt-Ergänzung und {impact.Positions} Leistungsposition(en) aus Zuordnungen entfernen?\nBetroffene Regeln: {impact.Rules}; Mengenregeln: {impact.QuantityRules}; dadurch leere Regeln: {impact.EmptiedRules}; Bedingungen entfallen: {impact.RemovedConditions}.";
-        bool confirmed = RemovalPrompt?.Invoke(message) == true || (RemovalPrompt == null
-            && MessageBox.Show(this, message, "LV-Ergänzung löschen", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes);
-        if (!confirmed) return;
-        editor.RemoveLvSupplement(node.SourceId, removeMappedPositions: true);
-        Refresh();
+        if (SelectedCatalogLv is not { IsLvSupplement: true } node) return;
+        try
+        {
+            var source = editor.Document;
+            var impact = editor.LvRemovalImpact([node.SourceId]);
+            string message = $"„{node.Label}“ und {impact.Positions} Leistungsposition(en) aus Zuordnungen entfernen?\nBetroffene Regeln: {impact.Rules}; Mengenregeln: {impact.QuantityRules}; dadurch leere Regeln: {impact.EmptiedRules}; Bedingungen entfallen: {impact.RemovedConditions}.";
+            if (!ConfirmLvRemoval(message, "LV-Ergänzung löschen", source)) return;
+            editor.RemoveLvSupplement(node.SourceId, removeMappedPositions: true);
+            Refresh();
+        }
+        catch (Exception ex) when (EditorUi.IsInputError(ex)) { ReportError(ex); }
+    }
+
+    private bool ConfirmLvRemoval(string message, string title, AvaTemplate source)
+    {
+        bool confirmed = RemovalPrompt?.Invoke(message) ?? (MessageBox.Show(this, message, title,
+            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes);
+        return confirmed && !closed && !closing && !IsStopping && ReferenceEquals(source, editor.Document);
     }
 
     private UIElement MappingTab()
@@ -644,6 +711,7 @@ public sealed class AvaTemplateWindow : Window
     }
     private void EditDiagnosticMapping(Diagnostic diagnostic)
     {
+        if (childEditors.IsBusy) return;
         int start = diagnostic.Path.IndexOf('[');
         int end = start >= 0 ? diagnostic.Path.IndexOf(']', start + 1) : -1;
         MappingRule? rule = null;
@@ -652,25 +720,35 @@ public sealed class AvaTemplateWindow : Window
         else if (diagnostic.Code == "MULTIPLE_RULES")
             rule = editor.Document.Mappings.FirstOrDefault(candidate => diagnostic.Path == $"({candidate.BgkKey}, {candidate.TypeNumber})");
         if (rule == null) return;
-        MappingRule? result;
-        if (DiagnosticMappingEditor != null) result = DiagnosticMappingEditor(rule);
-        else
+        if (DiagnosticMappingEditor != null)
         {
-            var dialog = new MappingEditorWindow(editor.Document, rule, manualUnitChoices) { Owner = this };
-            result = dialog.ShowDialog() == true ? dialog.BuildRule() : null;
+            if (DiagnosticMappingEditor(rule) is { } result) EditorUi.Guard(this, () => Commit(result));
         }
-        if (result != null) EditorUi.Guard(this, () => { editor.UpsertMapping(result); Refresh(); });
+        else
+            ShowEditor(() => new MappingEditorWindow(editor.Document, rule, manualUnitChoices), child => child.Result, Commit);
+
+        void Commit(MappingRule result) { editor.UpsertMapping(result); Refresh(); }
     }
+
+    private void ShowEditor<TWindow, TResult>(Func<TWindow> create, Func<TWindow, TResult?> result, Action<TResult> complete)
+        where TWindow : Window where TResult : class
+    {
+        var document = editor.Document;
+        childEditors.Show(create, result, complete,
+            () => !closed && !closing && !IsStopping && ReferenceEquals(document, editor.Document), ReportError);
+    }
+
     private void EditIdentification(bool bgk)
     {
-        var dialog = new ParameterSourceWindow(editor.Document, bgk ? editor.Document.BgkIdentification : editor.Document.TypeIdentification, source =>
+        var document = editor.Document;
+        ShowEditor(() => new ParameterSourceWindow(document, bgk ? document.BgkIdentification : document.TypeIdentification, source =>
         {
-            var candidate = TemplateJson.Copy(editor.Document); if (bgk) candidate.BgkIdentification = source; else candidate.TypeIdentification = source; TemplateEditor.EnsureValid(candidate);
-        }) { Owner = this };
-        if (dialog.ShowDialog() == true && dialog.Result is { } result) EditorUi.Guard(this, () => { editor.SetIdentification(bgk, result); Refresh(); });
+            var candidate = TemplateJson.Copy(document); if (bgk) candidate.BgkIdentification = source; else candidate.TypeIdentification = source; TemplateEditor.EnsureValid(candidate);
+        }), child => child.Result, result => { editor.SetIdentification(bgk, result); Refresh(); });
     }
     private void EditMapping(bool edit)
     {
+        if (childEditors.IsBusy) return;
         if (edit && SelectedMapping?.Rule == null) return;
         var target = edit ? null : SelectedMappingTarget();
         if (!edit && target == null)
@@ -680,12 +758,13 @@ public sealed class AvaTemplateWindow : Window
         }
         if (editor.Document.BgkCatalog.Entries.Count == 0 || !editor.Document.EffectiveLvEntries.Any()) { EditorUi.Error(this, new InvalidDataException("Zuerst BGK-XML und LV-X82 importieren.")); return; }
         if (edit && SelectedMapping?.Position != null) { EditPosition(true); return; }
-        var dialog = new MappingEditorWindow(editor.Document, edit ? SelectedMapping!.Rule : null, manualUnitChoices,
-            target?.BgkKey, target?.TypeNumber) { Owner = this };
-        if (dialog.ShowDialog() == true && dialog.Result is { } result) EditorUi.Guard(this, () =>
+        var existing = edit ? SelectedMapping!.Rule : null;
+        ShowEditor(() => new MappingEditorWindow(editor.Document, existing, manualUnitChoices,
+            target?.BgkKey, target?.TypeNumber), child => child.Result, result =>
         {
             editor.UpsertMapping(result);
-            RefreshMappings("rule:" + result.Id);
+            if (FindName("EditorTabs") is W.TabControl tabs) tabs.SelectedIndex = 4;
+            RefreshMappings("rule:" + result.Id, reveal: true);
             RefreshDerived(); MarkTitle();
         });
     }
@@ -698,13 +777,13 @@ public sealed class AvaTemplateWindow : Window
     }
     private void EditPosition(bool edit)
     {
+        if (childEditors.IsBusy) return;
         var selected = SelectedMapping;
         if (selected?.Rule is not { } rule) { EditorUi.Error(this, new InvalidDataException("Zuerst eine Zuordnung oder ihre Leistungsposition auswählen.")); return; }
         if (edit && selected.Position == null) return;
         var current = edit ? selected.Position : null;
         var unavailable = rule.Positions.Where(p => p.Id != current?.Id).Select(p => p.LvItemId).ToHashSet(StringComparer.Ordinal);
-        var positionDialog = new PositionEditorWindow(editor.Document, current, unavailable) { Owner = this };
-        if (positionDialog.ShowDialog() == true && positionDialog.Result is { } result) EditorUi.Guard(this, () => {
+        ShowEditor(() => new PositionEditorWindow(editor.Document, current, unavailable), child => child.Result, result => {
             var copy = TemplateJson.Copy(rule);
             int index = copy.Positions.FindIndex(position => position.Id == result.Id);
             if (index >= 0) copy.Positions[index] = result;
@@ -720,7 +799,7 @@ public sealed class AvaTemplateWindow : Window
         bgkCatalogTree.Items.Clear(); bgkCatalogTreeExpansion.Clear();
         lvCatalogTree.Items.Clear(); lvCatalogTreeExpansion.Clear();
     }
-    internal void RefreshMappings(string? selectKey = null)
+    internal void RefreshMappings(string? selectKey = null, bool reveal = false)
     {
         var expanded = new Dictionary<(string Key, string? Bgk, string? Type), bool>();
         var selected = SelectedMapping?.Identity;
@@ -737,27 +816,45 @@ public sealed class AvaTemplateWindow : Window
                 Header = new W.TextBlock { Text = node.Label, TextWrapping = TextWrapping.Wrap, MaxWidth = 980, Margin = new Thickness(3, 5, 3, 5), FontWeight = node.Kind is "BGK" or "Typ" ? FontWeights.SemiBold : FontWeights.Normal },
                 ToolTip = node.Position == null ? node.Rule?.Id.ToString() : "LV-ID: " + node.Position.LvItemId + " | Position: " + node.Position.Id };
             EditorUi.SelectTreeItemOnClick(item);
-            foreach (var child in node.Children) item.Items.Add(Create(child));
             if (selectKey != null ? selectKey == node.Key : selected == node.Identity) selection = item;
+            foreach (var child in node.Children)
+            {
+                var previous = selection;
+                item.Items.Add(Create(child));
+                if (reveal && !ReferenceEquals(previous, selection)) item.IsExpanded = true;
+            }
             return item;
         }
         foreach (var node in MappingTreeModel.Build(editor.Document)) mappings.Items.Add(Create(node));
         // Selection changes reach the TreeView only after the item belongs to its hierarchy.
         if (selection != null) selection.IsSelected = true;
-        if (selectKey != null) selection?.BringIntoView();
+        if (reveal && selection is { } row)
+        {
+            var document = editor.Document;
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (closed || closing || IsStopping || childEditors.IsBusy || !mappings.IsVisible
+                    || !ReferenceEquals(document, editor.Document) || !ReferenceEquals(mappings.SelectedItem, row)) return;
+                EditorUi.RevealTreeRow(mappings, row);
+            }));
+        }
+        else if (selectKey != null) selection?.BringIntoView();
     }
     private void ExpandMappings(bool expand)
     {
         void Apply(W.ItemsControl parent) { foreach (W.TreeViewItem item in parent.Items) { item.IsExpanded = expand; Apply(item); } }
         Apply(mappings);
     }
-    private static void ExpandCatalogs(W.TreeView tree, Dictionary<string, bool> expansion, bool expand)
+    private void ExpandCatalogs(W.TreeView tree, Dictionary<string, bool> expansion, bool expand)
     {
+        bool keepRootOpen = ReferenceEquals(tree, lvCatalogTree);
+        if (!keepRootOpen)
+            foreach (var key in expansion.Keys.ToArray()) expansion[key] = expand;
         void Apply(W.ItemsControl parent)
         {
             foreach (W.TreeViewItem item in parent.Items)
             {
-                bool open = expand || ReferenceEquals(tree, parent);
+                bool open = expand || (keepRootOpen && ReferenceEquals(tree, parent));
                 item.IsExpanded = open;
                 if (item.Tag is CatalogTreeNode node) expansion[node.Key] = open;
                 Apply(item);
@@ -790,6 +887,7 @@ public sealed class AvaTemplateWindow : Window
             if (hadPendingEdits) candidate = ReadCandidate();
             if (!import) workspace.Remember(candidate.FilePath!);
             editor = candidate;
+            childEditors.Cancel();
             ResetMappingTree();
             workspaceWarning.Text = ""; workspaceWarning.Visibility = Visibility.Collapsed;
             Refresh(); return true;
@@ -831,37 +929,25 @@ public sealed class AvaTemplateWindow : Window
         editor.Export(path);
         status.Text = "JSON-Kopie exportiert und zurückgelesen. Aktueller Speicherpfad / Änderungsstatus bleiben unverändert.";
     }
-    private void TransferBgkCatalog()
+    private void PostSelectedBgk(Func<BgkRevitType, BgkRevitRequest> makeRequest)
     {
-        if (closing || IsStopping || PostBgkManagerTransfer is not { } post) return;
-        try { post(BgkManagerCatalogWriter.Serialize(editor.Document.BgkCatalog), BgkProtectedPaths()); }
-        catch (Exception ex) when (EditorUi.IsInputError(ex)) { ReportError(ex); }
-    }
-    internal void ExportBgkCatalog()
-    {
-        try
+        // The parent BGK and the selected type carry their original IDs. Never
+        // parse their labels or split a concatenated key (type numbers can contain ':').
+        if (bgkCatalogTree.SelectedItem is W.TreeViewItem { Tag: CatalogTreeNode typeNode } row
+            && typeNode.Key.StartsWith("typ:", StringComparison.Ordinal)
+            && W.ItemsControl.ItemsControlFromItemContainer(row) is W.TreeViewItem { Tag: CatalogTreeNode parent }
+            && parent.Key.StartsWith("bgk:", StringComparison.Ordinal)
+            && editor.Document.BgkCatalog.Entries.SingleOrDefault(entry => entry.Key == parent.SourceId) is { } bgk
+            && bgk.Types.SingleOrDefault(type => type.Number == typeNode.SourceId) is { } type)
         {
-            string? path;
-            if (BgkSeparateSavePathSelector != null) path = BgkSeparateSavePathSelector();
-            else
-            {
-                var dialog = AvaFileDialogs.SaveBgkCatalog();
-                if (dialog.ShowDialog(this) != true) return;
-                path = dialog.FileName;
-            }
-            if (string.IsNullOrWhiteSpace(path) || IsStopping) return;
-            BgkManagerCatalogWriter.Save(path, editor.Document.BgkCatalog, BgkProtectedPaths());
-            status.Text = "BGK-Katalog extern gespeichert. BGK-Manager und AVA-Vorlage bleiben unverändert.";
+            PostBgk(makeRequest(new(bgk.Key, bgk.Description, type.Number, type.Description)));
+            return;
         }
-        catch (Exception ex) when (EditorUi.IsInputError(ex) || ex is NotSupportedException or System.Security.SecurityException)
-        {
-            ReportError(ex);
-        }
+        ShowBgkStatus("Bitte einen Typ im BGK-Katalog auswählen.");
     }
-    private string?[] BgkProtectedPaths()
+    private void PostBgk(BgkRevitRequest request)
     {
-        return new[] { workspace.SettingsPath, workspace.LastTemplatePath, editor.FilePath }
-            .Concat(AvaExportDestination.UserSettingsPaths()).ToArray();
+        if (!closed && !closing && !IsStopping) PostBgkRevitAction?.Invoke(request);
     }
     private Microsoft.Win32.SaveFileDialog SaveDialog(string title) => AvaFileDialogs.SaveTemplate(title, editor.FilePath);
     private bool ConfirmPending()
@@ -928,9 +1014,7 @@ public sealed class AvaTemplateWindow : Window
     }
     private void AddBgkEntry()
     {
-        var dialog = new BgkEntryEditorWindow(null) { Owner = this };
-        if (dialog.ShowDialog() != true || dialog.Result is not { } entry) return;
-        EditorUi.Guard(this, () =>
+        ShowEditor(() => new BgkEntryEditorWindow(null), child => child.Result, entry =>
         {
             editor.ReplaceBgk(BgkCatalogEditor.Add(editor.Document.BgkCatalog, entry));
             Refresh();
@@ -938,32 +1022,31 @@ public sealed class AvaTemplateWindow : Window
     }
     private void EditSelectedBgk()
     {
-        if (bgkCatalogTree.SelectedItem is not W.TreeViewItem { Tag: CatalogTreeNode selected })
+        if (bgkCatalogTree.SelectedItem is not W.TreeViewItem { Tag: CatalogTreeNode selected } row)
         { EditorUi.Error(this, new InvalidDataException("Zuerst eine BGK oder einen Typ im BGK-Katalog auswählen.")); return; }
-        string key = selected.Key.StartsWith("bgk:", StringComparison.Ordinal) ? selected.SourceId
-            : selected.Key.StartsWith("typ:", StringComparison.Ordinal) ? selected.Key["typ:".Length..selected.Key.LastIndexOf(':')] : "";
-        string? selectedTypeNumber = selected.Key.StartsWith("typ:", StringComparison.Ordinal) ? selected.SourceId : null;
-        EditBgkEntry(key, selectedTypeNumber);
+        if (selected.Key.StartsWith("bgk:", StringComparison.Ordinal)) EditBgkEntry(selected.SourceId, null);
+        else if (selected.Key.StartsWith("typ:", StringComparison.Ordinal)
+            && W.ItemsControl.ItemsControlFromItemContainer(row) is W.TreeViewItem { Tag: CatalogTreeNode parent }
+            && parent.Key.StartsWith("bgk:", StringComparison.Ordinal))
+            EditBgkEntry(parent.SourceId, selected.SourceId);
     }
     private void EditBgkEntry(string key, string? selectedTypeNumber)
     {
+        if (childEditors.IsBusy) return;
         var current = editor.Document.BgkCatalog.Entries.SingleOrDefault(entry => entry.Key == key);
         if (current == null) return;
-        BgkEntry? updated;
-        if (BgkEditTargetPrompt != null) updated = BgkEditTargetPrompt(current, selectedTypeNumber);
-        else if (BgkEditPrompt != null) updated = BgkEditPrompt(current);
-        else
+        if (BgkEditTargetPrompt != null || BgkEditPrompt != null)
         {
-            var dialog = new BgkEntryEditorWindow(current, selectedTypeNumber) { Owner = this };
-            if (dialog.ShowDialog() != true) return;
-            updated = dialog.Result;
+            var updated = BgkEditTargetPrompt != null ? BgkEditTargetPrompt(current, selectedTypeNumber) : BgkEditPrompt!(current);
+            if (updated != null) EditorUi.Guard(this, () => Commit(updated));
         }
-        if (updated == null) return;
-        EditorUi.Guard(this, () =>
+        else ShowEditor(() => new BgkEntryEditorWindow(current, selectedTypeNumber), child => child.Result, Commit);
+
+        void Commit(BgkEntry updated)
         {
             editor.ReplaceBgk(BgkCatalogEditor.Update(editor.Document.BgkCatalog, key, updated, editor.Document.Mappings));
             Refresh();
-        });
+        }
     }
     private void RemoveSelectedBgk()
     {
@@ -1047,7 +1130,7 @@ public sealed class AvaTemplateWindow : Window
                     {
                         Tag = node,
                         Header = new W.TextBlock { Text = node.Label, FontWeight = node.IsLvSupplement || node.IsLvProjectTitle ? System.Windows.FontWeights.Bold : System.Windows.FontWeights.Normal, TextWrapping = TextWrapping.Wrap, MaxWidth = 1000, Margin = new Thickness(3, 4, 3, 4) },
-                        IsExpanded = expansion.GetValueOrDefault(node.Key, root)
+                        IsExpanded = expansion.GetValueOrDefault(node.Key, root && !isBgk)
                     };
                     EditorUi.SelectTreeItemOnClick(item);
                     if (!isBgk && node.Key.StartsWith("item:", StringComparison.Ordinal))

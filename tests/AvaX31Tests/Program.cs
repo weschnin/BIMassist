@@ -1006,6 +1006,9 @@ internal static class Program
             Reject(() => editor.AddLvProjectTitle(new("TooDeep", supplement.Title, "1", "Zu tief")));
             Reject(() => editor.AddLvSupplement(supplement with { Title = new("OriginalBoQ", "EmptyParent", ["02"]) }));
             editor.AddLvSupplement(supplement);
+            var beforeUnitEdit = TemplateJson.Serialize(editor.Document);
+            Reject(() => editor.EditLvSupplement(supplement with { Unit = "St" }));
+            Equal(beforeUnitEdit, TemplateJson.Serialize(editor.Document));
             template = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
             Equal("02.3.0015", template.EffectiveLvEntries.Single(e => e.Id == supplement.Id).Ordinal);
             var rows = new[] { new QuantityTakeoffRow(supplement.Id, 1.234m, "m2", "", "42") };
@@ -1023,6 +1026,79 @@ internal static class Program
             Require(measuredDoc.Descendants(Ns + "BoQCtgy").Select(e => (string?)e.Attribute("ID")).SequenceEqual(["EmptyParent", "ProjectParent"]), "Wrong DA31 ancestors or unmeasured title exported");
             Equal(supplement.Id, (string?)measuredDoc.Descendants(Ns + "Item").Single().Attribute("ID"));
             Equal(Read(source).LvCatalog.Source, template.LvCatalog.Source);
+        });
+        Test("Edited project branch preserves identities, mappings and units in all DA31/DA82 exports", () =>
+        {
+            var source = Fixture.Replace("<QDetermItem><QTakeoff Row=\"do not copy me\"/></QDetermItem>", "<Qty>999</Qty>", StringComparison.Ordinal)
+                .Replace("<BoQBkdn><Type>Item</Type>",
+                "<BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn><BoQBkdn><Type>Item</Type>", StringComparison.Ordinal)
+                .Replace("<BoQBody><Itemlist>", "<BoQBody><BoQCtgy ID=\"SourceLeaf\" RNoPart=\"01\"><LblTx><p><span>Bestand</span></p></LblTx><BoQBody><Itemlist>", StringComparison.Ordinal)
+                .Replace("</Itemlist></BoQBody></BoQCtgy>", "</Itemlist></BoQBody></BoQCtgy></BoQBody></BoQCtgy>", StringComparison.Ordinal);
+            ValidateX82(XDocument.Parse(source));
+            var template = Read(source);
+            template.BgkCatalog.Entries.Add(new("01", "BGK", "", [new("100", "Typ")]));
+            var editor = new TemplateEditor();
+            editor.ImportJson(TemplateJson.Serialize(template));
+            var master = System.Text.Json.JsonSerializer.Serialize(editor.Document.LvCatalog);
+            var root = new LvProjectTitle("ProjectRoot", new("OriginalBoQ", "", []), "02", "Haupttitel");
+            var child = new LvProjectTitle("ProjectLeaf", root.Anchor, "04", "Untertitel");
+            var vacant = new LvProjectTitle("VacantProjectRoot", root.Parent, "09", "Nicht gemessen");
+            editor.AddLvProjectTitle(root); editor.AddLvProjectTitle(child); editor.AddLvProjectTitle(vacant);
+            var position = new LvSupplement("ProjectItem", child.Anchor, "", "0015", "Projektleistung", "m2", "");
+            editor.AddLvSupplement(position);
+            var mapping = new MappingRule { BgkKey = "01", TypeNumber = "100", Positions = [new() { LvItemId = position.Id,
+                Quantity = new() { Kind = QuantityKind.Constant, ConstantValue = 1, Source = null, Unit = "m2" } }] };
+            editor.UpsertMapping(mapping);
+            var mappingBytes = System.Text.Json.JsonSerializer.Serialize(editor.Document.Mappings);
+
+            var before = TemplateJson.Serialize(editor.Document);
+            Reject(() => editor.EditLvProjectTitle("OriginalCategory", "03", "Quelltitel"));
+            Reject(() => editor.RemoveLvProjectTitle("OriginalCategory", removeSubtree: true));
+            Reject(() => editor.EditLvProjectTitle(root.Id, "1", "Kollision mit Quelltitel 01"));
+            Reject(() => editor.RemoveLvProjectTitle(root.Id, removeSubtree: true));
+            Equal(before, TemplateJson.Serialize(editor.Document));
+            editor.EditLvProjectTitle(root.Id, "03", "Neuer Haupttitel");
+            editor.EditLvProjectTitle(child.Id, "05", "Neuer Untertitel");
+            template = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
+            Equal("03.05.0015", template.EffectiveLvEntries.Single(e => e.Id == position.Id).Ordinal);
+            Equal(mappingBytes, System.Text.Json.JsonSerializer.Serialize(template.Mappings));
+
+            foreach (bool only in new[] { false, true })
+            {
+                var output = XDocument.Parse(X82QuantityWriter.SerializeCatalog(template, supplementsOnly: only));
+                ValidateX82(output);
+                AssertDa82Position(output, only);
+                Equal(!only, output.Descendants(SourceNs + "BoQCtgy").Any(el => (string?)el.Attribute("ID") == vacant.Id));
+                Require(!output.Descendants(SourceNs + "Qty").Any(), "Catalog export contains quantities");
+            }
+            var rows = new[] { new QuantityTakeoffRow(position.Id, 1m, "m2", "", "42") };
+            var da82 = XDocument.Parse(X82QuantityWriter.Serialize(template, rows, includeRebDetails: false));
+            ValidateX82(da82);
+            AssertDa82Position(da82, true);
+            var x31 = X31Writer.SerializeMeasured(template, [new(Guid.NewGuid(), "B0000001", position.Id,
+                "03.05.0015", position.Text, position.Unit, "42", "", "", "", "", "", "", rows.Single().Value)]);
+            Validate(x31);
+            Require(XDocument.Parse(x31).Descendants(Ns + "BoQCtgy").Select(e => ((string?)e.Attribute("ID"), (string?)e.Attribute("RNoPart")))
+                .SequenceEqual([(root.Id, "03"), (child.Id, "05")]), "DA31 did not preserve the edited project path");
+
+            editor.RemoveMapping(mapping.Id);
+            before = TemplateJson.Serialize(editor.Document);
+            Reject(() => editor.RemoveLvProjectTitle(root.Id));
+            Equal(before, TemplateJson.Serialize(editor.Document));
+            editor.RemoveLvProjectTitle(root.Id, removeSubtree: true);
+            Equal(vacant.Id, editor.Document.LvProjectTitles!.Single().Id);
+            Require(editor.Document.LvSupplements == null, "Confirmed subtree removal left a stray supplement");
+            Equal(master, System.Text.Json.JsonSerializer.Serialize(editor.Document.LvCatalog));
+
+            void AssertDa82Position(XDocument output, bool only)
+            {
+                var items = output.Descendants(SourceNs + "Item").ToArray();
+                Equal(only ? 1 : template.LvCatalog.Entries.Count + 1, items.Length);
+                var item = items.Single(e => (string?)e.Attribute("ID") == position.Id);
+                Equal("m2", item.Element(SourceNs + "QU")?.Value);
+                Require(item.Ancestors(SourceNs + "BoQCtgy").Select(e => ((string?)e.Attribute("ID"), (string?)e.Attribute("RNoPart"), e.Element(SourceNs + "LblTx")?.Value))
+                    .SequenceEqual([(child.Id, "05", "Neuer Untertitel"), (root.Id, "03", "Neuer Haupttitel")]), "DA82 did not preserve the edited project path");
+            }
         });
         Test("Schema-valid empty leaf variants can supply the only measured position", () =>
         {
@@ -1083,10 +1159,15 @@ internal static class Program
             Equal(addition.Id, editor.Document.EffectiveLvEntries.Last().Id);
             var differentParent = Read(Fixture.Replace("OriginalBoQ", "OtherBoQ", StringComparison.Ordinal)).LvCatalog;
             Equal(2, editor.ReplaceLv(differentParent, LvSupplementReplacement.Keep));
+            var beforeUnresolvedEdit = TemplateJson.Serialize(editor.Document);
+            Reject(() => editor.EditLvProjectTitle(title.Id, "03", "Nicht belegbare neue Teil-OZ"));
+            Reject(() => editor.RemoveLvProjectTitle(title.Id, removeSubtree: true));
+            Equal(beforeUnresolvedEdit, TemplateJson.Serialize(editor.Document));
+            editor.EditLvProjectTitle(title.Id, title.Number, "Retained title text");
             var reopened = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
             var retained = reopened.LvProjectTitles!.Single();
             Require(retained.IsUnresolved && retained.Id == title.Id && retained.Parent.BoqId == title.Parent.BoqId
-                && retained.Number == title.Number && retained.Text == title.Text, "Title metadata was changed during replacement");
+                && retained.Number == title.Number && retained.Text == "Retained title text", "Unresolved text edit changed identity or placement");
             Require(reopened.LvSupplements!.Single() is { IsUnresolved: true, Unit: "m2", Id: "ProjectPosition", Description: "Langtext" }
                 && reopened.EffectiveLvEntries.All(e => e.Id != addition.Id), "Unsafe replacement changed or activated the project position");
             Equal(mapping, System.Text.Json.JsonSerializer.Serialize(reopened.Mappings.Single()));

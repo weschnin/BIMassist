@@ -11,7 +11,7 @@ internal sealed class BgkEntryEditorWindow : Window
 {
     private readonly W.TextBox key = EditorUi.Input();
     private readonly W.TextBox description = EditorUi.Input();
-    private readonly W.TextBox category = EditorUi.Input();
+    private readonly string category;
     private readonly W.TextBox typeNumber = EditorUi.Input();
     private readonly W.TextBox typeDescription = EditorUi.Input();
     private readonly W.DataGrid types = new() { AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false, SelectionMode = W.DataGridSelectionMode.Single, MinHeight = 160 };
@@ -32,21 +32,22 @@ internal sealed class BgkEntryEditorWindow : Window
         Title = editing ? "BGK-Eintrag bearbeiten" : "BGK-Eintrag hinzufügen";
         Width = 700; Height = 650; MinWidth = 560; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         key.Text = existing?.Key ?? ""; key.IsReadOnly = editing;
-        description.Text = existing?.Description ?? ""; category.Text = existing?.Category ?? "";
+        description.Text = existing?.Description ?? ""; category = existing?.Category ?? "";
         typeRows = new ObservableCollection<BgkType>(existing?.Types.Select(type => type with { }).ToList() ?? []);
         var root = new W.DockPanel { Margin = new Thickness(14) };
         var footer = new W.WrapPanel(); W.DockPanel.SetDock(footer, W.Dock.Bottom); root.Children.Add(footer);
         saveButton = EditorUi.Button("Übernehmen", () => Guard(Save)); footer.Children.Add(saveButton);
-        footer.Children.Add(EditorUi.Button("Abbrechen", () => DialogResult = false));
+        footer.Children.Add(EditorUi.Button("Abbrechen", Close));
         var panel = new W.StackPanel(); root.Children.Add(EditorUi.Scroll(panel));
         panel.Children.Add(EditorUi.Text("BGK-Schlüssel und Typnummern sind Zuordnungsschlüssel. Bestehende Schlüssel bleiben hier unverändert; zum Entfernen verknüpfter Schlüssel zuerst die betroffenen Zuordnungen entfernen."));
-        EditorUi.Field(panel, "BGK-Schlüssel", key); EditorUi.Field(panel, "Beschreibung", description); EditorUi.Field(panel, "Kategorie", category);
+        EditorUi.Field(panel, "BGK-Schlüssel", key); EditorUi.Field(panel, "Beschreibung", description);
         panel.Children.Add(EditorUi.Text("Typnummern dieser BGK"));
         types.Columns.Add(new W.DataGridTextColumn { Header = "Typnummer", Binding = new System.Windows.Data.Binding("Number"), Width = 150 });
         types.Columns.Add(new W.DataGridTextColumn { Header = "Typbezeichnung", Binding = new System.Windows.Data.Binding("Description"), Width = new W.DataGridLength(1, W.DataGridLengthUnitType.Star) });
         types.ItemsSource = typeRows; types.SelectionChanged += (_, _) => LoadSelectedType();
         if (!string.IsNullOrEmpty(selectedTypeNumber)) types.SelectedItem = typeRows.FirstOrDefault(type => type.Number == selectedTypeNumber);
         panel.Children.Add(types);
+        panel.Children.Add(EditorUi.Button("Neuen Typ eingeben", StartNewType));
         EditorUi.Field(panel, "Typnummer (bei vorhandenen Typen unveränderlicher Schlüssel)", typeNumber);
         EditorUi.Field(panel, "Typbezeichnung", typeDescription);
         var typeButtons = new W.WrapPanel(); panel.Children.Add(typeButtons);
@@ -62,6 +63,13 @@ internal sealed class BgkEntryEditorWindow : Window
         typeNumber.Text = selectedType?.Number ?? "";
         typeNumber.IsReadOnly = selectedType != null;
         typeDescription.Text = selectedType?.Description ?? "";
+    }
+
+    private void StartNewType()
+    {
+        types.SelectedItem = null;
+        LoadSelectedType();
+        typeNumber.Focus();
     }
 
     private void AddType()
@@ -96,8 +104,8 @@ internal sealed class BgkEntryEditorWindow : Window
             throw new InvalidDataException("BGK-Schlüssel und Beschreibung sind erforderlich.");
         if (!editing && key.Text == "///")
             throw new InvalidDataException("Der BGK-Schlüssel '///' ist reserviert und wird im Katalogbaum nicht angezeigt.");
-        Result = new BgkEntry(key.Text, description.Text, category.Text, typeRows.ToList());
-        DialogResult = true;
+        Result = new BgkEntry(key.Text, description.Text, category, typeRows.ToList());
+        Close();
     }
 
     private void Guard(Action action)

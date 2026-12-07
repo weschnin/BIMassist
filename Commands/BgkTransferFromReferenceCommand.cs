@@ -1,9 +1,6 @@
 using System.IO;
 using System.Text;
-using System.Windows;
-using System.Windows.Controls;
-using WpfComboBox = System.Windows.Controls.ComboBox;
-using Autodesk.Revit.Attributes;
+
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using BIMassist.Ava.Core;
@@ -11,23 +8,12 @@ using BIMassist.Core;
 
 namespace BIMassist.Commands;
 
-[Transaction(TransactionMode.Manual)]
-public sealed class BgkTransferFromReferenceCommand : IExternalCommand
-{
-    public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
-    {
-        var session = new BgkReferenceImportSession(commandData.Application, _ => { });
-        try { return session.RunInContext(commandData.Application, commandData.Application.ActiveUIDocument?.Document, out message); }
-        finally { session.Close(); }
-    }
-}
-
-/// <summary>Shared API-context workflow, used by the manager and the compatibility command.</summary>
+/// <summary>Shared API-context workflow for exact family/type BGK transfer.</summary>
 internal static class BgkReferenceImportWorkflow
 {
     internal static Result Run(UIApplication uiapp, Document? targetDocument, BgkReferenceImportWriter writer, ref string message,
         Func<UIApplication, IReadOnlyList<Document>, Document?>? selectReference = null,
-        Func<string?>? selectReport = null)
+        Func<string?>? selectReport = null, Func<bool>? isCurrent = null, Action<string>? report = null)
     {
         try
         {
@@ -37,11 +23,10 @@ internal static class BgkReferenceImportWorkflow
                 throw new InvalidOperationException("Das Projekt wurde seit dem Klick gewechselt oder geschlossen. Bitte erneut auslösen.");
             if (activeDocument.IsFamilyDocument)
                 throw new InvalidOperationException("Die BGK-Übernahme ist nur in einem Revit-Projekt verfügbar.");
-            var references = uiapp.Application.Documents.Cast<Document>()
-                .Where(document => !document.Equals(activeDocument) && !document.IsFamilyDocument).ToArray();
+            var references = References(uiapp, activeDocument);
             if (references.Length == 0)
                 throw new InvalidOperationException("Es ist kein weiteres geöffnetes Projekt als Referenz verfügbar.");
-            var reference = (selectReference ?? SelectReferenceProject)(uiapp, references);
+            var reference = selectReference?.Invoke(uiapp, references);
             if (reference == null) return Result.Cancelled;
             if (!reference.IsValidObject || reference.IsFamilyDocument || !references.Contains(reference))
                 throw new InvalidOperationException("Das Referenzprojekt wurde geschlossen oder ist nicht mehr verfügbar.");
@@ -51,6 +36,7 @@ internal static class BgkReferenceImportWorkflow
             var hasChanges = plan.Any(entry => entry.Status == BgkTransferStatus.Copy);
             void ShowResult()
             {
+                if (isCurrent?.Invoke() == false) return;
                 var resultDialog = new TaskDialog(hasChanges ? "BGK-Übernahme abgeschlossen" : "BGK-Abgleich")
                 {
                     MainInstruction = hasChanges ? "Geänderte BGK-Typwerte wurden übernommen und rückgelesen."
@@ -59,22 +45,28 @@ internal static class BgkReferenceImportWorkflow
                     CommonButtons = TaskDialogCommonButtons.Ok
                 };
                 resultDialog.Show();
+                if (isCurrent?.Invoke() == false) return;
                 var skipped = plan.Where(x => x.Status is not (BgkTransferStatus.Copy or BgkTransferStatus.AlreadyIdentical)).ToArray();
                 if (skipped.Length == 0) return;
-                var report = new TaskDialog("Nicht übernommene Typen")
+                var reportDialog = new TaskDialog("Nicht übernommene Typen")
                 {
                     MainInstruction = "Nicht übernommene Familien und Typen als Textdatei speichern?",
                     MainContent = "Der Bericht enthält den Grund pro Typ.",
                     CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
                     DefaultButton = TaskDialogResult.No
                 };
-                if (report.Show() == TaskDialogResult.Yes)
+                if (reportDialog.Show() == TaskDialogResult.Yes && isCurrent?.Invoke() != false)
                 {
                     try { SaveSkippedReport(skipped, selectReport ?? ChooseReportPath); }
                     catch (Exception ex) { TaskDialog.Show("Bericht konnte nicht gespeichert werden", ex.Message); }
                 }
             }
-            if (!hasChanges) { ShowResult(); return Result.Succeeded; }
+            if (!hasChanges)
+            {
+                ShowResult();
+                report?.Invoke("BGK-Abgleich abgeschlossen. Keine BGK-Typwerte geändert.");
+                return Result.Succeeded;
+            }
 
             var confirm = new TaskDialog("BGK aus Referenzprojekt übernehmen")
             {
@@ -87,7 +79,7 @@ internal static class BgkReferenceImportWorkflow
                 DefaultButton = TaskDialogResult.No
             };
             if (confirm.Show() != TaskDialogResult.Yes) return Result.Cancelled;
-            if (!activeDocument.IsValidObject || !activeDocument.Equals(uiapp.ActiveUIDocument?.Document))
+            if (isCurrent?.Invoke() == false || !activeDocument.IsValidObject || !activeDocument.Equals(uiapp.ActiveUIDocument?.Document))
                 throw new InvalidOperationException("Das Projekt wurde während der Bestätigung gewechselt oder geschlossen. Bitte erneut auslösen.");
             if (!reference.IsValidObject)
                 throw new InvalidOperationException("Das Referenzprojekt wurde während der Bestätigung geschlossen. Bitte erneut auslösen.");
@@ -100,10 +92,13 @@ internal static class BgkReferenceImportWorkflow
         {
             writer.Committed = null;
             message = ex.Message;
-            TaskDialog.Show("BGK-Übernahme fehlgeschlagen", ex.Message);
+            if (isCurrent?.Invoke() != false) TaskDialog.Show("BGK-Übernahme fehlgeschlagen", ex.Message);
             return Result.Failed;
         }
     }
+
+    internal static Document[] References(UIApplication uiapp, Document activeDocument) => uiapp.Application.Documents.Cast<Document>()
+        .Where(document => document.IsValidObject && !document.Equals(activeDocument) && !document.IsFamilyDocument && !document.IsLinked).ToArray();
 
     internal static (ElementType[] Types, IReadOnlyList<BgkTransferDecision> Decisions) PreparePlan(Document target, Document reference)
     {
@@ -136,31 +131,7 @@ internal static class BgkReferenceImportWorkflow
         return new(parameter is { HasValue: true } ? parameter.AsString() : null, parameter is { IsReadOnly: false });
     }
 
-    private static Document? SelectReferenceProject(UIApplication application, IReadOnlyList<Document> documents)
-    {
-        var choices = documents.Select((document, index) => new ProjectChoice(document,
-            $"{document.Title} — {DocumentLabel(document)}")).ToArray();
-        var window = new Window
-        {
-            Title = "BGK-Referenzprojekt auswählen", Width = 640, Height = 190, MinWidth = 520,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
-            ShowInTaskbar = false, FontFamily = new System.Windows.Media.FontFamily("Segoe UI"), FontSize = 13
-        };
-        BIMassist.UI.Services.ThemeService.Apply(window);
-        if (application.MainWindowHandle != IntPtr.Zero)
-            new System.Windows.Interop.WindowInteropHelper(window).Owner = application.MainWindowHandle;
-        var panel = new StackPanel { Margin = new Thickness(18) };
-        panel.Children.Add(new TextBlock { Text = "Geöffnetes Referenzprojekt auswählen (das aktive Projekt ist ausgeschlossen):", Margin = new Thickness(0, 0, 0, 8) });
-        var combo = new WpfComboBox { ItemsSource = choices, DisplayMemberPath = nameof(ProjectChoice.Label), SelectedIndex = 0, MinHeight = 30 };
-        panel.Children.Add(combo);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
-        var select = new Button { Content = "Auswählen", IsDefault = true, MinWidth = 100, Margin = new Thickness(0, 0, 8, 0) };
-        var cancel = new Button { Content = "Abbrechen", IsCancel = true, MinWidth = 100 };
-        select.Click += (_, _) => { if (combo.SelectedItem is ProjectChoice) window.DialogResult = true; };
-        buttons.Children.Add(select); buttons.Children.Add(cancel); panel.Children.Add(buttons);
-        window.Content = panel;
-        return window.ShowDialog() == true ? (combo.SelectedItem as ProjectChoice)?.Document : null;
-    }
+
 
     private static string Summary(IReadOnlyList<BgkTransferDecision> plan, bool preview) =>
         "Familien-/Typen im aktiven Projekt: " + plan.Count
@@ -218,6 +189,5 @@ internal static class BgkReferenceImportWorkflow
         _ => "Übernommen"
     };
 
-    private static string DocumentLabel(Document document) => string.IsNullOrWhiteSpace(document.PathName) ? document.Title : document.PathName;
-    private sealed record ProjectChoice(Document Document, string Label);
+    internal static string DocumentLabel(Document document) => string.IsNullOrWhiteSpace(document.PathName) ? document.Title : document.PathName;
 }

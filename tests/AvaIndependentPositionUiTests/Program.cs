@@ -22,6 +22,8 @@ internal static class Program
             Console.WriteLine("PASS collapsing the single-position editor leaves LV roots open and all titles closed");
             DoubleClickAcceptsOnlyAnLvPosition();
             Console.WriteLine("PASS LV position double-click validates the current quantity and accepts the clicked row with the saved mapping identity");
+            FormulaBindingCompletesWithItsOwningPosition();
+            Console.WriteLine("PASS formula binding belongs to a single live position draft and only changes on acceptance");
             var t = new AvaTemplate { ReviewScope = "Technical mixed-unit regression fixture" };
             t.BgkCatalog.Entries.Add(new("01-10", "BGK", "", [new("100", "Type")]));
             t.LvCatalog.Entries.AddRange([
@@ -149,7 +151,7 @@ internal static class Program
                 var copy = TemplateJson.Copy(actual); copy.Mappings[0] = updated; TemplateEditor.EnsureValid(copy);
                 Console.WriteLine("PASS actual supplied LV GW_8862428 with independent saved 1 St quantity");
             }
-            Console.WriteLine("PASS modal acceptance of saved St→psch edit, mixed-unit siblings, free constant/formula units, parameter reads and file/edit roundtrip"); return 0;
+            Console.WriteLine("PASS modeless acceptance of saved St→psch edit, mixed-unit siblings, free constant/formula units, parameter reads and file/edit roundtrip"); return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
@@ -180,10 +182,10 @@ internal static class Program
         var window = new AvaTemplateWindow(new AvaWorkspace(path + ".workspace.json")) { PendingPrompt = () => MessageBoxResult.No, ShowInTaskbar = false };
         int opened = 0;
         Exception? failure = null;
-        var timer = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromMilliseconds(20) };
-        timer.Tick += (_, _) =>
+        void CheckChild()
         {
-            if (window.OwnedWindows.OfType<PositionEditorWindow>().FirstOrDefault() is not { IsLoaded: true } child) return;
+            var child = window.OwnedWindows.OfType<PositionEditorWindow>().Single();
+            DrainDispatcher(child);
             opened++;
             try
             {
@@ -203,8 +205,8 @@ internal static class Program
                     "Saved LV row was selected below the visible tree viewport");
             }
             catch (Exception ex) { failure = ex; }
-            finally { child.Close(); }
-        };
+            finally { child.Close(); DrainDispatcher(window); }
+        }
         try
         {
             TemplateJson.Save(path, template);
@@ -219,17 +221,18 @@ internal static class Program
             var mappedRow = TreeRows(tree).Single(row => row.Tag is MappingTreeNode node && node.Position?.Id == saved.Id);
             Check(mappedRow.IsVisible, "Mapped row was not realized for the edit actions");
             mappedRow.IsSelected = true;
-            timer.Start();
             ((DockPanel)tab.Content).Children.OfType<WrapPanel>().SelectMany(panel => panel.Children.OfType<Button>())
                 .Single(button => Equals(button.Content, "Ausgewählte bearbeiten…")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            CheckChild();
             if (failure != null) throw failure;
             Check(opened == 1, "Edit button did not open the saved position editor");
             mappedRow.IsSelected = false;
             DoubleClick((TextBlock)mappedRow.Header);
+            CheckChild();
             if (failure != null) throw failure;
             Check(opened == 2, "Double-click on the mapped position header did not open the saved position editor");
         }
-        finally { timer.Stop(); window.Close(); File.Delete(path); }
+        finally { window.Close(); File.Delete(path); }
     }
 
     private static void CollapseAllLeavesFirstLvLevelVisible()
@@ -296,11 +299,56 @@ internal static class Program
             catch (Exception ex) { failure = ex; }
             finally { if (editor.IsVisible) editor.Close(); }
         }));
-        bool? accepted = editor.ShowDialog();
+        editor.Show(); DrainDispatcher(editor);
         if (failure != null) throw failure;
-        Check(accepted == true && editor.Result is { LvItemId: "target", Quantity: { ConstantValue: 3, Unit: "St" } } result
+        Check(!editor.IsVisible && editor.Result is { LvItemId: "target", Quantity: { ConstantValue: 3, Unit: "St" } } result
             && result.Id == saved.Id && saved.LvItemId == "saved" && saved.Quantity.ConstantValue == 2,
             "LV position double-click did not accept the clicked row and current quantity under the original identity without mutating the saved draft");
+    }
+
+    private static void FormulaBindingCompletesWithItsOwningPosition()
+    {
+        var saved = new MappingPosition { LvItemId = "saved", Quantity = new() { Kind = QuantityKind.Formula, Source = null,
+            Unit = "St", Expression = "Anzahl", Variables = [new() { Name = "Anzahl", Unit = "1", Source = new()
+            { Kind = ParameterKind.ByName, Name = "Exakte Stückzahl", Scope = ParameterScope.Instance, Spec = "NUMBER" } }] } };
+        var position = new PositionEditorWindow(HierarchicalLvFixture(), saved) { ShowInTaskbar = false };
+        try
+        {
+            position.Show(); Tabs(position).SelectedIndex = 1; DrainDispatcher(position);
+            var variables = Field<ListBox>(position, "variables");
+            var tools = Field<StackPanel>(position, "formulaPanel").Children.OfType<WrapPanel>().Single();
+            variables.SelectedIndex = 0;
+            Click(tools, "Bearbeiten…");
+            var child = position.OwnedWindows.OfType<FormulaVariableWindow>().Single();
+            Check(child.IsVisible && !((UIElement)position.Content).IsEnabled, "Formula editor did not own the active edit surface");
+            Click(tools, "Parameter hinzufügen…");
+            Check(position.OwnedWindows.Count == 1, "A second formula editor overlapped the first");
+            var source = FormulaSource(child);
+            Field<TextBox>(source, "name").Text = "Nur verworfen";
+            Click(((DockPanel)child.Content).Children.OfType<WrapPanel>().Single(), "Abbrechen");
+            DrainDispatcher(position);
+            Check(position.BuildPosition().Quantity!.Variables.Single().Source.Name == "Exakte Stückzahl", "Cancelled formula binding leaked into the position draft");
+
+            Click(tools, "Bearbeiten…");
+            child = position.OwnedWindows.OfType<FormulaVariableWindow>().Single();
+            Field<TextBox>(FormulaSource(child), "name").Text = "Übernommene Stückzahl";
+            Click(((DockPanel)child.Content).Children.OfType<WrapPanel>().Single(), "Übernehmen");
+            DrainDispatcher(position);
+            Check(!child.IsVisible && position.BuildPosition().Quantity!.Variables.Single().Source.Name == "Übernommene Stückzahl"
+                && saved.Quantity.Variables.Single().Source.Name == "Exakte Stückzahl", "Formula acceptance did not apply only to its owning draft");
+
+            variables.SelectedIndex = 0;
+            Click(tools, "Bearbeiten…");
+            child = position.OwnedWindows.OfType<FormulaVariableWindow>().Single();
+            Field<TextBox>(FormulaSource(child), "name").Text = "Zu spät eingetroffen";
+            Click(((DockPanel)child.Content).Children.OfType<WrapPanel>().Single(), "Übernehmen");
+            position.Close(); DrainDispatcher(position);
+            Check(position.BuildPosition().Quantity!.Variables.Single().Source.Name == "Übernommene Stückzahl", "Closed position accepted a queued formula callback");
+        }
+        finally { position.Close(); }
+
+        static ParameterSourceEditor FormulaSource(FormulaVariableWindow child) =>
+            ((StackPanel)((DockPanel)child.Content).Children.OfType<ScrollViewer>().Single().Content).Children.OfType<ParameterSourceEditor>().Single();
     }
 
     private static TabControl Tabs(Window window) => ((DockPanel)window.Content).Children.OfType<TabControl>().Single();
@@ -359,7 +407,7 @@ internal static class Program
     }
     private static MappingPosition Accept(PositionEditorWindow window)
     {
-        // Fail before opening a modal dialog if validation would produce an unexpected message box.
+        // Fail before opening an editor if validation would produce an unexpected message box.
         try { typeof(PositionEditorWindow).GetMethod("EnsurePositionValid", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, [window.BuildPosition()]); }
         catch (TargetInvocationException ex) { throw ex.InnerException!; }
         window.ShowInTaskbar = false; window.WindowStartupLocation = WindowStartupLocation.Manual; window.Left = -10000; window.Top = -10000;
@@ -367,7 +415,8 @@ internal static class Program
             var root = (DockPanel)window.Content;
             root.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().Single(b => (string)b.Content == "Position übernehmen").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }));
-        Check(window.ShowDialog() == true && window.Result != null, "Actual position acceptance button did not return a result");
+        window.Show(); DrainDispatcher(window);
+        Check(!window.IsVisible && window.Result != null, "Actual position acceptance button did not return a result");
         return window.Result!;
     }
     private static void SelectKind(object window, string name) { var c = Field<ComboBox>(window, "quantityKind"); c.SelectedItem = c.Items.Cast<ComboBoxItem>().Single(i => i.Tag.ToString() == name); }

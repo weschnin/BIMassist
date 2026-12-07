@@ -61,5 +61,28 @@ internal static class SessionTests
             session.Close(); app.Idle();
         }
         Console.WriteLine("PASS BGK Manager Denied/TimedOut requests allow explicit retry");
+
+        var lastEvent = ExternalEvent.Last;
+        var direct = new BgkReferenceImportSession(app, messages.Add, ownExternalEvent: false);
+        var linked = new Document { IsLinked = true };
+        app.Application.Documents.Add(linked);
+        reference.Symbols[0].Bgk!.Value = "09-30";
+        TaskDialog.Reset();
+        bool isCurrent = true;
+        TaskDialog.OnShow = _ => isCurrent = false;
+        Document? Choose(UIApplication _, IReadOnlyList<Document> choices) => choices.Single();
+        if (direct.RunInContext(app, target, out _, Choose, () => isCurrent) != Result.Failed
+            || target.Symbols[0].Bgk!.Value != "09-29")
+            throw new Exception("A stale AVA editor must not publish after confirmation, even with the same active project");
+        TaskDialog.Reset(); isCurrent = true;
+        if (direct.RunInContext(app, target, out _, Choose, () => isCurrent) != Result.Succeeded
+            || target.Symbols[0].Bgk!.Value != "09-30" || !ReferenceEquals(ExternalEvent.Last, lastEvent))
+            throw new Exception("A valid AVA transfer must use the shared writer and exclude linked sources without creating another native event");
+        ApiContext.Allowed = false;
+        try { direct.Close(inApiContext: false); }
+        finally { ApiContext.Allowed = true; }
+        app.Idle();
+        if (app.IdlingSubscribers != 0) throw new Exception("Direct reference session did not detach in API context");
+        Console.WriteLine("PASS AVA BGK reference transfer: modeless choice, post-consent liveness, shared write, and API-context cleanup");
     }
 }

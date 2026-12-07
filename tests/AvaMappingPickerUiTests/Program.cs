@@ -17,6 +17,7 @@ internal static class Program
             Console.WriteLine("PASS Add uses one position editor; accepted quantities append and cancellation changes nothing");
             LvPickerExpansionOnOpen();
             Console.WriteLine("PASS LV pickers open at the first level; edit reveals the existing position");
+            LegacyPickerCanAcceptWithoutModalState();
             PickerDisplaysSourceUnit();
             Console.WriteLine("PASS picker displays immutable source LV unit");
             DoubleClickOpensExactSourceLongTextWithoutSelecting();
@@ -58,6 +59,19 @@ internal static class Program
         }
     }
 
+    private static void LegacyPickerCanAcceptWithoutModalState()
+    {
+        var picker = new LvPositionPickerWindow(Fixture(), ["second"]) { ShowInTaskbar = false };
+        try
+        {
+            picker.Show();
+            Click(picker, "Auswahl übernehmen");
+            Check(!picker.IsVisible && picker.Result?.SequenceEqual(["second"]) == true,
+                "Accept did not close the modeless picker with its exact selection");
+        }
+        finally { picker.Close(); }
+    }
+
     private static AvaTemplate Fixture()
     {
         var template = new AvaTemplate { ReviewScope = "Mapping picker UI test" };
@@ -80,8 +94,7 @@ internal static class Program
         bool accept = false;
         int observed = 0;
         Exception? driverFailure = null;
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
-        timer.Tick += (_, _) =>
+        void ObserveAndClose()
         {
             if (group.OwnedWindows.OfType<LvPositionPickerWindow>().FirstOrDefault() is { } picker)
             {
@@ -99,30 +112,38 @@ internal static class Program
                     var rows = tree.Items.OfType<TreeViewItem>().Select(Rows).SelectMany(items => items).ToArray();
                     Check(!rows.Single(row => row.Tag is CatalogTreeNode { Key: "item:first" }).IsEnabled, "Previously assigned LV item can be selected again");
                     rows.Single(row => row.Tag is CatalogTreeNode node && node.Key == "item:" + choice).IsSelected = true;
-                    if (!accept) return;
-                    ((CheckBox)typeof(PositionEditorWindow).GetField("hasQuantity", flags)!.GetValue(editor)!).IsChecked = true;
-                    ((TextBox)typeof(PositionEditorWindow).GetField("constantValue", flags)!.GetValue(editor)!).Text = "2";
-                    Click(editor, "Position übernehmen");
-                    Check(!editor.IsVisible, "Accepting a valid position did not close the editor");
+                    if (accept)
+                    {
+                        ((CheckBox)typeof(PositionEditorWindow).GetField("hasQuantity", flags)!.GetValue(editor)!).IsChecked = true;
+                        ((TextBox)typeof(PositionEditorWindow).GetField("constantValue", flags)!.GetValue(editor)!).Text = "2";
+                        Click(editor, "Position übernehmen");
+                        Check(!editor.IsVisible, "Accepting a valid position did not close the editor");
+                    }
                 }
                 catch (Exception ex) { driverFailure ??= ex; }
                 finally { if (editor.IsVisible) editor.Close(); }
             }
-        };
+            var frame = new DispatcherFrame();
+            group.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => frame.Continue = false));
+            Dispatcher.PushFrame(frame);
+        }
         try
         {
-            group.Show(); timer.Start();
+            group.Show();
             var groupTabs = ((DockPanel)group.Content).Children.OfType<TabControl>().Single();
             var commands = ((DockPanel)((TabItem)groupTabs.Items[2]).Content).Children.OfType<WrapPanel>().Single();
             var add = commands.Children.OfType<Button>().Single(b => b.Content.ToString()!.Contains("hinzufügen"));
             add.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            ObserveAndClose();
             Check(!openedCheckboxPicker && observed == 1, "Add must open one complete position editor, not a checkbox picker");
             Check(driverFailure == null && group.BuildRule().Positions.Select(p => p.Id).SequenceEqual([saved.Id]), "Cancelling Add changed the mapping: " + driverFailure);
             accept = true;
             add.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            ObserveAndClose();
             Check(driverFailure == null && group.BuildRule().Positions.Select(p => p.LvItemId).SequenceEqual(["first", "second"]), "One accepted position must append: " + driverFailure);
             choice = "third";
             add.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            ObserveAndClose();
             Check(driverFailure == null && observed == 3 && group.IsVisible, "Add must be repeatable without closing the mapping editor: " + driverFailure);
             var positionTab = (TabItem)((TabControl)((DockPanel)group.Content).Children.OfType<TabControl>().Single()).Items[2];
             var grid = ((DockPanel)positionTab.Content).Children.OfType<DataGrid>().Single();
@@ -133,7 +154,7 @@ internal static class Program
                 "Adding additional positions altered the saved sibling quantity");
             Check(template.LvCatalog.Entries.Single(p => p.Id == "second").Unit == "m²", "Source LV unit was mutated");
         }
-        finally { timer.Stop(); group.Close(); }
+        finally { group.Close(); }
     }
 
     private static void DoubleClickOpensExactSourceLongTextWithoutSelecting()

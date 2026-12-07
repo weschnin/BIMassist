@@ -121,7 +121,7 @@ dotnet build BIMassist.csproj -c Release -p:DeployToRevit=false -p:UseRevitApiDo
 
 Es wird keine zweite UI-DLL erzeugt. Die bereits vorhandene Autodesk.Revit.SDK-Paketreferenz liefert ausschließlich gepinnte Build-APIs; RevitAPI/RevitAPIUI bleiben `Private=false`. Alte lose Bildkopien im Standard-bin-Ausgang sind historisch vorhandene Buildausgaben, keine notwendigen UI-Laufzeitdateien; sie sind nicht Teil des Zwei-Dateien-Deployments. Benutzerkataloge, Projekte und Familientemplates sind Nutzdaten, keine einkompilierbaren Themeabhängigkeiten.
 
-Der Auftrag untersagt automatischen Push und Veröffentlichung. Produktivdateien unter Addins werden nicht durch Testbuilds ersetzt. Vor einer ausdrücklich freigegebenen Bereitstellung: Revit geschlossen prüfen, bisherige DLL und Manifest sichern, exaktes geprüftes Artefakt kopieren und installierten Hash/Version/Manifestziel zurücklesen.
+Der Auftrag untersagt automatischen Push und Veröffentlichung. Produktivdateien unter Addins werden nicht durch Testbuilds ersetzt. Für die benutzerweite Bereitstellung: Revit geschlossen prüfen, exaktes geprüftes Artefakt kopieren und installierten Hash, Version und Manifestziel zurücklesen. Nextcloud-Backups erfolgen nur nach direkter Anweisung.
 
 Alle automatisierten WPF-Tests sind auf einem nicht aktivierten separaten Win32-Desktop auszuführen, mit frischen `BIMASSIST_AVA_WORKSPACE_SETTINGS`- und `BIMASSIST_AVA_PARAMETER_CHOICES`-Pfaden. Ein außerhalb des Bildschirms platziertes Fenster isoliert native Dialoge nicht ausreichend.
 

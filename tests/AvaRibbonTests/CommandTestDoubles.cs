@@ -102,9 +102,11 @@ namespace BIMassist.Ava.Views
     {
         public AvaTemplateWindow() { }
         public AvaTemplateWindow(IReadOnlyList<string> manualUnitChoices) { }
-        internal bool BgkManagerTransferEnabled { get; set; }
+        internal bool BgkRevitActionsEnabled { get; set; }
         internal string? LvExportProjectPath { get; set; }
-        internal Action<string, string?[]>? PostBgkManagerTransfer { get; set; }
+        internal Action<BgkRevitRequest>? PostBgkRevitAction { get; set; }
+        internal string? BgkStatus { get; private set; }
+        internal void ShowBgkStatus(string message) => BgkStatus = message;
         internal bool TakeoffNavigationEnabled { get; set; }
         internal Action? PostTakeoffNavigation { get; set; }
         internal bool IsVisible { get; set; }
@@ -147,6 +149,23 @@ namespace BIMassist.Properties
 }
 namespace BIMassist.Ava.Revit
 {
+    internal sealed class AvaBgkRevitActions(BIMassist.Ava.Views.AvaTemplateWindow editor)
+    {
+        internal static List<BIMassist.Ava.Views.BgkRevitRequest> Executed { get; } = [];
+        internal static Action<BIMassist.Ava.Views.BgkRevitRequest>? EnqueueResult { get; private set; }
+        internal static int CloseCalls { get; private set; }
+        internal void Execute(Autodesk.Revit.UI.UIApplication application, BIMassist.Ava.Views.BgkRevitRequest request,
+            Func<bool> isCurrent, Action<BIMassist.Ava.Views.BgkRevitRequest> enqueue)
+        {
+            if (!Autodesk.Revit.UI.ExternalEvent.InCallback || !isCurrent())
+                throw new InvalidOperationException("BGK action ran outside the original Revit context.");
+            Executed.Add(request);
+            EnqueueResult = enqueue;
+            editor.ShowBgkStatus("BGK-Modellaktion geprüft");
+        }
+
+        internal void Close(bool inApiContext) => CloseCalls++;
+    }
     internal static class AvaQuantityRunWindowHost
     {
         internal static bool IsShuttingDown { get; set; }
@@ -158,21 +177,6 @@ namespace BIMassist.Ava.Revit
 }
 namespace BIMassist.Commands
 {
-    internal static class BGKManagerCommandStartup
-    {
-        internal static Func<Func<bool>, bool>? ConfirmTransfer { get; set; }
-        internal static List<string> TransferredXml { get; } = [];
-        internal static string?[] TransferredProtectedPaths { get; private set; } = [];
-        internal static bool TransferCatalog(Autodesk.Revit.UI.UIApplication application, string xml, string?[] paths, Func<bool> isCurrent)
-        {
-            if (!Autodesk.Revit.UI.ExternalEvent.InCallback || !isCurrent())
-                throw new InvalidOperationException("Transfer ran outside the original Revit context.");
-            if (ConfirmTransfer?.Invoke(isCurrent) == false) return false;
-            TransferredProtectedPaths = paths;
-            TransferredXml.Add(xml);
-            return true;
-        }
-    }
     internal static class AvaQuantityTakeoffCommand
     {
         internal static int OpenCalls { get; private set; }

@@ -13,8 +13,8 @@ internal static class FileViewerWiringTests
         var end = app.IndexOf("new PushButtonData(\"Metadaten\"", start, StringComparison.Ordinal);
         var ribbon = app[start..end];
         Program.Check(!ribbon.Contains("AvaLvViewerCommand") && !ribbon.Contains("BgkTransferFromReferenceCommand")
-            && ribbon.Contains("BGKManagerCommandStartup") && ribbon.Contains("AvaTemplateCommand") && ribbon.Contains("AvaQuantityTakeoffCommand"),
-            "Ribbon must retain Manager/Vorlagen/Mengenermittlung and remove separate file-viewer/reference entries.");
+            && !ribbon.Contains("BGKManagerCommandStartup") && ribbon.Contains("AvaTemplateCommand") && ribbon.Contains("AvaQuantityTakeoffCommand"),
+            "Ribbon must retain Vorlagen/Mengenermittlung and remove the separate manager/file-viewer/reference entries.");
         var host = Read("Ava/Revit/AvaQuantityRunWindowHost.cs");
         Program.Check(host.Contains("new AvaFileViewerSession(window, window.ShowStatus")
             && host.Contains("openX31Viewer:") && host.Contains("fileViewers?.OpenX31()")

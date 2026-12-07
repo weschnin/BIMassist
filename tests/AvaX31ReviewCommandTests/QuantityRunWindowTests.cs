@@ -79,6 +79,38 @@ internal static class QuantityRunWindowTests
         Console.WriteLine("PASS: mandatory rightmost BGK metadata, exact values, retired column and reordering (real WPF).");
     }
 
+    internal static void DescriptionFitsAllRecords()
+    {
+        var longest = string.Concat(Enumerable.Repeat("Weit spannendes Bauteil — Maßangaben α  ", 6));
+        var records = Enumerable.Range(1, 150).Select(i => Record(i.ToString()) with
+            { BgkTypeDescription = i == 150 ? longest : "Kurz" }).ToArray();
+        var settings = new AvaQuantityViewSettings { Columns = [new("BgkTypeDescription", 0, true, 110)] };
+        var window = WithSettings(Run(records), settings, _ => { });
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var grid = Grid(window);
+            var description = grid.Columns.Single(column => column.SortMemberPath == "BgkTypeDescription");
+            var text = new TextBlock { Text = longest, FontFamily = grid.FontFamily, FontSize = grid.FontSize };
+            text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Check(grid.ItemContainerGenerator.ContainerFromIndex(149) == null, "The longest row must start unrealized");
+            Check(description.ActualWidth >= text.DesiredSize.Width && grid.EnableRowVirtualization,
+                "Beschreibung must fit even a row outside the viewport, ignoring a narrower saved width");
+            grid.ScrollIntoView(grid.Items[149], description);
+            window.UpdateLayout();
+            var cell = description.GetCellContent(grid.Items[149]);
+            Check(cell is TextBlock { IsVisible: true, Text: var value } && value == longest
+                && cell.RenderSize.Width >= text.DesiredSize.Width, "The last description must be reachable through the grid scrollbars");
+            var wide = description.ActualWidth;
+            window.SetRun(Run(Record() with { BgkTypeDescription = "Kurz" }));
+            window.UpdateLayout();
+            Check(description.ActualWidth < wide && description.ActualWidth >= description.MinWidth,
+                "Beschreibung must refit when a recalculation replaces the long records");
+        }
+        finally { window.Close(); }
+    }
+
     internal static void MarksCurrentRevitSelection()
     {
         var run = Run(Record("12") with { FamilyName = "Show" }, Record("00012") with { FamilyName = "Show" },

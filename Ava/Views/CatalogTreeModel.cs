@@ -6,6 +6,8 @@ using BIMassist.Ava.Core;
 
 namespace BIMassist.Ava.Views;
 
+internal sealed record LvProjectTitlePlacement(LvTitleAnchor Parent, string Label);
+
 internal sealed class CatalogTreeNode(string key, string label, string sourceId = "")
 {
     public string Key { get; } = key;
@@ -17,7 +19,7 @@ internal sealed class CatalogTreeNode(string key, string label, string sourceId 
     public bool IsUnresolvedLvSupplement { get; init; }
     public bool CanAddLvSupplement { get; set; }
     public bool IsLvProjectTitle { get; init; }
-    public bool CanAddLvProjectTitle { get; set; }
+    public IReadOnlyList<LvProjectTitlePlacement> LvTitlePlacements { get; set; } = [];
     public string? LvPositionPlacementHint { get; set; }
 }
 
@@ -59,24 +61,49 @@ internal static class CatalogTreeModel
             var projectTitles = layout.PlacedProjectTitles.ToLookup(t => t.Parent.Key);
             var attached = layout.PlacedSupplements(template.LvSupplements ?? [])
                 .ToLookup(s => (s.Title.Key, s.AfterSourceItemId));
-            void Merge(CatalogTreeNode node)
+            void SetTitlePlacements(CatalogTreeNode node, CatalogTreeNode? childTarget, CatalogTreeNode? siblingTarget, CatalogTreeNode root)
+            {
+                if (!includeUnresolved) return; // The position picker does not author titles.
+                var choices = new List<LvProjectTitlePlacement>(3);
+                void Add(CatalogTreeNode? target, string kind)
+                {
+                    if (target?.LvTitle is not { } anchor || layout.ProjectTitleParentError(anchor) != null
+                        || choices.Any(choice => choice.Parent.Key == anchor.Key)) return;
+                    var path = anchor.NumberParts.Count == 0 ? target.Label : string.Join(".", anchor.NumberParts);
+                    choices.Add(new(anchor, $"{kind} — {path}"));
+                }
+                if (childTarget != root) Add(childTarget, "Untertitel");
+                if (siblingTarget != root) Add(siblingTarget, "Nebentitel unter");
+                Add(root, "Haupttitel auf oberster Ebene");
+                node.LvTitlePlacements = choices;
+            }
+            void Merge(CatalogTreeNode node, CatalogTreeNode? parent, CatalogTreeNode? grandparent, CatalogTreeNode root)
             {
                 if (node.Key.StartsWith("item:", StringComparison.Ordinal))
                 {
                     node.CanAddLvSupplement = node.LvTitle is { } anchor && layout.PositionTitles.ContainsKey(node.SourceId)
                         && layout.PositionPlacementError(anchor) == null;
+                    SetTitlePlacements(node, null, grandparent, root);
                     return;
                 }
                 if (node.LvTitle is not { } title) return;
+                SetTitlePlacements(node, node, parent, root);
                 node.Children.AddRange(projectTitles[title.Key].Select(ProjectTitleNode));
-                foreach (var child in node.Children) Merge(child);
-                node.CanAddLvProjectTitle = layout.ProjectTitleParentError(title) == null;
+                foreach (var child in node.Children) Merge(child, node, parent, root);
                 node.LvPositionPlacementHint = layout.PositionPlacementError(title);
                 node.CanAddLvSupplement = node.LvPositionPlacementHint == null;
                 if (!node.CanAddLvSupplement) return;
                 var existing = node.Children.ToArray(); node.Children.Clear();
                 bool inserted = false;
-                void Insert(string after) => node.Children.AddRange(attached[(title.Key, after)].Select(SupplementNode));
+                void Insert(string after)
+                {
+                    foreach (var addition in attached[(title.Key, after)])
+                    {
+                        var supplement = SupplementNode(addition);
+                        SetTitlePlacements(supplement, null, parent, root);
+                        node.Children.Add(supplement);
+                    }
+                }
                 foreach (var child in existing)
                 {
                     bool position = child.Key.StartsWith("item:", StringComparison.Ordinal);
@@ -86,7 +113,7 @@ internal static class CatalogTreeModel
                 }
                 if (!inserted) Insert("");
             }
-            foreach (var root in roots) Merge(root);
+            foreach (var root in roots) Merge(root, null, null, root);
             if (includeUnresolved)
             {
                 var unresolved = (template.LvSupplements ?? []).Where(s => s.IsUnresolved).ToArray();
@@ -254,7 +281,7 @@ internal static class CatalogTreeModel
     private static CatalogTreeNode CopyWithoutChildren(CatalogTreeNode node) => new(node.Key, node.Label, node.SourceId)
         { LvTitle = node.LvTitle, IsLvSupplement = node.IsLvSupplement, IsUnresolvedLvSupplement = node.IsUnresolvedLvSupplement,
             CanAddLvSupplement = node.CanAddLvSupplement, IsLvProjectTitle = node.IsLvProjectTitle,
-            CanAddLvProjectTitle = node.CanAddLvProjectTitle, LvPositionPlacementHint = node.LvPositionPlacementHint };
+            LvTitlePlacements = node.LvTitlePlacements, LvPositionPlacementHint = node.LvPositionPlacementHint };
 
     private static string ReadText(XElement? element)
     {

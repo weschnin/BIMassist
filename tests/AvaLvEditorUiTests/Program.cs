@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Threading;
 using BIMassist.Ava.Core;
@@ -22,6 +23,8 @@ internal static class Program
             Environment.SetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES", Path.Combine(scratch, "parameter-choices.json"));
             ManageProjectSupplementsThroughCatalog();
             Console.WriteLine("PASS catalog adds, edits, moves and explicitly removes only project supplements");
+            ManageProjectTitleBranches();
+            Console.WriteLine("PASS project title placement, renumbering and scoped deletion respect the original OZ hierarchy");
             LvCatalogExportButtonsWriteOnlyNewQuantityFreeFiles();
             Console.WriteLine("PASS both LV catalog buttons save quantity-free exports without replacing protected or existing files");
             AddedSupplementRevealsAndFocusesExactRow();
@@ -87,6 +90,8 @@ internal static class Program
             var before = TemplateJson.Copy(editor.Document.LvCatalog);
             Row(tree, "item:second").IsSelected = true;
             Check(add!.IsEnabled && !remove!.IsEnabled, "Source row must be addable after, never removable");
+            Check(window.FindName("LvTitleAdd") is Button { IsEnabled: true },
+                "A selected leaf position must offer creation alongside its containing title when the breakdown allows it");
             var beforeSubmission = TemplateJson.Serialize(editor.Document);
             // Escape hatch for a regression in the test driver itself, not a way to pass this check.
             var rescue = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -162,15 +167,16 @@ internal static class Program
                 var child = window.OwnedWindows.OfType<LvProjectTitleEditorWindow>().SingleOrDefault();
                 try
                 {
-                    Check(child != null, "Missing modal project title editor");
+                    Check(child != null, "Missing owned project title editor");
                     ((TextBox)child!.FindName("LvTitleNumber")).Text = "03";
                     ((TextBox)child.FindName("LvTitleText")).Text = "Projektabschnitt";
                     ((Button)child.FindName("LvTitleAccept")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    Check(!child.IsVisible, "Valid project title did not close the modal");
+                    Check(!child.IsVisible, "Valid project title did not close the editor");
                 }
                 catch (Exception ex) { titleFailure = ex; if (child?.IsVisible == true) child.Close(); }
             }));
             ((Button)window.FindName("LvTitleAdd")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             if (titleFailure != null) throw titleFailure;
             var title = editor.Document.LvProjectTitles!.Single();
             var projectRow = Row(Row(tree, "boq:boq"), "category:" + title.Id);
@@ -193,6 +199,115 @@ internal static class Program
                 ((TextBox)child.FindName("LvSupplementUnit")).Text = "St";
                 ((TextBox)child.FindName("LvSupplementDescription")).Text = "Langtext\n\nAbsatz 2";
             });
+        }
+        finally { window.Close(); }
+    }
+
+    private static void ManageProjectTitleBranches()
+    {
+        var fixture = SnapshotFixture();
+        const string xml = """
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><BoQ ID="boq"><BoQInfo>
+            <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+            <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+            <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody>
+            <BoQCtgy ID="outer" RNoPart="01"><BoQBody><BoQCtgy ID="leaf" RNoPart="02"><BoQBody><Itemlist>
+            <Item ID="second" RNoPart="0010"><QU>St</QU></Item></Itemlist></BoQBody></BoQCtgy></BoQBody></BoQCtgy>
+            </BoQBody></BoQ></GAEB>
+            """;
+        using var source = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml));
+        fixture.LvCatalog = CatalogReaders.ReadX82(source, "source.x82");
+        var window = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No, ShowInTaskbar = false, Left = -10000, Top = -10000 };
+        var editor = Field<TemplateEditor>(window, "editor");
+        editor.ImportJson(TemplateJson.Serialize(fixture));
+        typeof(AvaTemplateWindow).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null);
+        window.Show();
+        ((TabControl)window.FindName("EditorTabs")).SelectedIndex = 2;
+        try
+        {
+            var tree = (TreeView)window.FindName("LvCatalogTree");
+            var before = System.Text.Json.JsonSerializer.Serialize(editor.Document.LvCatalog);
+            Button ButtonOf(string name) => (Button)window.FindName(name);
+            void Invoke(string name) => ButtonOf(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Row(tree, "item:second").IsSelected = true;
+            Check(!ButtonOf("LvTitleEdit").IsEnabled && !ButtonOf("LvTitleRemove").IsEnabled, "Master position cannot be edited or deleted");
+            var parent = Author("LvTitleAdd", "03", "Projekthaupttitel", 2, "");
+            Check(parent.Parent.NumberParts.Count == 0, "Adding from a position must offer the true root, not use the position path as a title");
+            Check(tree.SelectedItem == Row(tree, "category:" + parent.Id), "New title must be revealed and selected");
+            var child = Author("LvTitleAdd", "04", "Projektuntertitel", 2, parent.Id);
+            Check(child.Parent.CategoryId == parent.Id && ButtonOf("LvSupplementAdd").IsEnabled,
+                "A true child must go one OZ level deeper and the resulting leaf must accept positions");
+            Row(tree, "category:leaf").IsSelected = true;
+            Check(!ButtonOf("LvTitleEdit").IsEnabled && !ButtonOf("LvTitleRemove").IsEnabled, "Master title cannot be edited or deleted");
+            var sibling = Author("LvTitleAdd", "07", "Nebentitel", 2, "outer");
+            Check(sibling.Parent.CategoryId == "outer", "Leaf title sibling must use the exact containing source category");
+
+            Row(tree, "category:" + child.Id).IsSelected = true;
+            DriveEditor(window, () => Invoke("LvSupplementAdd"), position =>
+            {
+                ((TextBox)position.FindName("LvSupplementNumber")).Text = "0010";
+                ((TextBox)position.FindName("LvSupplementText")).Text = "Projektleistung";
+                ((TextBox)position.FindName("LvSupplementUnit")).Text = "St";
+            });
+            var position = editor.Document.LvSupplements!.Single();
+            var rule = TemplateJson.Copy(editor.Document.Mappings.Single());
+            rule.Positions.Add(new() { LvItemId = position.Id }); editor.UpsertMapping(rule);
+            var mappings = System.Text.Json.JsonSerializer.Serialize(editor.Document.Mappings);
+
+            Row(tree, "category:" + parent.Id).IsSelected = true;
+            var changed = Author("LvTitleEdit", "05", "Geänderter Haupttitel", 1, "");
+            Check(changed.Id == parent.Id && editor.Document.EffectiveLvEntries.Single(e => e.Id == position.Id) is { Ordinal: "05.04.0010", Unit: "St" }
+                && System.Text.Json.JsonSerializer.Serialize(editor.Document.Mappings) == mappings, "Editing a parent must update exact descendant anchors and preserve all mapping identities and units");
+            var snapshot = TemplateJson.Serialize(editor.Document);
+            var errors = new List<string>();
+            window.ErrorReporter = ex => errors.Add(ex.Message);
+            int confirmations = 0;
+            window.RemovalPrompt = _ => { confirmations++; return false; };
+            Invoke("LvTitleRemove");
+            Check(confirmations == 0 && errors.Single().Contains("Zuordnung") && TemplateJson.Serialize(editor.Document) == snapshot,
+                "Referenced subtree must be blocked before a prompt without changing anything");
+
+            rule.Positions.RemoveAll(p => p.LvItemId == position.Id); editor.UpsertMapping(rule);
+            string question = "";
+            window.RemovalPrompt = prompt => { question = prompt; return false; };
+            Invoke("LvTitleRemove");
+            Check(question.Contains("05") && question.Contains("2 Projekt-Titel") && question.Contains("1 Projekt-Position")
+                && editor.Document.LvProjectTitles!.Count == 3 && editor.Document.LvSupplements!.Count == 1,
+                "Cancellation must describe and preserve the exact subtree");
+            window.RemovalPrompt = _ => true;
+            Invoke("LvTitleRemove");
+            Check(editor.Document.LvProjectTitles!.Single().Id == sibling.Id && editor.Document.LvSupplements is null
+                && editor.Document.Mappings.Single().Positions.Single().LvItemId == "second"
+                && System.Text.Json.JsonSerializer.Serialize(editor.Document.LvCatalog) == before,
+                "Confirmed deletion removed anything outside the overlay subtree or altered the master");
+
+            LvProjectTitle Author(string action, string number, string text, int choices, string category)
+            {
+                Invoke(action);
+                var dialog = window.OwnedWindows.OfType<LvProjectTitleEditorWindow>().Single();
+                try
+                {
+                    var placement = (ComboBox?)dialog.FindName("LvTitlePlacement");
+                    var accept = (Button)dialog.FindName("LvTitleAccept");
+                    Check((placement?.Items.Count ?? 1) == choices, "Wrong number of valid title choices");
+                    ((TextBox)dialog.FindName("LvTitleNumber")).Text = number;
+                    ((TextBox)dialog.FindName("LvTitleText")).Text = text;
+                    if (placement != null)
+                    {
+                        var beforeAccept = TemplateJson.Serialize(editor.Document);
+                        accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Check(placement.SelectedIndex < 0 && dialog.IsVisible && TemplateJson.Serialize(editor.Document) == beforeAccept,
+                            "Multiple valid levels require an explicit choice without mutation");
+                        placement.SelectedValuePath = "Parent.CategoryId";
+                        placement.SelectedValue = category;
+                    }
+                    accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(!dialog.IsVisible, "Valid title was not accepted");
+                    window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    return editor.Document.LvProjectTitles!.Single(t => t.Text == text);
+                }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }
         }
         finally { window.Close(); }
     }
@@ -604,7 +719,9 @@ internal static class Program
         var window = new PositionEditorWindow(t, t.Mappings[0].Positions[0]);
         try
         {
-            Check(Field<TextBox>(window, "lvDetail").Text == "02 Second (m²)\n\nBefore\nAlpha bold\nnext\nBeta < 5 & > 1\n  keep  spaces\nAfter &lt;literal&gt;",
+            var detail = Field<LvPositionDetail>(window, "lvDetail");
+            var displayed = new TextRange(detail.Document.ContentStart, detail.Document.ContentEnd).Text.ReplaceLineEndings("\n").TrimEnd('\n');
+            Check(displayed == "02 Second (m²)\n\nBefore\nAlpha bold\nnext\nBeta < 5 & > 1\n  keep  spaces\nAfter &lt;literal&gt;",
                 "Full source long text must retain br/div/p boundaries and inline spaces without formatting or double-decoding literals");
             Check(TemplateJson.Serialize(t) == before, "Source snapshot or entries were rewritten for display");
         }
@@ -645,10 +762,13 @@ internal static class Program
         var window = new PositionEditorWindow(t, t.Mappings[0].Positions[0]);
         try
         {
-            var detail = Field<TextBox>(window, "lvDetail");
-            Check(detail.IsReadOnly && detail.Text == "01 First (St)\n\nFirst source text", "Initial details must show heading, blank line and plain long text without internal ID");
+            var detail = Field<LvPositionDetail>(window, "lvDetail");
+            string DisplayedText() => new TextRange(detail.Document.ContentStart, detail.Document.ContentEnd).Text.ReplaceLineEndings("\n").TrimEnd('\n');
+            Check(detail.IsReadOnly && DisplayedText() == "01 First (St)\n\nFirst source text"
+                && ((Run)((Paragraph)detail.Document.Blocks.Single()).Inlines.First()).FontWeight == FontWeights.Bold,
+                $"Initial details must show a bold heading and plain long text (text={DisplayedText().Replace("\n", "\\n")}, weight={((Run)((Paragraph)detail.Document.Blocks.Single()).Inlines.First()).FontWeight})");
             window.SelectLvEntry("second");
-            Check(detail.Text == "02 Second (m²)\n\nFull source\n  preserved text < 5 & > 1", "Changed details lost source whitespace, literal symbols or full long text");
+            Check(DisplayedText() == "02 Second (m²)\n\nFull source\n  preserved text < 5 & > 1", "Changed details lost source whitespace, literal symbols or full long text");
             Check(TemplateJson.Serialize(t) == before, "Display mutated catalog or mapping");
         }
         finally { window.Close(); }
@@ -708,33 +828,19 @@ internal static class Program
 
     private static void OpenChild(Window parent, string label, Action<PositionEditorWindow> action)
     {
-        Exception? failure = null; bool seen = false;
-        var start = DateTime.UtcNow;
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
-        timer.Tick += (_, _) =>
+        Click(parent, label);
+        var child = parent.OwnedWindows.OfType<PositionEditorWindow>().SingleOrDefault();
+        Check(child != null, "Add/edit must open an owned PositionEditorWindow directly");
+        try
         {
-            var child = parent.OwnedWindows.OfType<Window>().FirstOrDefault();
-            if (child == null && DateTime.UtcNow - start < TimeSpan.FromSeconds(5)) return;
-            timer.Stop();
-            try
-            {
-                Check(child is PositionEditorWindow, "Add must open PositionEditorWindow directly, not " + child?.GetType().Name);
-                seen = true; action((PositionEditorWindow)child!);
-            }
-            catch (Exception ex) { failure = ex; }
-            finally
-            {
-                if (child?.IsVisible == true)
-                {
-                    failure ??= new Exception("Position test left its modal dialog open");
-                    child.Close();
-                }
-            }
-        };
-        try { timer.Start(); Click(parent, label); }
-        finally { timer.Stop(); }
-        if (failure != null) throw failure;
-        Check(seen, "No position editor opened");
+            action(child!);
+            Check(!child!.IsVisible, "Position test left the owned editor open");
+        }
+        finally
+        {
+            if (child?.IsVisible == true) child.Close();
+            parent.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        }
     }
 
     private static TreeViewItem Row(ItemsControl parent, string key)

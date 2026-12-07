@@ -13,14 +13,14 @@ namespace BIMassist.Ava.Views;
 internal sealed class PositionEditorWindow : Window
 {
     private readonly AvaTemplate template;
+    private readonly AvaOwnedEditor childEditors;
     private readonly IReadOnlyDictionary<string, LvEntry> lvById;
     private readonly MappingPosition draft;
     private readonly W.TreeView lvTree = new() { Margin = new Thickness(4) };
     private readonly W.TextBox lvSearch = EditorUi.Input();
     private readonly W.Button lvExpandAll;
     private readonly W.Button lvCollapseAll;
-    private readonly W.TextBox lvDetail = new() { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Height = 180,
-        VerticalScrollBarVisibility = W.ScrollBarVisibility.Auto, Margin = new Thickness(0, 12, 0, 0) };
+    private readonly LvPositionDetail lvDetail = new(180);
     private readonly W.CheckBox hasQuantity = new() { Content = "Menge ausdrücklich definieren", Margin = new Thickness(0, 8, 0, 12) };
     private readonly W.CheckBox allowCustomUnit = new() { Content = "Freie Einheit manuell interpretieren", ToolTip = "Nur für direkte NUMBER/INTEGER-Mengen. Der Rohwert wird ohne Umrechnung als diese Einheit ausgegeben; Quell- und LV-Einheit müssen exakt gleich sein.", Margin = new Thickness(0, 0, 0, 8) };
     private readonly ParameterSourceEditor quantity;
@@ -46,6 +46,7 @@ internal sealed class PositionEditorWindow : Window
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
         this.template = template;
+        childEditors = new(this);
         this.unavailablePositions = unavailablePositions;
         lvById = template.EffectiveLvEntries.ToDictionary(position => position.Id, StringComparer.Ordinal); draft = existing == null ? new() : TemplateJson.Copy(existing);
         hasSavedPosition = existing != null && lvById.ContainsKey(existing.LvItemId);
@@ -57,7 +58,7 @@ internal sealed class PositionEditorWindow : Window
         var root = new W.DockPanel { Margin = new Thickness(16) };
         var buttons = new W.WrapPanel(); W.DockPanel.SetDock(buttons, W.Dock.Bottom); root.Children.Add(buttons);
         buttons.Children.Add(EditorUi.Button("Position übernehmen", AcceptPosition));
-        buttons.Children.Add(EditorUi.Button("Abbrechen", () => DialogResult = false));
+        buttons.Children.Add(EditorUi.Button("Abbrechen", Close));
         var tabs = new W.TabControl(); root.Children.Add(tabs);
         var lvPanel = new W.DockPanel { Margin = new Thickness(12) };
         var hint = EditorUi.Text("LV hierarchisch nach Titel und OZ auswählen. Titel dienen der Orientierung; nur eine einzelne OZ kann dieser Leistungsposition zugewiesen werden.");
@@ -83,7 +84,7 @@ internal sealed class PositionEditorWindow : Window
                     && node.Key.StartsWith("item:", StringComparison.Ordinal)
                     ? lvById.GetValueOrDefault(node.SourceId)
                     : null;
-                lvDetail.Text = selectedLv is { } selected ? LvPositionDisplay.Details(template.LvCatalog, selected) : "";
+                lvDetail.ShowPosition(template.LvCatalog, selectedLv);
                 preview.Text = "";
                 RefreshQuantity();
             }
@@ -94,9 +95,9 @@ internal sealed class PositionEditorWindow : Window
         RefreshLvTree(revealSelection: true);
         Loaded += (_, _) => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
         {
-            if (lvTree.SelectedItem is W.TreeViewItem selected) BringTreeItemIntoView(selected);
+            if (lvTree.IsVisible && lvTree.SelectedItem is W.TreeViewItem selected) BringTreeItemIntoView(selected);
         }));
-        lvDetail.Text = selectedLv is { } initial ? LvPositionDisplay.Details(template.LvCatalog, initial) : "";
+        lvDetail.ShowPosition(template.LvCatalog, selectedLv);
         tabs.Items.Add(new W.TabItem { Header = "1  Leistungsposition", Content = lvPanel });
         var panel = new W.StackPanel { Margin = new Thickness(12) };
         panel.Children.Add(EditorUi.Text("Die Menge gilt je passendem Element. Auswahl: feste Zahl, Parameterwert oder Kombination aus Zahlen und Parametern als Formel."));
@@ -115,14 +116,16 @@ internal sealed class PositionEditorWindow : Window
         var variableButtons = new W.WrapPanel(); formulaPanel.Children.Add(variableButtons);
         void EditVariable(bool edit)
         {
-            var selected = variables.SelectedItem as FormulaVariable; if (edit && selected == null) return;
-            var dialog = new FormulaVariableWindow(template, edit ? selected : null) { Owner = this };
-            if (dialog.ShowDialog() == true && dialog.Result is { } result)
+            var selected = edit ? variables.SelectedItem as FormulaVariable : null;
+            if (edit && selected == null) return;
+            childEditors.Show(() => new FormulaVariableWindow(template, selected), child => child.Result, result =>
             {
+                int index = edit ? bindings.FindIndex(binding => ReferenceEquals(binding, selected)) : -1;
+                if (edit && index < 0) return;
                 if (bindings.Any(v => v.Name == result.Name && !ReferenceEquals(v, selected))) throw new InvalidDataException("Dieser Formelname ist bereits gebunden.");
-                if (edit) bindings[bindings.IndexOf(selected!)] = result; else bindings.Add(result);
+                if (edit) bindings[index] = result; else bindings.Add(result);
                 RefreshBindings();
-            }
+            }, reportError: ReportError);
         }
         variableButtons.Children.Add(EditorUi.Button("Parameter hinzufügen…", () => EditorUi.Guard(this, () => EditVariable(false))));
         variableButtons.Children.Add(EditorUi.Button("Bearbeiten…", () => EditorUi.Guard(this, () => EditVariable(true))));
@@ -344,18 +347,20 @@ internal sealed class PositionEditorWindow : Window
     }
     private void AcceptPosition()
     {
+        if (childEditors.IsBusy) return;
         try
         {
             var candidate = BuildPosition();
             EnsurePositionValid(candidate);
             Result = candidate;
-            DialogResult = true;
+            Close();
         }
         catch (Exception ex) when (EditorUi.IsInputError(ex))
         {
-            if (ErrorReporter != null) ErrorReporter(ex); else EditorUi.Error(this, ex);
+            ReportError(ex);
         }
     }
+    private void ReportError(Exception ex) { if (ErrorReporter != null) ErrorReporter(ex); else EditorUi.Error(this, ex); }
     private void EnsurePositionValid(MappingPosition position)
     {
         var bgk = template.BgkCatalog.Entries.FirstOrDefault(b => b.Types.Count > 0) ?? throw new InvalidDataException("BGK mit Typen fehlt.");
@@ -415,8 +420,8 @@ internal sealed class FormulaVariableWindow : Window
             if (!UnitCatalog.AllowsFormulaInput(parameter.Spec, selected)) throw new InvalidDataException("Numerischen Parameter und passende Eingabeeinheit wählen. NUMBER/INTEGER wird in Formeln als einheitenloser Wert gelesen.");
             var candidate = new FormulaVariable { Name = name.Text, Source = parameter, Unit = selected };
             QuantityFormula.Validate("[" + candidate.Name + "]", new[] { candidate.Name });
-            Result = candidate; DialogResult = true;
+            Result = candidate; Close();
         })));
-        buttons.Children.Add(EditorUi.Button("Abbrechen", () => DialogResult = false)); Content = root;
+        buttons.Children.Add(EditorUi.Button("Abbrechen", Close)); Content = root;
     }
 }

@@ -23,32 +23,14 @@ internal static class ShutdownWiringTests
             {
                 public event EventHandler<ViewActivatedEventArgs> ViewActivated { add { } remove { } }
             }
-            internal static class BGKManagerPaneProvider
-            {
-                internal static MainViewModel BGKManagerCtrlInstance { get; } = new();
-            }
-            internal sealed class MainViewModel
-            {
-                internal object DataContext => this;
-                internal bool changed;
-                internal void TrySaveDataSilently(string path) { }
-                internal void DisposeEvents() => App.Steps.Add("BGK events");
-            }
-            internal static class Properties
-            {
-                internal static class Settings
-                {
-                    internal static SettingsData Default { get; } = new();
-                    internal sealed class SettingsData { internal string PfadBGKDatei => ""; }
-                }
-            }
+
             internal sealed class AvaQuantityRunWindow(Action close)
             {
                 internal void Close() => close();
             }
             internal static class AvaTemplateWindowHost
             {
-                internal static void CloseForShutdown() { }
+                internal static void CloseForShutdown() => App.Steps.Add("AVA template");
             }
             internal static class AvaQuantityRunWindowHost
             {
@@ -97,7 +79,7 @@ internal static class ShutdownWiringTests
         foreach (var throwOnClose in new[] { false, true })
         {
             var actual = exercise(throwOnClose);
-            if (actual != "AVA after shutdown guards, generic windows, BGK events, Succeeded")
+            if (actual != "AVA template, AVA after shutdown guards, generic windows, Succeeded")
                 throw new Exception($"App.OnShutdown must close the AVA host after setting the shutdown guards and continue other cleanup (AVA close throws: {throwOnClose}). Got: {actual}");
         }
         Console.WriteLine("PASS extracted production shutdown route sets both guards before AVA close and continues cleanup on close failure (no Revit runtime)");

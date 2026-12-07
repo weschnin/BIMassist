@@ -215,10 +215,10 @@
     },
     {
       "surface": "BGK reference selector",
-      "path": "Commands/BgkTransferFromReferenceCommand.cs",
+      "path": "Ava/Revit/AvaBgkRevitActions.cs",
       "kind": "ad-hoc-window",
-      "root": "window",
-      "method": "SelectReferenceProject"
+      "root": "child",
+      "method": "ShowOptions"
     },
     {
       "surface": "Ground area name",

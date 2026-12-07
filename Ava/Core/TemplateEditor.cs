@@ -4,6 +4,11 @@ namespace BIMassist.Ava.Core;
 
 public enum LvSupplementReplacement { Keep, Discard, Cancel }
 public sealed record LvSupplementRemovalImpact(int Positions, int Rules, int QuantityRules, int EmptiedRules, int RemovedConditions);
+public sealed record LvProjectTitleRemovalImpact(int Titles, int Supplements, LvSupplementRemovalImpact Mappings)
+{
+    internal string? BlockReason => Mappings.Positions == 0 ? null
+        : $"Der Projekt-Titel kann nicht gelöscht werden: {Mappings.Positions} Leistungsposition(en) in {Mappings.Rules} Zuordnung(en) verweisen auf diesen Teilbaum. Entfernen Sie diese Verweise zuerst unter Zuordnungen.";
+}
 
 /// <summary>File-based editor state. All imported replacements and rule edits are validated before commit.
 /// The UI owns discard prompts. Mutable metadata is included in the dirty-state comparison.</summary>
@@ -104,11 +109,91 @@ public sealed class TemplateEditor
         return unresolvedCount;
     }
 
-    public void AddLvProjectTitle(LvProjectTitle title) => Change(p =>
+    public void AddLvProjectTitle(LvProjectTitle title) => Change(p => AddProjectTitle(p, title));
+
+    public void EditLvProjectTitle(string id, string number, string text) => Change(p => EditProjectTitle(p, id, number, text));
+
+    internal void ValidateLvProjectTitleChange(LvProjectTitle title, bool create) => _ = CheckedChange(p =>
+    {
+        if (create) AddProjectTitle(p, title);
+        else EditProjectTitle(p, title.Id, title.Number, title.Text);
+    });
+
+    private static void AddProjectTitle(AvaTemplate template, LvProjectTitle title)
     {
         if (title.IsUnresolved) throw new InvalidDataException("Ein neuer Projekt-Titel benötigt eine gültige Einordnung.");
-        (p.LvProjectTitles ??= []).Add(TemplateJson.Copy(title));
+        (template.LvProjectTitles ??= []).Add(TemplateJson.Copy(title));
+    }
+
+    private static void EditProjectTitle(AvaTemplate template, string id, string number, string text)
+    {
+        var existing = RequireProjectTitle(template, id);
+        var update = existing with { Number = number, Text = text };
+        if (LvSourceLayout.ProjectTitleInputError(update) is { } problem) throw new InvalidDataException(problem);
+        if (existing.IsUnresolved && number != existing.Number)
+            throw new InvalidDataException("Die Teil-OZ eines nicht eingeordneten Projekt-Titels kann ohne gültigen Eltern-Titel nicht geändert werden.");
+
+        var titles = template.LvProjectTitles!;
+        if (number == existing.Number) { titles[titles.IndexOf(existing)] = update; return; }
+        var branch = ProjectTitleBranch(template, existing);
+        var replacements = new Dictionary<string, LvTitleAnchor>(StringComparer.Ordinal);
+        var titleIndices = Enumerable.Range(0, titles.Count).ToDictionary(i => titles[i].Id, StringComparer.Ordinal);
+        foreach (var old in branch)
+        {
+            var replacement = old.Id == id ? update : old with { Parent = replacements[old.Parent.Key] };
+            replacements.Add(old.Anchor.Key, replacement.Anchor);
+            titles[titleIndices[old.Id]] = replacement;
+        }
+        if (template.LvSupplements is { } supplements)
+            for (int i = 0; i < supplements.Count; i++)
+                if (replacements.TryGetValue(supplements[i].Title.Key, out var anchor))
+                    supplements[i] = supplements[i] with { Title = anchor };
+    }
+
+    public LvProjectTitleRemovalImpact ProjectTitleRemovalImpact(string id)
+    {
+        var branch = ProjectTitleBranch(Document, RequireProjectTitle(Document, id));
+        var positions = ProjectBranchPositionIds(Document, branch);
+        return ProjectTitleRemovalImpact(Document, branch, positions);
+    }
+
+    private static LvProjectTitleRemovalImpact ProjectTitleRemovalImpact(AvaTemplate template, List<LvProjectTitle> branch, HashSet<string> positions) =>
+        new(branch.Count, positions.Count, LvRemovalImpact(template, positions));
+
+    public void RemoveLvProjectTitle(string id, bool removeSubtree = false) => Change(p =>
+    {
+        var branch = ProjectTitleBranch(p, RequireProjectTitle(p, id));
+        var positions = ProjectBranchPositionIds(p, branch);
+        if (ProjectTitleRemovalImpact(p, branch, positions).BlockReason is { } problem) throw new InvalidDataException(problem);
+        if (!removeSubtree && (branch.Count > 1 || positions.Count > 0))
+            throw new InvalidDataException("Das Löschen der Untertitel und Projekt-Positionen erfordert eine ausdrückliche Bestätigung.");
+        var titleIds = branch.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        p.LvProjectTitles!.RemoveAll(t => titleIds.Contains(t.Id));
+        if (p.LvProjectTitles.Count == 0) p.LvProjectTitles = null;
+        if (p.LvSupplements is { } supplements)
+        {
+            supplements.RemoveAll(s => positions.Contains(s.Id));
+            if (supplements.Count == 0) p.LvSupplements = null;
+        }
     });
+
+    private static LvProjectTitle RequireProjectTitle(AvaTemplate template, string id) => template.LvProjectTitles?.SingleOrDefault(t => t.Id == id)
+        ?? throw new InvalidDataException("Nur Projekt-Titel können geändert oder gelöscht werden.");
+
+    private static List<LvProjectTitle> ProjectTitleBranch(AvaTemplate template, LvProjectTitle root)
+    {
+        // Include unresolved descendants only when their full saved anchor matches, never by similar OZ or text.
+        var children = template.LvProjectTitles!.ToLookup(t => t.Parent.Key, StringComparer.Ordinal);
+        var branch = new List<LvProjectTitle> { root };
+        for (int i = 0; i < branch.Count; i++) branch.AddRange(children[branch[i].Anchor.Key]);
+        return branch;
+    }
+
+    private static HashSet<string> ProjectBranchPositionIds(AvaTemplate template, IEnumerable<LvProjectTitle> branch)
+    {
+        var anchors = branch.Select(t => t.Anchor.Key).ToHashSet(StringComparer.Ordinal);
+        return (template.LvSupplements ?? []).Where(s => anchors.Contains(s.Title.Key)).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+    }
 
     public void AddLvSupplement(LvSupplement addition, string? afterSupplementId = null) => Change(p =>
     {
@@ -125,6 +210,7 @@ public sealed class TemplateEditor
     public void EditLvSupplement(LvSupplement update) => Change(p =>
     {
         var existing = RequireSupplement(p, update.Id);
+        if (update.Unit != existing.Unit) throw new InvalidDataException("Die Einheit einer bestehenden LV-Position bleibt unverändert.");
         if (!existing.IsUnresolved && (update.IsUnresolved || update.Title.Key != existing.Title.Key || update.AfterSourceItemId != existing.AfterSourceItemId))
             throw new InvalidDataException("Ergänzung nur innerhalb ihres Titels verschieben.");
         p.LvSupplements![p.LvSupplements.IndexOf(existing)] = TemplateJson.Copy(update);
@@ -168,11 +254,12 @@ public sealed class TemplateEditor
         return from >= 0 && to >= 0 && to < ordered.Count ? (ordered, from, to) : null;
     }
 
-    public LvSupplementRemovalImpact LvRemovalImpact(IEnumerable<string> ids)
+    public LvSupplementRemovalImpact LvRemovalImpact(IEnumerable<string> ids) => LvRemovalImpact(Document, ids.ToHashSet(StringComparer.Ordinal));
+
+    private static LvSupplementRemovalImpact LvRemovalImpact(AvaTemplate template, HashSet<string> keys)
     {
-        var keys = ids.ToHashSet(StringComparer.Ordinal);
         int positions = 0, rules = 0, quantities = 0, emptied = 0, conditions = 0;
-        foreach (var rule in Document.Mappings)
+        foreach (var rule in template.Mappings)
         {
             var affected = rule.Positions.Where(p => keys.Contains(p.LvItemId)).ToArray();
             if (affected.Length == 0) continue;
@@ -228,9 +315,11 @@ public sealed class TemplateEditor
         var errors = TemplateValidator.Validate(candidate).Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         if (errors.Count > 0) throw new InvalidDataException(string.Join(Environment.NewLine, errors.Take(20)) + (errors.Count > 20 ? $"\n… insgesamt {errors.Count} Fehler." : ""));
     }
-    private void Change(Action<AvaTemplate> change)
+    private void Change(Action<AvaTemplate> change) => Document = CheckedChange(change);
+
+    private AvaTemplate CheckedChange(Action<AvaTemplate> change)
     {
         var candidate = TemplateJson.Copy(Document);
-        change(candidate); EnsureValid(candidate); Document = candidate;
+        change(candidate); EnsureValid(candidate); return candidate;
     }
 }

@@ -8,6 +8,43 @@ namespace BIMassist.Ava.Views;
 
 internal static class EditorUi
 {
+    internal static void RevealTreeRow(W.TreeView tree, W.TreeViewItem target)
+    {
+        var path = new Stack<W.TreeViewItem>();
+        for (W.TreeViewItem? current = target; current != null;
+             current = W.ItemsControl.ItemsControlFromItemContainer(current) as W.TreeViewItem)
+            path.Push(current);
+
+        W.ItemsControl parent = tree;
+        while (path.Count > 0)
+        {
+            var item = path.Pop();
+            if (parent is W.TreeViewItem parentItem) parentItem.IsExpanded = true;
+            parent.ApplyTemplate();
+            parent.UpdateLayout();
+            int index = parent.ItemContainerGenerator.IndexFromContainer(item);
+            if (index < 0) index = parent.Items.IndexOf(item);
+            if (index >= 0 && FindVirtualizingPanel(parent) is { } panel)
+                panel.BringIndexIntoViewPublic(index);
+            parent.UpdateLayout();
+            parent = item;
+        }
+        FocusManager.SetFocusedElement(FocusManager.GetFocusScope(tree), target);
+        target.Focus();
+        (target.Header as FrameworkElement ?? target).BringIntoView();
+
+        static W.VirtualizingStackPanel? FindVirtualizingPanel(DependencyObject root)
+        {
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+                if (child is W.VirtualizingStackPanel panel && panel.IsItemsHost) return panel;
+                if (child is not W.TreeViewItem && FindVirtualizingPanel(child) is { } nested) return nested;
+            }
+            return null;
+        }
+    }
+
     public static void SelectTreeItemOnClick(W.TreeViewItem item)
     {
         item.PreviewMouseDown += (_, args) =>
@@ -121,8 +158,8 @@ internal sealed class ParameterSourceWindow : Window
         var panel = new W.DockPanel { Margin = new Thickness(18) };
         var buttons = new W.WrapPanel(); W.DockPanel.SetDock(buttons, W.Dock.Bottom); panel.Children.Add(buttons);
         var source = new ParameterSourceEditor(template.ParameterCatalog.Entries, initial);
-        buttons.Children.Add(EditorUi.Button("Übernehmen", () => EditorUi.Guard(this, () => { var result = source.ReadSource(); validate(result); Result = result; DialogResult = true; })));
-        buttons.Children.Add(EditorUi.Button("Abbrechen", () => DialogResult = false));
+        buttons.Children.Add(EditorUi.Button("Übernehmen", () => EditorUi.Guard(this, () => { var result = source.ReadSource(); validate(result); Result = result; Close(); })));
+        buttons.Children.Add(EditorUi.Button("Abbrechen", Close));
         panel.Children.Add(EditorUi.Scroll(source)); Content = panel;
     }
 }

@@ -5,10 +5,10 @@ using BIMassist.Commands;
 
 namespace BIMassist.Core;
 
-/// <summary>The manager queues a captured project; only Execute reads the Revit model.</summary>
+
 internal sealed class BgkReferenceImportSession : IExternalEventHandler
 {
-    private readonly ExternalEvent externalEvent;
+    private readonly ExternalEvent? externalEvent;
     private readonly UIApplication application;
     private readonly BgkReferenceImportWriter writer = new();
     private readonly Func<UIApplication, IReadOnlyList<Document>, Document?>? selectReference;
@@ -17,15 +17,15 @@ internal sealed class BgkReferenceImportSession : IExternalEventHandler
     private bool executing, closed, disposed, subscribed;
 
     internal BgkReferenceImportSession(UIApplication application, Action<string> report,
-        Func<UIApplication, IReadOnlyList<Document>, Document?>? selectReference = null)
+        Func<UIApplication, IReadOnlyList<Document>, Document?>? selectReference = null, bool ownExternalEvent = true)
     {
         this.application = application;
         this.selectReference = selectReference;
         this.report = report;
-        externalEvent = ExternalEvent.Create(this);
+        if (ownExternalEvent) externalEvent = ExternalEvent.Create(this);
         writer.Report = Notify;
         try { application.Idling += OnIdling; subscribed = true; }
-        catch { externalEvent.Dispose(); throw; }
+        catch { externalEvent?.Dispose(); throw; }
     }
 
     internal void Queue(Document? target)
@@ -36,7 +36,7 @@ internal sealed class BgkReferenceImportSession : IExternalEventHandler
         pending = target;
         try
         {
-            var result = externalEvent.Raise();
+            var result = externalEvent!.Raise();
             if (result is ExternalEventRequest.Accepted or ExternalEventRequest.Pending) return;
             pending = null;
             report?.Invoke("BGK-Übernahme nicht angenommen. Bitte erneut auslösen: " + result);
@@ -47,11 +47,20 @@ internal sealed class BgkReferenceImportSession : IExternalEventHandler
     public void Execute(UIApplication app)
     {
         if (closed || executing || pending == null) return;
-        var target = pending; pending = null; executing = true;
+        var target = pending; pending = null;
+        Run(app, target, selectReference, null);
+    }
+
+    internal bool IsBusy => pending != null || executing || writer.IsBusy;
+
+    private void Run(UIApplication app, Document target,
+        Func<UIApplication, IReadOnlyList<Document>, Document?>? select, Func<bool>? isCurrent)
+    {
+        executing = true;
         try
         {
             string message = "";
-            LastResult = BgkReferenceImportWorkflow.Run(app, target, writer, ref message, selectReference);
+            LastResult = BgkReferenceImportWorkflow.Run(app, target, writer, ref message, select, isCurrent: isCurrent, report: Notify);
             LastMessage = message;
             if (LastResult != Result.Succeeded) Notify(LastResult == Result.Cancelled ? "BGK-Übernahme abgebrochen." : message);
         }
@@ -61,10 +70,16 @@ internal sealed class BgkReferenceImportSession : IExternalEventHandler
     internal Result LastResult { get; private set; } = Result.Cancelled;
     internal string LastMessage { get; private set; } = "";
 
-    internal Result RunInContext(UIApplication app, Document? target, out string message)
+    internal Result RunInContext(UIApplication app, Document? target, out string message,
+        Func<UIApplication, IReadOnlyList<Document>, Document?>? select = null, Func<bool>? isCurrent = null)
     {
-        pending = target;
-        Execute(app);
+        if (closed || IsBusy || target == null)
+        {
+            message = "BGK-Übernahme nicht verfügbar.";
+            Notify(message);
+            return Result.Cancelled;
+        }
+        Run(app, target, select ?? selectReference, isCurrent);
         message = LastMessage;
         return LastResult;
     }
@@ -81,17 +96,18 @@ internal sealed class BgkReferenceImportSession : IExternalEventHandler
         }
     }
 
-    internal void Close()
+    internal void Close(bool inApiContext = false)
     {
         closed = true; pending = null; report = null; writer.Committed = null;
         DisposeIfComplete();
+        if (inApiContext && disposed && subscribed) { application.Idling -= OnIdling; subscribed = false; }
         // Idling owns recovery and detaches its subscription in valid API context.
     }
 
     private void DisposeIfComplete()
     {
         if (!closed || disposed || executing || writer.IsBusy) return;
-        externalEvent.Dispose(); disposed = true; writer.Report = null;
+        externalEvent?.Dispose(); disposed = true; writer.Report = null;
     }
 
     private void Notify(string message) { if (closed) return; try { report?.Invoke(message); } catch { } }

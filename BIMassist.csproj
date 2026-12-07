@@ -11,10 +11,10 @@
     <Nullable>enable</Nullable>
     <PlatformTarget>x64</PlatformTarget>
     <Prefer32Bit>false</Prefer32Bit>
-    <Version>2026.1.94</Version>
-    <AssemblyVersion>2026.1.94.0</AssemblyVersion>
-    <FileVersion>2026.1.94.0</FileVersion>
-    <InformationalVersion>2026.1.94</InformationalVersion>
+    <Version>2026.1.95</Version>
+    <AssemblyVersion>2026.1.95.0</AssemblyVersion>
+    <FileVersion>2026.1.95.0</FileVersion>
+    <InformationalVersion>2026.1.95</InformationalVersion>
     <DeployToRevit Condition="'$(DeployToRevit)' == ''">false</DeployToRevit>
     <Authors>Alexander Weschnin</Authors>
     <Product>BIMassist für Revit 2026</Product>
@@ -38,6 +38,17 @@
     <EmbeddedResource Remove="AWESBox\**\*" />
     <Resource Remove="AWESBox\**\*" />
     <None Remove="AWESBox\**\*" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Retired BGK pane and its private UI/command graph are retained as source-linked
+         regression fixtures only. Do not ship their BAML, command types or XML writer. -->
+    <Page Remove="Views\Hauptfenster.xaml;Views\Einstellungen.xaml" />
+    <Compile Remove="Commands\BGKManagerCommandStartup.cs;Commands\BGKManagerPaneProvider.cs;
+                     Views\Hauptfenster.xaml.cs;Views\Einstellungen.xaml.cs;Views\BgkPaneMinimumHeightConverter.cs;Views\BgkTypeColumnSizing.cs;
+                     ViewModels\MainViewModel.cs;ViewModels\BGKManagerViewModel.cs;Handlers\BGKSendValuesExternalEvent.cs;
+                     Core\BGK_UniformatZuweisenExternalEvent.cs;Core\BgkTypeBulkSelection.cs;Core\BgkNodeProtection.cs;Core\BgkSelectionSnapshot.cs;
+                     Ava\Core\BgkManagerCatalogWriter.cs" />
   </ItemGroup>
 
   <ItemGroup>

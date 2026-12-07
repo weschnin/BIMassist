@@ -459,37 +459,27 @@ internal static class Program
                 var c = Read("ReadBgk", Encoding.UTF8.GetBytes("<Baugruppe><Key>01-02</Key><Description>Root</Description><Typmarkierungen><Typmarkierung><Typnummer>001</Typnummer><Typbezeichnung>Type</Typbezeichnung></Typmarkierung></Typmarkierungen><Baugruppen><Baugruppe><Key>01-02-03</Key><Typmarkierungen/></Baugruppe></Baugruppen></Baugruppe>"));
                 Check(c["Entries"]!.AsArray().Count == 2 && c["Entries"]![0]!["Types"]![0]!["Number"]!.GetValue<string>() == "001", "BGK/type keys changed");
             });
-            Test("BGK export deserializes in the BGK Manager model and retains AVA hierarchy", () => {
-                var catalog = new Catalog<BgkEntry>(new("source.xml", "Baugruppe XML", new string('a', 64)), [
-                    new("01", "Hauptgruppe & Rohr", "Los A", []),
-                    new("01-10", "Teilgruppe", "Rohrbau", [new("001", "Typ <A>")]),
-                    new("02", "Zweite Hauptgruppe", "Los B", [])]);
-                var xml = BgkManagerCatalogWriter.Serialize(catalog);
-                var serializer = new XmlSerializer(typeof(Baugruppe));
-                using var text = new StringReader(xml);
-                var root = (Baugruppe?)serializer.Deserialize(text) ?? throw new Exception("BGK Manager root could not be deserialized");
-                Check(root.Key == "///" && root.RootNode && root.Level == 0, "multi-root catalog was not wrapped in a valid hidden Manager root");
-                var parent = root.Baugruppen.Single(node => node.Key == "01");
-                var leaf = parent.Baugruppen.Single(node => node.Key == "01-10");
-                Check(root.ExpandNode && !parent.ExpandNode && !leaf.ExpandNode, "Manager XML must start at the first visible level");
-                Check(parent.Description == "Hauptgruppe & Rohr" && parent.Category == "Los A", "Manager root-node description/category changed");
-                Check(leaf.Typmarkierungen.Single().Typnummer == 1 && leaf.Typmarkierungen.Single().Typbezeichnung == "Typ <A>", "Manager type mark did not deserialize");
-                Check(xml.Contains("<Typnummer>001</Typnummer>", StringComparison.Ordinal), "leading zero was not retained in XML lexical form");
-                var imported = CatalogReaders.ReadBgk(new MemoryStream(Encoding.UTF8.GetBytes(xml)), "export.xml");
-                Check(imported.Entries.Count == 4 && imported.Entries.Single(entry => entry.Key == "01-10").Types.Single().Number == "001", "BGK XML could not round-trip through the AVA reader");
+            Test("Legacy BGK XML imports a wrapped hierarchy, categories and exact type identifiers", () => {
+                const string xml = """
+                    <Baugruppe><Key>///</Key><RootNode>true</RootNode><Baugruppen>
+                      <Baugruppe><Key>01</Key><Description>Hauptgruppe &amp; Rohr</Description><Category>Los A</Category><Baugruppen>
+                        <Baugruppe><Key>01-10</Key><Description>Teilgruppe</Description><Category>Rohrbau</Category><Typmarkierungen>
+                          <Typmarkierung><Typnummer>001</Typnummer><Typbezeichnung>Typ &lt;A&gt;</Typbezeichnung></Typmarkierung>
+                          <Typmarkierung><Typnummer>1</Typnummer><Typbezeichnung>Separater Typ</Typbezeichnung></Typmarkierung>
+                        </Typmarkierungen></Baugruppe>
+                      </Baugruppen></Baugruppe>
+                      <Baugruppe><Key>02</Key><Description>Zweite Hauptgruppe</Description></Baugruppe>
+                    </Baugruppen></Baugruppe>
+                    """;
+                using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+                var imported = CatalogReaders.ReadBgk(input, "legacy.xml");
+                Check(imported.Entries.Count == 4 && imported.Entries.Single(entry => entry.Key == "01").Category == "Los A"
+                    && imported.Entries.Single(entry => entry.Key == "01-10").Types.SequenceEqual([new("001", "Typ <A>"), new("1", "Separater Typ")]),
+                    "Legacy XML hierarchy, categories or exact type values changed on import");
             });
-            Test("External BGK XML preserves exact type identifiers independently of Manager transfer", TestBgkExternalTypeIdentifiers);
-            Test("Revit BGK transfer rejects unsupported and lossy type identifiers before confirmation", TestBgkManagerTypeIdentifiers);
-            Test("BGK XML save dialog is explicit and separate from portable JSON export", () => {
-                var dialog = BIMassist.Ava.Views.AvaFileDialogs.SaveBgkCatalog();
-                Check(dialog.Title == "BGK-Katalog extern speichern" && dialog.FilterIndex == 1
-                    && dialog.Filter.Contains("*.xml", StringComparison.Ordinal) && dialog.Filter.Contains("*.*", StringComparison.Ordinal)
-                    && "." + dialog.DefaultExt.TrimStart('.') == ".xml" && dialog.AddExtension && dialog.CheckPathExists
-                    && !dialog.OverwritePrompt && !dialog.CreatePrompt && !dialog.CreateTestFile && !dialog.CheckFileExists,
-                    "BGK Manager export dialog does not explicitly select safe XML save settings");
-            });
-            Test("BGK external save writes only a new XML; transfer only posts the edited snapshot", TestBgkCatalogActions);
-            Test("Manager replacement respects disk locks, unsaved edits, prompt changes and confirmation", TestBgkManagerReplacement);
+            Test("BGK collapse leaves the first level visible without children", TestBgkCatalogCollapse);
+            Test("Existing BGK can start a new type while retaining old category metadata", TestBgkNewType);
+            Test("BGK toolbar posts only the exact current catalog type and keeps legacy import without XML output", TestBgkCatalogActions);
             Test("X31 selection plan unions quantity and group IDs and preserves incomplete-group warning", () =>
             {
                 var group = new X31ReviewRow(1, "44.20.0200", "item-1", X31ReviewRowKind.GroupComment,
@@ -641,152 +631,121 @@ internal static class Program
         p.Mappings.Add(new() { BgkKey = "09-25", TypeNumber = "100", Positions = [new() { LvItemId = "id", Quantity = new() { Source = new() { Kind = ParameterKind.LocalFamily, Name = "AVA_Anzahl", Spec = "NUMBER", Scope = ParameterScope.Instance }, Unit = "St" } }] });
         return p;
     }
+    private static void TestBgkCatalogCollapse()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "bgk-collapse-" + Guid.NewGuid().ToString("N") + ".json");
+        var template = ValidTemplate();
+        template.BgkCatalog.Entries.Add(new("09", "Wurzel A", "", []));
+        template.BgkCatalog.Entries.Add(new("12", "Wurzel B", "", [new("300", "Typ B")]));
+        var window = new AvaTemplateWindow { PendingPrompt = () => System.Windows.MessageBoxResult.No };
+        try
+        {
+            TemplateJson.Save(path, template);
+            Check(window.OpenPath(path, import: true), "Cannot open BGK hierarchy fixture");
+            var tabs = (System.Windows.Controls.TabControl)window.FindName("EditorTabs");
+            tabs.SelectedIndex = 1;
+            window.Show();
+            var tree = PrivateField<System.Windows.Controls.TreeView>(window, "bgkCatalogTree");
+            var expand = PrivateField<System.Windows.Controls.Button>(window, "bgkExpandAll");
+            var collapse = PrivateField<System.Windows.Controls.Button>(window, "bgkCollapseAll");
+            Click(expand);
+            Check(tree.Items.OfType<System.Windows.Controls.TreeViewItem>().All(row => row.HasItems && row.IsExpanded),
+                "Fixture must exercise expanded nodes in both branches");
+            Click(collapse);
+            window.UpdateLayout();
+            Check(tree.Items.Count == 2 && tree.Items.OfType<System.Windows.Controls.TreeViewItem>().All(row => row.IsVisible && !row.IsExpanded
+                && row.Items.OfType<System.Windows.Controls.TreeViewItem>().All(child => !child.IsVisible)),
+                "BGK has no synthetic root: collapse must hide all descendants of every top-level entry");
+            var search = PrivateField<System.Windows.Controls.TextBox>(window, "bgkCatalogSearch");
+            Click(expand);
+            search.Text = "09";
+            Check(tree.Items.Count == 1, "Search must hide one of the previously expanded roots");
+            Click(collapse);
+            search.Clear(); window.UpdateLayout();
+            Check(tree.Items.Count == 2 && tree.Items.OfType<System.Windows.Controls.TreeViewItem>().All(row => !row.IsExpanded),
+                "Clearing the search must not undo the collapsed BGK state");
+        }
+        finally { window.Close(); File.Delete(path); }
+    }
+
+    private static T PrivateField<T>(object instance, string name) =>
+        (T)instance.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance)!;
+
+    private static void Click(System.Windows.Controls.Button button) =>
+        button.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+
+    private static void TestBgkNewType()
+    {
+        var existing = new BgkEntry("09-25", "Rohr", "Altkategorie", [new("100", "Vorhanden")]);
+        var window = new BgkEntryEditorWindow(existing, "100");
+        try
+        {
+            window.Show();
+            var root = (System.Windows.Controls.DockPanel)window.Content;
+            var panel = (System.Windows.Controls.StackPanel)root.Children.OfType<System.Windows.Controls.ScrollViewer>().Single().Content;
+            var buttons = panel.Children.OfType<System.Windows.Controls.Button>().Concat(
+                panel.Children.OfType<System.Windows.Controls.WrapPanel>().SelectMany(row => row.Children.OfType<System.Windows.Controls.Button>()));
+            var newType = buttons.SingleOrDefault(button => Equals(button.Content, "Neuen Typ eingeben"));
+            Check(newType != null, "A selected type needs an explicit action to start a new type");
+            Click(newType!);
+            var number = PrivateField<System.Windows.Controls.TextBox>(window, "typeNumber");
+            var description = PrivateField<System.Windows.Controls.TextBox>(window, "typeDescription");
+            Check(!number.IsReadOnly && number.Text == "" && description.Text == "", "New type input must be empty and writable");
+            number.Text = "200"; description.Text = "Neu";
+            Click(buttons.Single(button => Equals(button.Content, "Typ hinzufügen")));
+            var rows = PrivateField<System.Windows.Controls.DataGrid>(window, "types").Items.OfType<BgkType>().ToArray();
+            Check(rows.SequenceEqual([new BgkType("100", "Vorhanden"), new BgkType("200", "Neu")]), "Adding must not change the existing type");
+            Check(!panel.Children.OfType<System.Windows.Controls.TextBlock>().Any(label => label.Text == "Kategorie"), "Category must not be editable");
+        }
+        finally { window.Close(); }
+    }
+
     private static void TestBgkCatalogActions()
     {
-        string directory = Directory.CreateTempSubdirectory("ava-bgk-actions-").FullName;
+        var path = Path.Combine(Path.GetTempPath(), "bgk-actions-" + Guid.NewGuid().ToString("N") + ".json");
+        var template = ValidTemplate();
+        template.BgkCatalog.Entries.Single(entry => entry.Key == "09-25").Types.Add(new("001:2", "Bauteil"));
+        TemplateJson.Save(path, template);
+        var window = new AvaTemplateWindow { PendingPrompt = () => System.Windows.MessageBoxResult.No };
         try
         {
-            var managerPath = Path.Combine(directory, "manager.xml");
-            File.WriteAllText(managerPath, "original-manager-file");
-            var window = new AvaTemplateWindow(new AvaWorkspace(Path.Combine(directory, "workspace.json")))
-                { PendingPrompt = () => System.Windows.MessageBoxResult.No };
-            try
-            {
-                Exception? error = null;
-                window.ErrorReporter = ex => error = ex;
-                window.PostBgkManagerTransfer = (_, _) => throw new Exception("External save must not post to Revit");
-                var editor = (TemplateEditor)typeof(AvaTemplateWindow).GetField("editor", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
-                var template = ValidTemplate(); template.BgkCatalog.Entries.Add(new("11", "Weitere Gruppe", "", []));
-                editor.ImportJson(TemplateJson.Serialize(template));
-                var originalPath = editor.FilePath; var originalDirty = editor.IsDirty;
-                void Click(string name) => ((System.Windows.Controls.Button)window.FindName(name))
-                    .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-                window.BgkSeparateSavePathSelector = () => null;
-                Click("SaveBgkCatalogExternally");
-                Check(error == null && Directory.GetFiles(directory).SequenceEqual([managerPath]), "Cancelling Save created a file or reported an error");
-                window.BgkSeparateSavePathSelector = () => managerPath;
-                Click("SaveBgkCatalogExternally");
-                Check(error is IOException && File.ReadAllText(managerPath) == "original-manager-file", "External save overwrote an existing manager file");
-                var separatePath = Path.Combine(directory, "separate.xml");
-                error = null;
-                window.BgkSeparateSavePathSelector = () => separatePath;
-                Click("SaveBgkCatalogExternally");
-                Check(error == null && ReadBgkFile(separatePath).Entries.Any(entry => entry.Key == "11"), "Separate save did not publish the edited catalog");
-                var transfer = (System.Windows.Controls.Button)window.FindName("TransferBgkCatalog");
-                Check(!transfer.IsEnabled, "File-only editor unexpectedly exposed a working Revit transfer");
-                string? postedXml = null;
-                window.PostBgkManagerTransfer = (xml, _) => postedXml = xml;
-                window.BgkManagerTransferEnabled = true;
-                window.BgkSeparateSavePathSelector = () => throw new Exception("Transfer must not invoke the external save picker");
-                Click("TransferBgkCatalog");
-                Check(postedXml == File.ReadAllText(separatePath) && File.ReadAllText(managerPath) == "original-manager-file", "Transfer must only post the edited snapshot, not write any files from WPF");
-                Check(editor.FilePath == originalPath && editor.IsDirty == originalDirty, "Catalog actions changed the active AVA editor state");
-            }
-            finally { window.Close(); }
+            Check(window.OpenPath(path, import: true), "Cannot open BGK action fixture");
+            ((System.Windows.Controls.TabControl)window.FindName("EditorTabs")).SelectedIndex = 1;
+            window.Show();
+            var tree = PrivateField<System.Windows.Controls.TreeView>(window, "bgkCatalogTree");
+            var editor = PrivateField<TemplateEditor>(window, "editor");
+            var status = (System.Windows.Controls.TextBlock)window.FindName("BgkRevitStatus");
+            string[] names = ["ApplyBgkToSelection", "ClearBgkFromSelection", "ImportBgkFromReference", "GenerateBgk3DText"];
+            var buttons = names.Select(name => (System.Windows.Controls.Button)window.FindName(name)).ToArray();
+            Check(buttons.All(button => !button.IsEnabled) && status.Text.Contains("Revit-Projekt")
+                && window.FindName("TransferBgkCatalog") == null && window.FindName("SaveBgkCatalogExternally") == null,
+                "A file-only editor must not expose enabled model actions or legacy XML output");
+            var posted = new List<BgkRevitRequest>();
+            window.PostBgkRevitAction = posted.Add;
+            window.BgkRevitActionsEnabled = true;
+            var parent = tree.Items.OfType<System.Windows.Controls.TreeViewItem>().Single();
+            parent.IsSelected = true;
+            Click(buttons[0]);
+            Check(posted.Count == 0 && status.Text.Contains("Typ"), "BGK-only selection must not invent a type for assignment");
+            Click(buttons[1]);
+            Click(buttons[2]);
+            parent.IsExpanded = true;
+            window.UpdateLayout();
+            var selected = parent.Items.OfType<System.Windows.Controls.TreeViewItem>()
+                .Single(row => row.Tag is CatalogTreeNode node && node.SourceId == "001:2");
+            selected.IsSelected = true;
+            // Prove the request reads the edited catalog, not the original import snapshot or a label.
+            var entry = editor.Document.BgkCatalog.Entries.Single();
+            entry.Types[entry.Types.FindIndex(type => type.Number == "001:2")] = new("001:2", "Neu");
+            var expected = new BgkRevitType(entry.Key, entry.Description, "001:2", "Neu");
+            bool dirty = editor.IsDirty;
+            Click(buttons[0]);
+            Click(buttons[3]);
+            Check(posted.SequenceEqual(new BgkRevitRequest[] { new BgkRevitRequest.Clear(), new BgkRevitRequest.ChooseReference(),
+                new BgkRevitRequest.Assign(expected), new BgkRevitRequest.ChooseTextSize(expected) }) && editor.IsDirty == dirty && window.IsVisible,
+                "The model toolbar must post exact current catalog IDs and text without changing or closing the draft");
         }
-        finally { Directory.Delete(directory, true); }
-    }
-
-    private static void TestBgkManagerTypeIdentifiers()
-    {
-        string directory = Directory.CreateTempSubdirectory("ava-bgk-transfer-type-ids-").FullName;
-        try
-        {
-            var managerPath = Path.Combine(directory, "manager.xml");
-            var original = BgkManagerCatalogWriter.Serialize(ValidTemplate().BgkCatalog);
-            File.WriteAllText(managerPath, original);
-            var canonical = new Catalog<BgkEntry>(new("source.xml", "Baugruppe XML", new string('a', 64)), [
-                new("01", "Hauptgruppe", "", []),
-                new("01-10", "Teilgruppe", "", [new("2", "Prüfwert"), new("1", "Eigenständiger Schlüssel")])]);
-            var xml = BgkManagerCatalogWriter.Serialize(canonical);
-            foreach (var unsupported in new[] { "001", "A-1", "2147483648", "+2", " 2 ", "-0" })
-            {
-                // Exercise the file-transfer boundary with exactly the XML sent by the editor.
-                var candidate = xml.Replace("<Typnummer>2</Typnummer>", $"<Typnummer>{unsupported}</Typnummer>", StringComparison.Ordinal);
-                try
-                {
-                    BgkManagerCatalogWriter.ReplaceConfigured(managerPath, candidate, [], () => { },
-                        _ => throw new Exception($"Unsupported type identifier '{unsupported}' reached the confirmation"));
-                    throw new Exception($"Unsupported type identifier '{unsupported}' did not fail validation");
-                }
-                catch (InvalidDataException ex)
-                {
-                    Check(ex.Message.Contains("01-10", StringComparison.Ordinal) && ex.Message.Contains($"„{unsupported}“", StringComparison.Ordinal),
-                        "Transfer rejection must identify the exact BGK and original type identifier");
-                }
-                Check(File.ReadAllText(managerPath) == original, "Rejected transfer altered the configured Manager file");
-            }
-
-            canonical.Entries[1].Types.AddRange([new("0", "Null"), new("2147483647", "Obergrenze"), new("-2147483648", "Untergrenze")]);
-            var exact = BgkManagerCatalogWriter.Serialize(canonical);
-            Check(BgkManagerCatalogWriter.ReplaceConfigured(managerPath, exact, [], () => { }, _ => true),
-                "Canonical Int32 identifiers should be transferable");
-            using var managerXml = File.OpenRead(managerPath);
-            var managerRoot = (Baugruppe)new XmlSerializer(typeof(Baugruppe)).Deserialize(managerXml)!;
-            Check(managerRoot.Baugruppen.Single().Typmarkierungen.Select(t => t.Typnummer).SequenceEqual([2, 1, 0, int.MaxValue, int.MinValue]),
-                "Approved identifiers did not survive the live Manager model's Int32 deserialization");
-        }
-        finally { Directory.Delete(directory, true); }
-    }
-
-    private static void TestBgkExternalTypeIdentifiers()
-    {
-        string directory = Directory.CreateTempSubdirectory("ava-bgk-external-type-ids-").FullName;
-        try
-        {
-            string[] exactIds = ["001", "1", "A-1", "2147483648", "+1", " 1 ", "A\r\nB"];
-            var catalog = new Catalog<BgkEntry>(new("source.xml", "Baugruppe XML", new string('a', 64)), [
-                new("01", "Hauptgruppe", "", exactIds.Select(number => new BgkType(number, "Typ")).ToList())]);
-            var path = Path.Combine(directory, "external.xml");
-            BgkManagerCatalogWriter.Save(path, catalog);
-            Check(ReadBgkFile(path).Entries.Single().Types.Select(t => t.Number).SequenceEqual(exactIds),
-                "External BGK XML rewrote or merged exact identifiers");
-        }
-        finally { Directory.Delete(directory, true); }
-    }
-
-    private static void TestBgkManagerReplacement()
-    {
-        string directory = Directory.CreateTempSubdirectory("ava-bgk-transfer-").FullName;
-        try
-        {
-            var managerPath = Path.Combine(directory, "manager.xml");
-            var original = BgkManagerCatalogWriter.Serialize(ValidTemplate().BgkCatalog);
-            var locked = original.Replace("<NodeProtection>false</NodeProtection>", "<NodeProtection>true</NodeProtection>");
-            var template = ValidTemplate(); template.BgkCatalog.Entries.Add(new("11", "Weitere Gruppe", "", []));
-            var xml = BgkManagerCatalogWriter.Serialize(template.BgkCatalog);
-            bool dirty = false;
-            void Guard() { if (dirty) throw new InvalidOperationException("unsaved"); }
-            bool Transfer(Func<string, bool> confirm, params string[] protectedPaths) => BgkManagerCatalogWriter.ReplaceConfigured(managerPath, xml, protectedPaths, Guard, confirm);
-            bool NoPrompt(string _) => throw new Exception("Should not prompt for a forbidden replacement");
-            void Rejected<T>(Action action, string? expected) where T : Exception
-            {
-                try { action(); throw new Exception("Forbidden replacement unexpectedly succeeded"); }
-                catch (T) { }
-                Check((File.Exists(managerPath) ? File.ReadAllText(managerPath) : null) == expected, "Rejected replacement altered the existing file");
-            }
-            Rejected<InvalidDataException>(() => Transfer(NoPrompt), null);
-            File.WriteAllText(managerPath, locked);
-            Rejected<InvalidDataException>(() => Transfer(NoPrompt), locked);
-            File.WriteAllText(managerPath, original);
-            Rejected<InvalidDataException>(() => Transfer(NoPrompt, managerPath), original);
-            dirty = true;
-            Rejected<InvalidOperationException>(() => Transfer(NoPrompt), original);
-            dirty = false;
-            Check(!Transfer(_ => false) && File.ReadAllText(managerPath) == original, "Cancellation changed the configured file");
-            Rejected<InvalidOperationException>(() => Transfer(_ => dirty = true), original);
-            dirty = false;
-            Rejected<IOException>(() => Transfer(path => { File.WriteAllText(path, locked); return true; }), locked);
-            File.WriteAllText(managerPath, original);
-            Check(Transfer(path => path == managerPath) && File.ReadAllText(managerPath) == xml && ReadBgkFile(managerPath).Entries.Any(entry => entry.Key == "11"), "Confirmed transfer did not publish the verified XML");
-        }
-        finally { Directory.Delete(directory, true); }
-    }
-
-    private static Catalog<BgkEntry> ReadBgkFile(string path)
-    {
-        using var stream = File.OpenRead(path);
-        return CatalogReaders.ReadBgk(stream, path);
+        finally { window.Close(); File.Delete(path); }
     }
     private const string SupplementBreakdown = "<BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn><BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn>";
     private static Catalog<LvEntry> SupplementCatalog(string breakdown = SupplementBreakdown,
