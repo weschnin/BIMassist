@@ -11,12 +11,28 @@ internal static class Program
 
     private static int Main()
     {
-        try { ImportPrices(); Console.WriteLine("PASS imported prices distinguish absent from explicit zero");
+        try { ComputedElementIds(); Console.WriteLine("PASS computed element IDs use canonical project-local chunks");
+            ImportPrices(); Console.WriteLine("PASS imported prices distinguish absent from explicit zero");
             OverlayRoundTrip(); Console.WriteLine("PASS portable effective price overlay leaves master and stamp immutable");
             InvalidOverlaysDoNotReplaceOpenTemplate(); Console.WriteLine("PASS malformed price overlays are rejected before replacing the template");
             PartialTotals(); Console.WriteLine("PASS partial totals use authenticated legacy prices and VAT without defaults");
             ExportOverlay(); Console.WriteLine("PASS X82 overlay prices, zero and source identity; official XSD validated"); return 0; }
         catch (Exception ex) { Console.WriteLine("FAIL " + ex); return 1; }
+    }
+    private static void ComputedElementIds()
+    {
+        var chunks = AvaComputedElementIds.Encode([9007199254740993L, 12, 12, 7]);
+        Check(chunks.SequenceEqual(["7\n12\n9007199254740993"]), "IDs must be unique and numerically sorted without 32-bit/float rounding.");
+        Check(AvaComputedElementIds.Decode(chunks).SetEquals([7L, 12L, 9007199254740993L]), "Chunk round-trip lost computed element identities.");
+        Check(AvaComputedElementIds.Decode([]).Count == 0, "An empty computed-ID set must round-trip as no chunks.");
+        foreach (var invalid in new[] { (IReadOnlyList<string>)["12\n12"], new[] { "01" }, new[] { "-4" }, new[] { "not-an-id" }, new[] { "" } })
+            Throws<InvalidDataException>(() => AvaComputedElementIds.Decode(invalid), "Invalid or noncanonical stored IDs must be rejected.");
+        Throws<ArgumentOutOfRangeException>(() => AvaComputedElementIds.Encode([0]), "Non-element IDs must not be persisted.");
+    }
+    private static void Throws<T>(Action action, string message) where T : Exception
+    {
+        try { action(); } catch (T) { return; }
+        throw new Exception(message);
     }
     private static void ImportPrices()
     {

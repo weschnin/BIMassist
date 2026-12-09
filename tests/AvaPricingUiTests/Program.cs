@@ -21,18 +21,35 @@ internal static class Program
          new("u", "b", ["3"], "3", "Missing", "", "m")]) };
     private static AvaQuantityRun Run(AvaTemplate template) => new(1, Guid.NewGuid(), DateTimeOffset.UtcNow, "Project", "", "Model", TemplateJson.Serialize(template),
         new[] { "p", "z", "u" }.Select((id, i) => new AvaQuantityRecord(Guid.NewGuid(), AvaQuantityRunCodec.CreateBimassistId(i+1), id, (i+1).ToString(), id, "m", (i+1).ToString(), "x", "2", "", "", "", "", 2m)).ToArray());
-    private static AvaQuantityRunWindow Window(AvaQuantityRun run) => new(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { });
+    private static AvaQuantityRunWindow Window(AvaQuantityRun run, Action<IReadOnlyList<string>>? mark = null) =>
+        new(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { }, postMarkComputed: mark);
     private static void FinancialFooter()
     {
-        var template = Template(); var window = Window(Run(template));
+        var template = Template(); var marked = new List<string>(); var window = Window(Run(template), ids => marked.AddRange(ids));
         try
         {
             window.Show(); Pump();
             var footer = Descendants(window).OfType<TextBlock>().SingleOrDefault(t => t.Name == "QuantityFinancialTotals");
             Check(footer != null, "Missing bottom net/gross totals");
-            Check(footer!.Text.Contains("20,00") && footer.Text.Contains("Netto") && footer.Text.Contains("Brutto")
-                && footer.Text.Contains("EP") && footer.Text.Contains("MwSt"), "Partial priced net, missing EP and unknown VAT must be visible: " + footer.Text);
-            Check(Equals(footer.Foreground, window.FindResource("Brush.Error")), "Incomplete total must be red");
+            var rate = Descendants(window).OfType<TextBox>().SingleOrDefault(t => t.Name == "QuantityVatPercent");
+            var net = Descendants(window).OfType<TextBlock>().SingleOrDefault(t => t.Name == "QuantityNetAmount");
+            var vat = Descendants(window).OfType<TextBlock>().SingleOrDefault(t => t.Name == "QuantityVatAmount");
+            var gross = Descendants(window).OfType<TextBlock>().SingleOrDefault(t => t.Name == "QuantityGrossAmount");
+            Check(rate != null && rate.Text == "19", "VAT percentage input must default to 19%.");
+            Check(net != null && net.Text.Contains("20,00") && vat != null && vat.Text.Contains("3,80")
+                && gross != null && gross.Text.Contains("23,80"), "Net/VAT/gross must use the editable 19% rate.");
+            var footerText = string.Join(" ", Descendants(window).OfType<TextBlock>().Select(block => block.Text));
+            Check(footer!.Text.Contains("Kostenberechnung") && footerText.Contains("Netto-Betrag")
+                && footerText.Contains("Prozentsatz MwSt") && footerText.Contains("MwSt-Betrag")
+                && footerText.Contains("Brutto-Betrag") && !footerText.Contains("Grundlage:"), "Footer has stale or missing labels: " + footerText);
+            foreach (var amount in new[] { net!, vat!, gross! })
+                Check(Equals(amount.Foreground, window.FindResource("Brush.Error")), "Incomplete money amount must be red");
+            Check(Descendants(window).OfType<TextBlock>().Any(block => block.Text.Contains("Teilsummen", StringComparison.Ordinal)),
+                "Missing prices must remain explained after the initial SetRun and filter-status refresh.");
+            rate!.Text = "7,5"; Pump();
+            Check(vat!.Text.Contains("1,50") && gross!.Text.Contains("21,50"), "Editing VAT percentage must immediately recalculate VAT and gross.");
+            Check(Descendants(window).OfType<TextBlock>().Any(block => block.Text.Contains("Teilsummen", StringComparison.Ordinal)),
+                "Changing VAT must preserve the partial-totals warning.");
             var grid = Descendants(window).OfType<DataGrid>().Single();
             foreach (var row in grid.Items.Cast<object>())
             {
@@ -41,9 +58,16 @@ internal static class Program
                 var container = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(row);
                 if (missing) Check(Equals(container.Foreground, window.FindResource("Brush.Error")), "Unpriced row is not red");
             }
+            var mark = Descendants(window).OfType<Button>().Single(button => button.Content?.ToString() == "Datensätze sind berechnet");
+            mark.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(marked.SequenceEqual(new[] { "1", "2", "3" }), "The mark button must submit the whole unique table dataset, not selected rows.");
             template.LvCatalog.Entries[2] = template.LvCatalog.Entries[2] with { UnitPrice = 5m };
             window.SetRun(Run(template)); Pump();
-            Check(footer.Text.Contains("30,00") && !footer.Text.Contains("fehlende EP"), "Recalculation retained stale totals/warning");
+            Check(net!.Text.Contains("30,00") && vat!.Text.Contains("2,25") && gross!.Text.Contains("32,25"), "Recalculation retained stale totals or VAT rate.");
+            Check(!Descendants(window).OfType<TextBlock>().Any(block => block.Text.Contains("Teilsummen", StringComparison.Ordinal)),
+                "Complete recalculation must remove the partial-totals warning.");
+            foreach (var amount in new[] { net!, vat!, gross! })
+                Check(!Equals(amount.Foreground, window.FindResource("Brush.Error")), "Complete totals must clear the error color");
         }
         finally { window.Close(); Pump(); }
     }
@@ -71,6 +95,25 @@ internal static class Program
             var values = grid.Columns.Single(c => c.Header.ToString() == "Formel mit Werten");
             var result = grid.Columns.Single(c => c.Header.ToString() == "Ergebnis");
             Check(result.DisplayIndex == values.DisplayIndex + 1, "Ergebnis must immediately follow Formel mit Werten");
+            var calculated = grid.Columns.Single(c => c.Header.ToString() == "Berechnet");
+            Check(calculated.DisplayIndex == result.DisplayIndex + 1 && calculated is DataGridCheckBoxColumn,
+            "Computed status checkbox must be immediately right of Ergebnis");
+            result.Width = new DataGridLength(222);
+            var firstWidth = values.ActualWidth;
+            var narrowRun = run with { Records = [run.Records[0] with { FormulaWithValues = "2" }] };
+            window.SetRun(narrowRun); Pump();
+            Check(values.ActualWidth < firstWidth, "Column width must refit each recalculated dataset instead of retaining an old oversized value.");
+            Check(result.Width.Value == 222, "Manually resized result column must survive recalculation while automatic columns refit.");
+            var saved = AvaQuantityViewSettingsCodec.Deserialize(AvaQuantityViewSettingsCodec.Serialize(window.CaptureSettings()));
+            var reopened = new AvaQuantityRunWindow(narrowRun, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { }, settings: saved);
+            try
+            {
+                reopened.Show(); Pump();
+                var resized = Descendants(reopened).OfType<DataGrid>().Single().Columns.Single(column => column.Header.ToString() == "Ergebnis");
+                reopened.SetRun(narrowRun); Pump();
+                Check(resized.Width.Value == 222, "A project-saved manual width must survive reopening and recalculation.");
+            }
+            finally { reopened.Close(); Pump(); }
         }
         finally { window.Close(); Pump(); }
     }

@@ -13,7 +13,7 @@ public sealed record AvaQuantityViewSettings
     public bool VisibleOnly { get; init; }
 }
 
-public sealed record AvaQuantityColumnSetting(string Key, int DisplayIndex, bool Visible, double Width);
+public sealed record AvaQuantityColumnSetting(string Key, int DisplayIndex, bool Visible, double Width, bool ManuallySized = false);
 public sealed record AvaQuantitySortSetting(string Key, bool Descending);
 
 /// <summary>Pure JSON presentation state; keys and grouping labels are not filesystem paths.</summary>

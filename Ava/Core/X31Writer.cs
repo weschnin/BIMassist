@@ -286,7 +286,11 @@ public static class X31Writer
             }
             var section = new XElement(SourceNs + "BoQCtgy", new XAttribute("ID", title.Id), new XAttribute("RNoPart", title.Number),
                 new XElement(SourceNs + "LblTx", Paragraph(title.Text)));
-            parentBody.Add(section);
+            var sortKey = layout.TitleSortKey(title.Parent, title.Number);
+            var next = parentBody.Elements(SourceNs + "BoQCtgy").FirstOrDefault(sibling =>
+                string.CompareOrdinal(layout.TitleSortKey(title.Parent, (string?)sibling.Attribute("RNoPart") ?? ""), sortKey) > 0);
+            if (next != null) next.AddBeforeSelf(section);
+            else parentBody.Add(section);
             projectSections.Add(title.Anchor.Key, section);
         }
         var inserted = new List<LvEntry>(selected.Count);

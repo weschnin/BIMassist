@@ -26,6 +26,21 @@ Check(handler.IndexOf("sourceDocument.Equals(activeDocument)", StringComparison.
 Check(!handler.Contains("Vollständiges LV mit gemessenen Mengen")
     && !handler.Contains("Nicht gemessene LV-Positionen und ihre Einheit bleiben"),
     "X82 UI must describe measured-only positions and cumulative LV quantities, not the obsolete complete LV.");
+var computedSave = handler.Split("private void SaveComputedElementIds(", StringSplitOptions.None)[1]
+    .Split("private void ExportMeasuredX31(", StringSplitOptions.None)[0];
+Check(computedSave.Contains("X31ReviewTransactionRecovery.Resolve(", StringComparison.Ordinal)
+    && computedSave.Contains("!recovery.CanDispose", StringComparison.Ordinal)
+    && computedSave.Contains("RetainPendingIsolation(app, transaction", StringComparison.Ordinal),
+    "An unconfirmed computed-ID transaction must use terminal recovery and remain retained, never Dispose during unknown status or rollback failure.");
+var isolation = handler.Split("var transaction = new Transaction(document, \"AVA – X31 temporär isolieren\");", StringSplitOptions.None)[1]
+    .Split("private void SaveComputedElementIds(", StringSplitOptions.None)[0];
+var reset = handler.Split("private bool ClearPreviousTemporaryIsolation(", StringSplitOptions.None)[1]
+    .Split("private void RetainPendingIsolation(", StringSplitOptions.None)[0];
+Check(isolation.Contains("X31ReviewTransactionRecovery.Resolve(", StringComparison.Ordinal)
+    && isolation.Contains("!recovery.CanDispose", StringComparison.Ordinal)
+    && reset.Contains("X31ReviewTransactionRecovery.Resolve(", StringComparison.Ordinal)
+    && reset.Contains("!recovery.CanDispose", StringComparison.Ordinal),
+    "Selection isolation and prior reset must retain unresolved transactions under the same terminal-status contract as computed-ID storage.");
 Console.WriteLine("PASS project-settings, missing-actions and Excel host wiring (production-source checks only; not live Revit)");
 RunRefreshTests.Run(host, handler, root.FullName);
 RevitSelectionBoundaryTests.Run(host, handler, root.FullName);

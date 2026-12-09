@@ -25,6 +25,8 @@ internal static class Program
             Console.WriteLine("PASS catalog adds, edits, moves and explicitly removes only project supplements");
             ManageProjectTitleBranches();
             Console.WriteLine("PASS project title placement, renumbering and scoped deletion respect the original OZ hierarchy");
+            ProjectTitlesInterleaveWithSourceTitles();
+            Console.WriteLine("PASS project titles and subtitles interleave numerically with source title nodes");
             LvCatalogExportButtonsWriteOnlyNewQuantityFreeFiles();
             Console.WriteLine("PASS both LV catalog buttons save quantity-free exports without replacing protected or existing files");
             AddedSupplementRevealsAndFocusesExactRow();
@@ -54,6 +56,34 @@ internal static class Program
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+
+    private static void ProjectTitlesInterleaveWithSourceTitles()
+    {
+        const string xml = """
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><BoQ ID="boq"><BoQInfo>
+            <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+            <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+            <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody>
+            <BoQCtgy ID="first" RNoPart="01"><BoQBody>
+              <BoQCtgy ID="subFirst" RNoPart="01"><BoQBody><Itemlist><Item ID="item" RNoPart="0001"><QU>St</QU></Item></Itemlist></BoQBody></BoQCtgy>
+              <BoQCtgy ID="subTen" RNoPart="10"><LblTx><p><span>Sub ten</span></p></LblTx></BoQCtgy>
+            </BoQBody></BoQCtgy>
+            <BoQCtgy ID="ten" RNoPart="10"><LblTx><p><span>Ten</span></p></LblTx></BoQCtgy>
+            </BoQBody></BoQ></GAEB>
+            """;
+        using var source = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml));
+        var template = SnapshotFixture();
+        template.LvCatalog = CatalogReaders.ReadX82(source, "source.x82");
+        template.LvProjectTitles = [
+            new("projectTwo", new("boq", "", []), "2", "Two"),
+            new("projectSubTwo", new("boq", "first", ["01"]), "2", "Sub two")];
+        var root = CatalogTreeModel.BuildLv(template).Single(node => node.Key == "boq:boq");
+        Check(root.Children.Select(node => node.SourceId).SequenceEqual(["first", "projectTwo", "ten"]),
+            "Project title 2 must appear between source titles 01 and 10 in the catalog tree.");
+        var first = root.Children.Single(node => node.SourceId == "first");
+        Check(first.Children.Select(node => node.SourceId).SequenceEqual(["subFirst", "projectSubTwo", "subTen"]),
+            "Project subtitle 2 must appear between source subtitles 01 and 10 in the catalog tree.");
     }
 
     private static void ManageProjectSupplementsThroughCatalog()
@@ -238,6 +268,9 @@ internal static class Program
             var child = Author("LvTitleAdd", "04", "Projektuntertitel", 2, parent.Id);
             Check(child.Parent.CategoryId == parent.Id && ButtonOf("LvSupplementAdd").IsEnabled,
                 "A true child must go one OZ level deeper and the resulting leaf must accept positions");
+            Check(Row(tree, "category:" + child.Id).Header is TextBlock subtitle
+                && subtitle.Text == "04 Projektuntertitel",
+                "A project subtitle must display only its own subtitle number, not the full parent.number path.");
             Row(tree, "category:leaf").IsSelected = true;
             Check(!ButtonOf("LvTitleEdit").IsEnabled && !ButtonOf("LvTitleRemove").IsEnabled, "Master title cannot be edited or deleted");
             var sibling = Author("LvTitleAdd", "07", "Nebentitel", 2, "outer");

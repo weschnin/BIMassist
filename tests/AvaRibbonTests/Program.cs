@@ -149,6 +149,8 @@ string viewsStart = Regex.Split(ribbon[(viewsGroup.Index + viewsGroup.Length)..]
 var firstViewCommand = Regex.Match(viewsStart, @"new\s+PushButtonData\([^;]+?""(BIMassist\.Commands\.\w+)""");
 Check(firstViewCommand.Groups[1].Value == "BIMassist.Commands.RestoreSectionBoxCommand",
     "Schnittbereich verwalten must be the first command in Ansichten.");
+Check(viewsStart.Contains("new PushButtonData(\"Temporäre Ansicht speichern\", \"Temporäre Ansicht speichern\"", StringComparison.Ordinal),
+    "The temporary view save action must use the requested ribbon caption.");
 foreach (string commandName in new[] { "SaveTemporaryViewCommand", "RestoreTemporaryViewCommand" })
     Check(Regex.Matches(viewsStart, @"new\s+PushButtonData\([^;]+?""BIMassist\.Commands\." + commandName + @"""\s*\)(?:\s*\{[^}]*\})?\s*;\s*pulldownGroup\.AddPushButton\(btnData\)").Count == 1,
         $"Ansichten must expose {commandName} exactly once.");
@@ -217,7 +219,8 @@ if (isolateCall < 0 || transactionStart < 0 || transactionCommit < 0
     || !reviewCommand.Contains("TransactionStatus.Committed", StringComparison.Ordinal))
     throw new Exception("Temporary isolation must execute in a checked Revit transaction within the external event.");
 if (!reviewCommand.Contains("TransactionStatus.Pending", StringComparison.Ordinal)
-    || !reviewCommand.Contains("transaction.RollBack()", StringComparison.Ordinal))
+    || !reviewCommand.Contains("transaction.GetStatus, transaction.RollBack", StringComparison.Ordinal)
+    || !reviewCommand.Contains("X31ReviewTransactionRecovery.Resolve(", StringComparison.Ordinal))
     throw new Exception("Pending Revit failure handling cannot be reported as a final failure; failed isolation must roll back explicitly.");
 int transactionCreate = reviewCommand.IndexOf("var transaction = new Transaction(document, \"AVA – X31 temporär isolieren\")", StringComparison.Ordinal);
 int pendingTransactionEnd = transactionCreate >= 0
@@ -229,12 +232,11 @@ if (transactionCreate < 0 || pendingTransactionEnd <= transactionCreate
     || !reviewCommand.Contains("app.Idling -= OnIsolationTransactionIdling", StringComparison.Ordinal)
     || !reviewCommand.Contains("SetForcedModalHandling(true)", StringComparison.Ordinal))
     throw new Exception("An unfinished Revit transaction must be retained until failure handling finishes, not disposed on Pending.");
-if (!reviewCommand.Contains("catch (Exception rollbackError)", StringComparison.Ordinal)
-    || !reviewCommand.Contains("catch (Exception statusError)", StringComparison.Ordinal)
-    || reviewCommand.Contains("pendingIsolationNeedsRollback", StringComparison.Ordinal)
-    || !reviewCommand.Contains("Rücknahme nicht bestätigt", StringComparison.Ordinal)
+if (reviewCommand.Contains("pendingIsolationNeedsRollback", StringComparison.Ordinal)
+    || !reviewCommand.Contains("!recovery.CanDispose", StringComparison.Ordinal)
+    || !reviewCommand.Contains("RetainPendingIsolation(app, transaction", StringComparison.Ordinal)
     || !reviewCommand.Contains("handler.Window = null", StringComparison.Ordinal))
-    throw new Exception("A failed synchronous rollback must not await Idling while a transaction remains Started or report success; a closed window must be released.");
+    throw new Exception("An unresolved rollback/status must retain the transaction and block further model actions without reporting success; a closed window must be released.");
 if (reviewCommand.IndexOf("app.Idling += OnIsolationTransactionIdling", StringComparison.Ordinal) > transactionStart
     || !reviewCommand.Contains("pendingIsolationFinalStatus", StringComparison.Ordinal)
     || !reviewCommand.Contains("catch (Exception cleanupError)", StringComparison.Ordinal))

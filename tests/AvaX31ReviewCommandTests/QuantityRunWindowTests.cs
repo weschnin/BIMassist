@@ -23,11 +23,19 @@ internal static class QuantityRunWindowTests
     internal static IEnumerable<StackPanel> Toolbars(AvaQuantityRunWindow window) => ((Grid)window.Content).Children
         .OfType<StackPanel>().Where(panel => panel.Orientation == Orientation.Horizontal);
     internal static DataGrid Grid(AvaQuantityRunWindow window) => ((Grid)window.Content).Children.OfType<DataGrid>().Single();
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        if (root is T match) yield return match;
+        foreach (var child in System.Windows.LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            foreach (var descendant in Descendants<T>(child)) yield return descendant;
+    }
     private static TextBlock Status(AvaQuantityRunWindow window) => ((Grid)window.Content).Children.OfType<StackPanel>()
         .Single(panel => System.Windows.Controls.Grid.GetRow(panel) == 4).Children.OfType<TextBlock>()
-        .Single(text => string.IsNullOrEmpty(text.Name));
-    internal static ComboBox Grouping(AvaQuantityRunWindow window) => Toolbars(window).SelectMany(panel => panel.Children.OfType<ComboBox>())
+        .Single(text => text.Name == "QuantityStatus");
+    internal static ComboBox Grouping(AvaQuantityRunWindow window) => Descendants<ComboBox>((Grid)window.Content)
         .Single(combo => combo.DisplayMemberPath == "DisplayName");
+    internal static StackPanel RunOptions(AvaQuantityRunWindow window) =>
+        (StackPanel)System.Windows.LogicalTreeHelper.GetParent(Grouping(window))!;
     internal static Button Button(AvaQuantityRunWindow window, string label) => Toolbars(window).SelectMany(panel => panel.Children.OfType<Button>())
         .Single(button => Equals(button.Content, label));
     internal static void Choose(AvaQuantityRunWindow window, string label)
@@ -220,11 +228,11 @@ internal static class QuantityRunWindowTests
             var count = changes.Count;
             window.SetRun(run with { Records = [Record("17", 8m)] });
             captured = Capture(window);
-            Check(captured.Columns.Where(column => column.Key != "BgkTypeDescription")
-                    .SequenceEqual(before.Columns.Where(column => column.Key != "BgkTypeDescription"))
+            Check(captured.Columns.Select(column => (column.Key, column.DisplayIndex, column.Visible))
+                    .SequenceEqual(before.Columns.Select(column => (column.Key, column.DisplayIndex, column.Visible)))
                 && captured.Sorts.SequenceEqual(before.Sorts)
                 && captured.Grouping == before.Grouping && captured.VisibleOnly,
-                "SetRun must preserve the user's presentation, except that the description column refits to the new records.");
+                "SetRun must preserve column order/visibility, sorting, grouping and view scope while refitting widths to the new records.");
             Check(changes.Count == count, "SetRun must suppress transient restore notifications.");
             window.SetRun(run with { Records = [Record() with { GroupingValues = new Dictionary<string, string>(), GroupingParameter = "", GroupingValue = "" }] });
             Check(Capture(window).Grouping == "" && Equals(Value(grid.Items[0], "GroupingValue"), ""),
@@ -301,10 +309,14 @@ internal static class QuantityRunWindowTests
         {
             var toolbars = Toolbars(window).OrderBy(System.Windows.Controls.Grid.GetRow).ToArray();
             Check(toolbars.Length == 2, "The window must use only a calculation/model row and a file row.");
-            Check(toolbars[0].Children.OfType<Control>().Take(5).Select(control => control switch
-                { ComboBox => "Gruppierung", CheckBox => "Bereich", Button button => button.Content?.ToString(), _ => null })
-                .SequenceEqual(["Gruppierung", "Bereich", "Neu berechnen", "Selektieren", "Isolieren"]),
-                "Row one must start with grouping, scope, recalculation, selection and isolation.");
+            var runOptions = RunOptions(window);
+            Check(runOptions.Orientation == Orientation.Horizontal
+                && runOptions.Children.OfType<TextBlock>().Any(text => text.Text == "Gruppierung:")
+                && runOptions.Children.OfType<CheckBox>().Single().Content?.ToString() == "Nur sichtbare Elemente",
+                "Grouping and visible-only scope must remain together in the heading options row.");
+            Check(toolbars[0].Children.OfType<Button>().Take(3).Select(button => button.Content?.ToString())
+                .SequenceEqual(["Neu berechnen", "Selektieren", "Isolieren"]),
+                "The calculation/model row must start with recalculation, selection and isolation.");
             Check(toolbars[1].Children.OfType<Button>().Select(button => button.Content?.ToString())
                 .SequenceEqual(["Filter zurücksetzen", "X31 exportieren", "X82 exportieren", "Excel exportieren", "X31 Viewer", "X82 Viewer"]),
                 "Row two must put the table filter next to the file exports and independent viewers.");
@@ -321,7 +333,7 @@ internal static class QuantityRunWindowTests
                 "The heading must explain missing candidates within the active view.");
             Choose(window, "OZ");
             Check(changes[^1].Grouping == "OZ", "Grouping choices must post current settings.");
-            var visible = toolbars[0].Children.OfType<CheckBox>().Single();
+            var visible = runOptions.Children.OfType<CheckBox>().Single();
             visible.IsChecked = true;
             Check(changes[^1].VisibleOnly, "Visible-only changes must post settings.");
         }

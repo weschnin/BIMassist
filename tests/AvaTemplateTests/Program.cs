@@ -79,6 +79,30 @@ internal static class Program
                 Check(X31Writer.Serialize(p, rows).Contains("RNoPart=\"A_20\" RNoIndex=\"A\"", StringComparison.Ordinal)
                     && X82QuantityWriter.Serialize(p, rows, includeRebDetails: false).Contains("RNoPart=\"A_20\" RNoIndex=\"A\"", StringComparison.Ordinal), "Valid alphanumeric Item and Index did not reach both exports");
             });
+            Test("New project titles, subtitles and positions are inserted in numeric LV order", () => {
+                var editor = new TemplateEditor();
+                var template = ValidTemplate();
+                template.LvCatalog = MultiLevelSupplementCatalog();
+                editor.ImportJson(TemplateJson.Serialize(template));
+                var root = new LvTitleAnchor("b", "", []);
+                editor.AddLvProjectTitle(new("Project10", root, "10", "Titel 10"));
+                editor.AddLvProjectTitle(new("Project04", root, "04", "Titel 04"));
+                editor.AddLvProjectTitle(new("Project2", root, "2", "Titel 2"));
+                editor.AddLvProjectTitle(new("Project03", root, "03", "Titel 03"));
+                var childParent = new LvTitleAnchor("b", "Project03", ["03"]);
+                editor.AddLvProjectTitle(new("Subtitle10", childParent, "10", "Untertitel 10"));
+                editor.AddLvProjectTitle(new("Subtitle04", childParent, "04", "Untertitel 04"));
+                editor.AddLvProjectTitle(new("Subtitle2", childParent, "2", "Untertitel 2"));
+                var layout = LvSourceLayout.From(editor.Document.LvCatalog, editor.Document.LvProjectTitles);
+                Check(layout.PlacedProjectTitles.Select(title => title.Id).SequenceEqual(["Project2", "Project03", "Project04", "Project10", "Subtitle2", "Subtitle04", "Subtitle10"]),
+                    "New project titles and subtitles remain in append order instead of numeric sibling order.");
+                var title = new LvTitleAnchor("b", "Subtitle2", ["03", "2"]);
+                editor.AddLvSupplement(new("Position10", title, "", "10", "Position 10", "St", ""));
+                editor.AddLvSupplement(new("Position2", title, "", "2", "Position 2", "St", ""));
+                var entries = editor.Document.EffectiveLvEntries.Where(entry => entry.Id.StartsWith("Position", StringComparison.Ordinal)).ToArray();
+                Check(entries.Select(entry => entry.Id).SequenceEqual(["Position2", "Position10"]),
+                    "New positions attached to the same LV item remain in append order instead of OZ order.");
+            });
             Test("Missing or invalid BoQ breakdown blocks placed supplements, not master-only templates", () => {
                 var p = ValidTemplate();
                 foreach (var catalog in new[] { SupplementCatalog(""), SupplementCatalog(SupplementBreakdown.Replace("<Length>4", "<Length>0", StringComparison.Ordinal)) })
@@ -298,6 +322,24 @@ internal static class Program
                 Check(removedType.Entries.Single(entry => entry.Key == "01-10").Types.Count == 1, "unreferenced type was not removed");
                 var removedBranch = BgkCatalogEditor.Remove(added, "02-10", null, []);
                 Check(removedBranch.Entries.Count == 1, "unreferenced BGK branch was not removed");
+                var branch = new Catalog<BgkEntry>(stamp, [new("01", "Root", "", [new("100", "Roottyp")]), new("01-10", "Kind", "", [new("200", "Typ")])]);
+                var reference = new MappingRule { BgkKey = "01-10", TypeNumber = "200" };
+                var remapped = BgkCatalogEditor.UpdateAndRemap(branch, "01", new("02", "Root neu", "", [new("101", "Roottyp")]),
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["100"] = "101" }, [reference]);
+                Check(remapped.Catalog.Entries.Select(entry => entry.Key).SequenceEqual(["02", "02-10"])
+                    && remapped.Mappings.Single().BgkKey == "02-10" && remapped.Mappings.Single().TypeNumber == "200",
+                    "Renaming a BGK key must move its complete descendant branch and preserve exact mapped types.");
+                var renameType = BgkCatalogEditor.UpdateAndRemap(branch, "01-10", new("01-10", "Kind", "", [new("201", "Typ neu")]),
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["200"] = "201" }, [reference]);
+                Check(renameType.Mappings.Single().TypeNumber == "201" && renameType.Catalog.Entries.Single(entry => entry.Key == "01-10").Types.Single().Number == "201",
+                    "Renaming a referenced BGK type number must update the mapping key atomically.");
+                var twoTypes = new Catalog<BgkEntry>(stamp, [new("03", "Two", "", [new("A", "Old A"), new("B", "Old B")])]);
+                var mappedB = new MappingRule { BgkKey = "03", TypeNumber = "B" };
+                Reject(() => BgkCatalogEditor.UpdateAndRemap(twoTypes, "03",
+                    new("03", "Two", "", [new("B", "Former A")]),
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["A"] = "B" }, [mappedB]));
+                Check(mappedB.TypeNumber == "B" && twoTypes.Entries.Single().Types.Count == 2,
+                    "Rejecting a reused mapped type number must leave input mappings and catalog untouched.");
                 Reject(() => BgkCatalogEditor.Update(added, "02-10", new("///", "Unsichtbar", "", []), []));
                 var nested = new Catalog<BgkEntry>(stamp, [new("01", "Root", "", []), new("01-10", "Branch", "", []), new("01-10-20", "Leaf", "", [new("30", "Nested type")])]);
                 Check(BgkCatalogEditor.Remove(nested, "01", null, []).Entries.Count == 0, "removing a parent did not remove its complete nested BGK branch");
@@ -490,7 +532,7 @@ internal static class Program
             });
             Test("BGK collapse leaves the first level visible without children", TestBgkCatalogCollapse);
             Test("Existing BGK can start a new type while retaining old category metadata", TestBgkNewType);
-            Test("BGK toolbar posts only the exact current catalog type and keeps legacy import without XML output", TestBgkCatalogActions);
+            Test("BGK toolbar posts only the exact current catalog type and exposes no BGK XML import", TestBgkCatalogActions);
             Test("X31 selection plan unions quantity and group IDs and preserves incomplete-group warning", () =>
             {
                 var group = new X31ReviewRow(1, "44.20.0200", "item-1", X31ReviewRowKind.GroupComment,
@@ -718,17 +760,22 @@ internal static class Program
         template.BgkCatalog.Entries.Single(entry => entry.Key == "09-25").Types.Add(new("001:2", "Bauteil"));
         TemplateJson.Save(path, template);
         var window = new AvaTemplateWindow { PendingPrompt = () => System.Windows.MessageBoxResult.No };
+        var editorErrors = new List<Exception>();
+        window.ErrorReporter = editorErrors.Add;
         try
         {
             Check(window.OpenPath(path, import: true), "Cannot open BGK action fixture");
-            ((System.Windows.Controls.TabControl)window.FindName("EditorTabs")).SelectedIndex = 1;
+            var tabs = (System.Windows.Controls.TabControl)window.FindName("EditorTabs");
+            tabs.SelectedIndex = 1;
             window.Show();
             var tree = PrivateField<System.Windows.Controls.TreeView>(window, "bgkCatalogTree");
             var editor = PrivateField<TemplateEditor>(window, "editor");
             var status = (System.Windows.Controls.TextBlock)window.FindName("BgkRevitStatus");
             string[] names = ["ApplyBgkToSelection", "ClearBgkFromSelection", "ImportBgkFromReference", "GenerateBgk3DText", "SelectInvalidBgk", "IsolateInvalidBgk"];
             var buttons = names.Select(name => (System.Windows.Controls.Button)window.FindName(name)).ToArray();
+            var bgkToolbar = (System.Windows.Controls.WrapPanel)((System.Windows.Controls.DockPanel)tabs.SelectedContent).Children[0];
             Check(buttons.All(button => !button.IsEnabled) && status.Text.Contains("Revit-Projekt")
+                && !bgkToolbar.Children.OfType<System.Windows.Controls.Button>().Any(button => button.Content?.ToString()?.Contains("BGK-XML importieren", StringComparison.Ordinal) == true)
                 && window.FindName("TransferBgkCatalog") == null && window.FindName("SaveBgkCatalogExternally") == null,
                 "A file-only editor must not expose enabled model actions or legacy XML output");
             var posted = new List<BgkRevitRequest>();
@@ -771,6 +818,21 @@ internal static class Program
                 && editor.IsDirty == dirty && window.IsVisible,
                 $"The model toolbar posted [{requestSummary}]; first four match={string.Join(",", requestMatches)}; invalid-BGK snapshots match current draft: select={selectSnapshotMatches}, isolate={isolateSnapshotMatches}; "
                 + $"dirty preserved={editor.IsDirty == dirty}, window open={window.IsVisible}");
+            MappingRule? openedDraft = null;
+            window.BgkCatalogMappingEditor = draft =>
+            {
+                openedDraft = draft;
+                draft.Positions.Add(new MappingPosition { LvItemId = "id", Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 1, Unit = "St" } });
+                return draft;
+            };
+            var mappingButton = (System.Windows.Controls.Button)window.FindName("BgkCatalogMappingButton");
+            Click(mappingButton);
+            Check(editorErrors.Count == 0 && openedDraft is { BgkKey: "09-25", TypeNumber: "001:2" }
+                && editor.Document.Mappings.Any(rule => rule.BgkKey == "09-25" && rule.TypeNumber == "001:2"
+                    && rule.Positions.Any(position => position.LvItemId == "id"))
+                && window.IsVisible,
+                "The BGK catalog action did not create an exact selected-type mapping while keeping the editor open: "
+                + string.Join(" | ", editorErrors.Select(error => error.Message)));
         }
         finally { window.Close(); File.Delete(path); }
     }
@@ -786,6 +848,19 @@ internal static class Program
             </BoQBody></BoQ></Award></GAEB>
             """));
         return CatalogReaders.ReadX82(source, "master.x82");
+    }
+    private static Catalog<LvEntry> MultiLevelSupplementCatalog()
+    {
+        using var source = new MemoryStream(Encoding.UTF8.GetBytes("""
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><GAEBInfo><Version>3.3</Version><VersDate>2021-05</VersDate><Date>2026-01-01</Date></GAEBInfo><Award><DP>82</DP><BoQ ID="b">
+            <BoQInfo><Name>Stamm-LV</Name><LblBoQ>Stamm-LV</LblBoQ><Date>2026-01-01</Date><OutlCompl>AllTxt</OutlCompl>
+              <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+              <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+              <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody>
+              <BoQCtgy ID="titleA" RNoPart="01"><LblTx><p><span>Titel A</span></p></LblTx><BoQBody><BoQCtgy ID="subA" RNoPart="01"><LblTx><p><span>Untertitel A</span></p></LblTx><BoQBody><Itemlist><Item ID="id" RNoPart="0010"><QU>St</QU></Item></Itemlist></BoQBody></BoQCtgy></BoQBody></BoQCtgy>
+            </BoQBody></BoQ></Award></GAEB>
+            """));
+        return CatalogReaders.ReadX82(source, "master-multilevel.x82");
     }
     private static void Check(bool value, string message) { if (!value) throw new Exception(message); }
     private static void Reject(Action action) { try { action(); } catch (InvalidDataException) { return; } throw new Exception("Expected InvalidDataException"); }

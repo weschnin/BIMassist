@@ -377,8 +377,14 @@ internal static class Program
                     var open = (Microsoft.Win32.OpenFileDialog)type!.GetMethod("OpenTemplate")!.Invoke(null, new object[] { import })!;
                     CheckOpen(open, ".json");
                 }
-                foreach (var pair in new[] { ("bgk", ".xml"), ("lv", ".x82"), ("parameters", ".txt") })
+                foreach (var pair in new[] { ("lv", ".x82"), ("parameters", ".txt") })
                     CheckOpen((Microsoft.Win32.OpenFileDialog)type!.GetMethod("OpenCatalog")!.Invoke(null, new object[] { pair.Item1 })!, pair.Item2);
+                try
+                {
+                    _ = type!.GetMethod("OpenCatalog")!.Invoke(null, new object[] { "bgk" });
+                    throw new Exception("BGK XML import is still exposed by the file-dialog factory");
+                }
+                catch (TargetInvocationException ex) when (ex.InnerException is ArgumentException) { }
                 foreach (string title in new[] { "Speichern", "Speichern unter", "JSON exportieren" })
                 {
                     var save = (Microsoft.Win32.SaveFileDialog)type!.GetMethod("SaveTemplate")!.Invoke(null, new object?[] { title, null })!;

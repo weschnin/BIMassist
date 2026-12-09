@@ -130,6 +130,24 @@ public static class AvaPricing
         }
         return new(net, unknownVat == 0 ? gross : null, missing, unknownVat);
     }
+
+    public static AvaPriceSummary CalculateAtVatRate(AvaTemplate template,
+        IEnumerable<(string ItemId, string Unit, decimal Quantity)> rows, decimal vatPercent)
+    {
+        if (vatPercent is < 0 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(vatPercent), "Der MwSt-Prozentsatz muss zwischen 0 und 100 liegen.");
+        var entries = template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+        decimal net = 0;
+        int missing = 0;
+        foreach (var row in rows)
+        {
+            if (!entries.TryGetValue(row.ItemId, out var entry) || entry.Unit != row.Unit || entry.UnitPrice is not { } price)
+            { missing++; continue; }
+            net = checked(net + checked(row.Quantity * price));
+        }
+        var vat = checked(net * vatPercent / 100m);
+        return new(net, checked(net + vat), missing, 0);
+    }
 }
 
 public sealed record AvaPriceSummary(decimal Net, decimal? Gross, int MissingPriceRows, int UnknownVatRows);
@@ -295,6 +313,9 @@ internal sealed class LvBoqBreakdown
 
     internal string CanonicalItem(string part, string? suffix) => CanonicalNumber(part, Fields[ItemDepth], suffix, Index);
     internal string CanonicalLevel(int depth, string part) => CanonicalNumber(part, Fields[depth], null, null);
+    internal string LevelSortKey(int depth, string part) => SortKey(part, Fields[depth]);
+    internal string ItemSortKey(string part, string? suffix) => SortKey(part, Fields[ItemDepth]) +
+        (suffix == null ? "" : "." + (Index is { } index ? SortKey(suffix, index) : "\uffff" + suffix));
 
     internal static IEnumerable<XElement> NumberedPositions(XElement itemList)
     {
@@ -315,6 +336,13 @@ internal sealed class LvBoqBreakdown
         if (part.Length == 0 || part.Length > field.Length || part.Any(c => field.Numeric ? c is < '0' or > '9' : !(c is >= '0' and <= '9' or >= 'A' and <= 'Z' or >= 'a' and <= 'z' or '_')))
             throw new InvalidDataException("Teil-OZ passt nicht zur originalen BoQBkdn: " + part);
         return field.Numeric ? part.TrimStart('0') : part;
+    }
+
+    private static string SortKey(string part, Field field)
+    {
+        try { CheckPart(part, field); }
+        catch (InvalidDataException) { return "\uffff" + part; }
+        return field.Numeric ? part.PadLeft(field.Length, '0') : part;
     }
 
     internal static XElement RequiredElement(XElement parent, string name)
@@ -346,6 +374,12 @@ internal sealed class LvSourceLayout
     internal string? Error { get; private set; }
     internal string? BreakdownError { get; private set; }
     private LvBoqBreakdown? Breakdown { get; set; }
+    internal string PositionSortKey(string number)
+    {
+        if (Breakdown == null) return number;
+        var parts = number.Split('.', 2);
+        return Breakdown.ItemSortKey(parts[0], parts.Length == 2 ? parts[1] : null);
+    }
     internal bool HasAuthoringTarget => Sections.Values.Any(s => PositionPlacementError(s.Anchor) == null || ProjectTitleParentError(s.Anchor) == null);
 
     internal static LvSourceLayout From(Catalog<LvEntry> catalog, IEnumerable<LvProjectTitle>? projectTitles = null)
@@ -472,8 +506,11 @@ internal sealed class LvSourceLayout
         var declarations = projectTitles.ToArray();
         ProjectTitleIds.UnionWith(declarations.Select(t => t.Id));
         var duplicateIds = declarations.GroupBy(t => t.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
-        // Every child has exactly one more OZ part than its parent. Resolve in depth order, preserving sibling order.
-        foreach (var title in declarations.Where(t => !t.IsUnresolved).OrderBy(t => t.Parent?.NumberParts?.Count ?? -1))
+        // Resolve parents before children, with project siblings in their declared OZ order.
+        foreach (var title in declarations.Where(t => !t.IsUnresolved)
+            .OrderBy(t => t.Parent?.NumberParts?.Count ?? -1)
+            .ThenBy(t => t.Parent?.Key, StringComparer.Ordinal)
+            .ThenBy(ProjectTitleSortKey, StringComparer.Ordinal))
         {
             string id = title.Id ?? "";
             var problem = ProjectTitleInputError(title);
@@ -499,6 +536,16 @@ internal sealed class LvSourceLayout
             ProjectTitleErrors[id] = problem;
         }
     }
+
+    internal string TitleSortKey(LvTitleAnchor parent, string number)
+    {
+        int depth = parent?.NumberParts?.Count ?? -1;
+        return Breakdown is { } breakdown && depth >= 0 && depth < breakdown.ItemDepth
+            ? breakdown.LevelSortKey(depth, number)
+            : number;
+    }
+
+    private string ProjectTitleSortKey(LvProjectTitle title) => TitleSortKey(title.Parent, title.Number);
 
     internal static string? ProjectTitleInputError(LvProjectTitle title)
     {

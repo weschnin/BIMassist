@@ -51,11 +51,16 @@ internal static class Program
                 "BGK type editor did not guard blank/duplicate additions and missing update/remove selections");
             var saveTypeDialog = new BgkEntryEditorWindow(new("44-40", "Flansche", "", [new("110", "Alter Text")]));
             Field<DataGrid>(saveTypeDialog, "types").SelectedIndex = 0;
+            var editKey = Field<TextBox>(saveTypeDialog, "key");
+            var editTypeNumber = Field<TextBox>(saveTypeDialog, "typeNumber");
+            Check(!editKey.IsReadOnly && !editTypeNumber.IsReadOnly, "Existing BGK and type identifiers must be editable.");
+            editKey.Text = "44-41"; editTypeNumber.Text = "111";
             Field<TextBox>(saveTypeDialog, "typeDescription").Text = "Direkt mit Speichern übernommen";
             try { typeof(BgkEntryEditorWindow).GetMethod("Save", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(saveTypeDialog, null); }
             catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { }
-            Check(saveTypeDialog.Result?.Types.Single().Description == "Direkt mit Speichern übernommen",
-                "BGK dialog Save dropped the selected type description when the separate apply button was not pressed");
+            Check(saveTypeDialog.Result is { Key: "44-41" } && saveTypeDialog.Result.Types.Single() is { Number: "111", Description: "Direkt mit Speichern übernommen" }
+                && saveTypeDialog.TypeNumberRenames.GetValueOrDefault("110") == "111",
+                "BGK dialog Save dropped an edited identifier or type description when the separate apply button was not pressed");
             var sources = new ParameterSourceEditor(Array.Empty<SharedParameter>(), new ParameterSource
             {
                 Kind = ParameterKind.LocalFamily, Name = "Durchmesser", Spec = "LENGTH", Scope = ParameterScope.Instance

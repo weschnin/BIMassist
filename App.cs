@@ -295,7 +295,7 @@ namespace BIMassist
                 btnData = new PushButtonData("Schnittbereich speichern", "Schnittbereich speichern", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.SaveSectionBoxCommand");
                 pulldownGroup.AddPushButton(btnData);
 
-                btnData = new PushButtonData("Sichtbare Elemente speichern", "Sichtbare Elemente speichern", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.SaveTemporaryViewCommand")
+                btnData = new PushButtonData("Temporäre Ansicht speichern", "Temporäre Ansicht speichern", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.SaveTemporaryViewCommand")
                 {
                     ToolTip = "Speichert die Element-IDs der aktiven Ansicht als temporären Snapshot im Projekt.",
                     LongDescription = "Erfasst alle Elemente der aktiven grafischen Ansicht, die aktuell sichtbar sind, und speichert ihre IDs im RVT. Ein Snapshot enthält keine Geometrie oder Ansichtsparameter."

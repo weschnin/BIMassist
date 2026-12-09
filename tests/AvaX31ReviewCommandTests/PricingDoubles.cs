@@ -24,4 +24,6 @@ internal static class AvaPricing
 {
     internal static AvaPriceSummary Calculate(AvaTemplate _, IEnumerable<(string ItemId, string Unit, decimal Quantity)> __)
         => new(0m, 0m, 0, 0);
+    internal static AvaPriceSummary CalculateAtVatRate(AvaTemplate _, IEnumerable<(string ItemId, string Unit, decimal Quantity)> __, decimal vatPercent)
+        => new(0m, 0m, 0, 0);
 }

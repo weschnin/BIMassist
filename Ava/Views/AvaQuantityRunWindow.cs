@@ -33,6 +33,11 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly Action<bool> postRecalculate;
     private readonly TextBlock status;
     private readonly TextBlock financialTotals;
+    private readonly TextBlock financialWarning;
+    private readonly TextBlock netAmount;
+    private readonly TextBlock vatAmount;
+    private readonly TextBlock grossAmount;
+    private readonly TextBox vatPercent;
     private readonly QuantityGrid grid;
     private readonly DataGridTextColumn descriptionColumn;
     private readonly ContextMenu cellMenu = new();
@@ -50,8 +55,11 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly string? initialGrouping;
     private bool suppressSettings = true;
     private bool hasRun;
+    private AvaTemplate? currentTemplate;
+    private HashSet<long> computedElementIds = [];
     private DispatcherOperation? repairColumnOrder;
     private readonly List<(DependencyPropertyDescriptor Descriptor, DataGridColumn Column, EventHandler Handler)> columnObservers = [];
+    private readonly HashSet<DataGridColumn> manuallySizedColumns = [];
 
     internal AvaQuantityRunWindow(AvaQuantityRun run, IReadOnlyList<GroupingParameterOption> groupingOptions,
         Action<IReadOnlyList<string>, bool> postSelection, Action postX31, Action postX82,
@@ -60,11 +68,13 @@ internal sealed class AvaQuantityRunWindow : Window
         AvaQuantityViewSettings? settings = null, Action<AvaQuantityViewSettings>? postSettings = null,
         Action<bool>? postMissing = null, Action<AvaQuantityTable>? postExcel = null,
         Action? openX31Viewer = null, Action? openX82Viewer = null, Action? openTemplate = null,
-        Action? postReadSelection = null)
+        Action? postReadSelection = null, Action<IReadOnlyList<string>>? postMarkComputed = null,
+        IReadOnlySet<long>? initiallyComputedElementIds = null, Action? postUncomputedIsolation = null)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
         this.actionsEnabled = actionsEnabled;
         this.postSettings = postSettings;
+        if (initiallyComputedElementIds != null) computedElementIds = initiallyComputedElementIds.ToHashSet();
         initialGrouping = settings?.Grouping;
         this.groupingOptions = groupingOptions;
 
@@ -102,7 +112,6 @@ internal sealed class AvaQuantityRunWindow : Window
         layout.Children.Add(heading);
 
         var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-        toolbar.Children.Add(new TextBlock { Text = "Gruppierung:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
         groupingSelector = new ComboBox { Width = 160, MinHeight = 28, Margin = new Thickness(0, 0, 12, 0),
             VerticalAlignment = VerticalAlignment.Center, DisplayMemberPath = "DisplayName" };
         groupingSelector.SetBinding(ToolTipProperty, new Binding("SelectedItem.DisplayName") { Source = groupingSelector });
@@ -116,11 +125,15 @@ internal sealed class AvaQuantityRunWindow : Window
                 SettingsChanged();
             }
         };
-        toolbar.Children.Add(groupingSelector);
 
         visibleOnly = new CheckBox { Content = "Nur sichtbare Elemente", VerticalAlignment = VerticalAlignment.Center,
             ToolTip = "Bei der Neuberechnung nur sichtbare Elemente der aktiven Ansicht berücksichtigen.",
             Margin = new Thickness(0, 0, 8, 0), IsThreeState = false, IsChecked = run.VisibleOnly };
+        var runOptions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 4) };
+        runOptions.Children.Add(new TextBlock { Text = "Gruppierung:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+        runOptions.Children.Add(groupingSelector);
+        runOptions.Children.Add(visibleOnly);
+        heading.Children.Add(runOptions);
 
         var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true), 100);
         var selectButton = Button("Selektieren", () => ApplySelection(false), 80);
@@ -138,13 +151,29 @@ internal sealed class AvaQuantityRunWindow : Window
         isolateMissing.ToolTip = missingExplanation;
         selectMissing.IsEnabled = selectionActionsEnabled && postMissing != null;
         isolateMissing.IsEnabled = selectionActionsEnabled && postMissing != null;
-        toolbar.Children.Add(visibleOnly);
+        var markComputedButton = Button("Datensätze sind berechnet", () =>
+        {
+            if (postMarkComputed == null) return;
+            var ids = rows.Select(row => row.RevitElementId).Where(id => long.TryParse(id,
+                    NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            if (ids.Length == 0) { ShowStatus("Der Mengenermittlungslauf enthält keine gültigen Revit-ElementIDs."); return; }
+            postMarkComputed(ids);
+        }, 170);
+        markComputedButton.IsEnabled = selectionActionsEnabled && postMarkComputed != null;
+        markComputedButton.ToolTip = "Markiert alle ElementIDs dieses Mengenermittlungslaufs im aktiven Revit-Projekt. Einzelne Tabellenzeilen werden nicht separat markiert.";
+        var isolateUncomputedButton = Button("Noch nicht berechnete Elemente isolieren", () => postUncomputedIsolation?.Invoke(), 220);
+        isolateUncomputedButton.Padding = new Thickness(5, 2, 5, 2);
+        isolateUncomputedButton.IsEnabled = selectionActionsEnabled && postUncomputedIsolation != null;
+        isolateUncomputedButton.ToolTip = "Isoliert physische Modellkandidaten im aktiven Ansichtsbereich, deren ElementID im Projekt noch nicht als berechnet markiert ist.";
         toolbar.Children.Add(recalculateButton);
         toolbar.Children.Add(selectButton);
         toolbar.Children.Add(isolateButton);
         toolbar.Children.Add(markSelectionButton);
         toolbar.Children.Add(selectMissing);
         toolbar.Children.Add(isolateMissing);
+        toolbar.Children.Add(markComputedButton);
+        toolbar.Children.Add(isolateUncomputedButton);
         clearFiltersButton = Button("Filter zurücksetzen", ClearFilters, 120);
         clearFiltersButton.IsEnabled = false;
         var files = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
@@ -213,6 +242,12 @@ internal sealed class AvaQuantityRunWindow : Window
         AddColumn("Formel mit Parametern", nameof(RunRow.FormulaWithParameters), 260);
         AddColumn("Formel mit Werten", nameof(RunRow.FormulaWithValues), 280);
         AddColumn("Ergebnis", nameof(RunRow.Result), 100);
+        grid.Columns.Add(new DataGridCheckBoxColumn
+        {
+            Header = "Berechnet", SortMemberPath = nameof(RunRow.IsComputed),
+            Binding = new Binding(nameof(RunRow.IsComputed)) { Mode = BindingMode.OneWay },
+            Width = new DataGridLength(100), IsReadOnly = true
+        });
         AddColumn("Gruppierungswert", nameof(RunRow.GroupingValue), 140);
         AddColumn("Familie", nameof(RunRow.FamilyName), 160);
         AddColumn("Revit-Typ", nameof(RunRow.TypeName), 160);
@@ -263,11 +298,32 @@ internal sealed class AvaQuantityRunWindow : Window
         Grid.SetRow(grid, 3);
         layout.Children.Add(grid);
 
-        status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
+        status = new TextBlock { Name = "QuantityStatus", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
         var footer = new StackPanel();
-        financialTotals = new TextBlock { Name = "QuantityFinancialTotals", TextWrapping = TextWrapping.Wrap,
-            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 0) };
+        financialTotals = new TextBlock { Name = "QuantityFinancialTotals", Text = "Kostenberechnung",
+            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 2) };
         footer.Children.Add(financialTotals);
+        var financialLine = new WrapPanel { Margin = new Thickness(0, 0, 0, 2), VerticalAlignment = VerticalAlignment.Center };
+        void AmountGroup(string label, TextBlock amount)
+        {
+            financialLine.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) });
+            financialLine.Children.Add(amount);
+        }
+        netAmount = new TextBlock { Name = "QuantityNetAmount", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 14, 0) };
+        vatAmount = new TextBlock { Name = "QuantityVatAmount", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 14, 0) };
+        grossAmount = new TextBlock { Name = "QuantityGrossAmount", FontWeight = FontWeights.SemiBold };
+        AmountGroup("Netto-Betrag:", netAmount);
+        financialLine.Children.Add(new TextBlock { Text = "Prozentsatz MwSt:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) });
+        vatPercent = new TextBox { Name = "QuantityVatPercent", Text = "19", Width = 62, MinHeight = 26,
+            VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) };
+        vatPercent.TextChanged += (_, _) => RefreshFinancialTotals();
+        financialLine.Children.Add(vatPercent);
+        financialLine.Children.Add(new TextBlock { Text = "%", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+        AmountGroup("MwSt-Betrag:", vatAmount);
+        AmountGroup("Brutto-Betrag:", grossAmount);
+        footer.Children.Add(financialLine);
+        financialWarning = ThemedText(new TextBlock { TextWrapping = TextWrapping.Wrap }, "Brush.Error");
+        footer.Children.Add(financialWarning);
         footer.Children.Add(status);
         Grid.SetRow(footer, 4);
         layout.Children.Add(footer);
@@ -279,7 +335,11 @@ internal sealed class AvaQuantityRunWindow : Window
             foreach (var property in new[] { DataGridColumn.WidthProperty, DataGridColumn.VisibilityProperty })
             {
                 var descriptor = DependencyPropertyDescriptor.FromProperty(property, typeof(DataGridColumn));
-                EventHandler handler = (_, _) => SettingsChanged();
+                EventHandler handler = (_, _) =>
+                {
+                    if (!suppressSettings && property == DataGridColumn.WidthProperty) manuallySizedColumns.Add(column);
+                    SettingsChanged();
+                };
                 descriptor.AddValueChanged(column, handler);
                 columnObservers.Add((descriptor, column, handler));
             }
@@ -333,27 +393,25 @@ internal sealed class AvaQuantityRunWindow : Window
             IReadOnlyDictionary<string, LvEntry> pricedEntries = new Dictionary<string, LvEntry>();
             try
             {
-                var template = TemplateJson.Deserialize(run.TemplateJson);
-                pricedEntries = template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
-                var summary = AvaPricing.Calculate(template, run.Records.Select(record => (record.LvItemId, record.Unit, record.Result)));
-                var culture = CultureInfo.GetCultureInfo("de-DE");
-                financialTotals.Text = $"Netto: {summary.Net.ToString("N2", culture)} €    Brutto: "
-                    + (summary.Gross is { } gross ? gross.ToString("N2", culture) + " €" : "nicht verfügbar (MwSt im Stamm-LV fehlt)")
-                    + (summary.MissingPriceRows > 0 ? $"    Teilsummen ohne {summary.MissingPriceRows} Zeile(n): EP im LV-Katalog über „LV-Position bearbeiten…“ ergänzen und neu berechnen." : "")
-                    + "    Grundlage: gesamter Lauf, unabhängig von Tabellenfiltern; MwSt aus Stamm-LV.";
-                financialTotals.SetResourceReference(TextBlock.ForegroundProperty,
-                    summary.MissingPriceRows > 0 || summary.UnknownVatRows > 0 ? "Brush.Error" : "Brush.TextPrimary");
+                currentTemplate = TemplateJson.Deserialize(run.TemplateJson);
+                pricedEntries = currentTemplate.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
             }
             catch (Exception ex) when (ex is System.IO.InvalidDataException or ArgumentException or OverflowException)
             {
-                financialTotals.Text = "Netto / Brutto nicht verfügbar: " + ex.Message;
-                financialTotals.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Error");
+                currentTemplate = null;
+                financialWarning.Text = "Kostenberechnung nicht verfügbar: " + ex.Message;
             }
             foreach (var record in run.Records)
-                rows.Add(new RunRow(record, pricedEntries.TryGetValue(record.LvItemId, out var entry) && entry.Unit == record.Unit ? entry.UnitPrice : null));
+            {
+                var id = long.TryParse(record.RevitElementId, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var numericId)
+                    ? numericId : (long?)null;
+                rows.Add(new RunRow(record, pricedEntries.TryGetValue(record.LvItemId, out var entry) && entry.Unit == record.Unit ? entry.UnitPrice : null,
+                    id.HasValue && computedElementIds.Contains(id.Value)));
+            }
+            RefreshFinancialTotals();
             groupingSelector.SelectedItem = options.FirstOrDefault(choice => choice.DisplayName == selectedParameter) ?? options[0];
             ApplyGrouping(groupingSelector.SelectedItem as GroupingChoice);
-            FitContentColumns(hasRun ? new[] { descriptionColumn } : grid.Columns.OfType<DataGridTextColumn>());
+            FitContentColumns(hasRun ? grid.Columns : grid.Columns.OfType<DataGridTextColumn>());
             hasRun = true;
             UpdateFilterStatus();
         }
@@ -367,7 +425,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private string SelectedGrouping() => groupingSelector.SelectedItem is GroupingChoice choice && choice.GroupingProperty.Length > 0
         ? choice.DisplayName : "";
 
-    private void FitContentColumns(IEnumerable<DataGridTextColumn> columns)
+    private void FitContentColumns(IEnumerable<DataGridColumn> columns)
     {
         const double maxWidth = 10000; // Width limit shared by the persisted layout and XLSX export.
         var culture = grid.Language.GetEquivalentCulture();
@@ -376,9 +434,12 @@ internal sealed class AvaQuantityRunWindow : Window
         var formatting = TextOptions.GetTextFormattingMode(grid);
         foreach (var column in columns)
         {
+            if (manuallySizedColumns.Contains(column)) continue;
             double width = 60;
-            var texts = rows.Select(row => row.Cell(ColumnKey(column.SortMemberPath)) is { } value
-                ? value is decimal number ? number.ToString(ResultFormat, culture) : value.ToString() ?? "" : "")
+            var texts = (column is DataGridTextColumn
+                    ? rows.Select(row => row.Cell(ColumnKey(column.SortMemberPath)) is { } value
+                        ? value is decimal number ? number.ToString(ResultFormat, culture) : value.ToString() ?? "" : "")
+                    : Enumerable.Empty<string>())
                 .Append(column.Header?.ToString() ?? "").Distinct(StringComparer.Ordinal);
             foreach (var text in texts)
             {
@@ -392,10 +453,54 @@ internal sealed class AvaQuantityRunWindow : Window
         }
     }
 
+    private void RefreshFinancialTotals()
+    {
+        if (currentTemplate == null)
+        {
+            netAmount.Text = vatAmount.Text = grossAmount.Text = "nicht verfügbar";
+            SetAmountsError(true);
+            if (financialWarning.Text.Length == 0) financialWarning.Text = "Kostenberechnung nicht verfügbar.";
+            return;
+        }
+        var culture = CultureInfo.GetCultureInfo("de-DE");
+        if (!decimal.TryParse(vatPercent.Text, NumberStyles.Number, culture, out var percent) || percent is < 0 or > 100)
+        {
+            netAmount.Text = vatAmount.Text = grossAmount.Text = "ungültig";
+            SetAmountsError(true);
+            financialWarning.Text = "Ungültiger MwSt-Prozentsatz.";
+            return;
+        }
+        try
+        {
+            var summary = AvaPricing.CalculateAtVatRate(currentTemplate,
+                CurrentRun.Records.Select(record => (record.LvItemId, record.Unit, record.Result)), percent);
+            var gross = summary.Gross!.Value;
+            netAmount.Text = summary.Net.ToString("N2", culture) + " €";
+            vatAmount.Text = (gross - summary.Net).ToString("N2", culture) + " €";
+            grossAmount.Text = gross.ToString("N2", culture) + " €";
+            SetAmountsError(summary.MissingPriceRows > 0);
+            financialWarning.Text = summary.MissingPriceRows > 0
+                ? $"{summary.MissingPriceRows} Zeile(n) ohne Einheitspreis; Beträge sind Teilsummen und rot markiert." : "";
+        }
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or OverflowException or ArgumentException)
+        {
+            netAmount.Text = vatAmount.Text = grossAmount.Text = "nicht verfügbar";
+            SetAmountsError(true);
+            financialWarning.Text = "Kostenberechnung nicht verfügbar: " + ex.Message;
+        }
+    }
+
+    private void SetAmountsError(bool error)
+    {
+        var resource = error ? "Brush.Error" : "Brush.TextPrimary";
+        foreach (var amount in new[] { netAmount, vatAmount, grossAmount })
+            amount.SetResourceReference(TextBlock.ForegroundProperty, resource);
+    }
+
     internal AvaQuantityViewSettings CaptureSettings() => new()
     {
         Columns = ColumnsInPresentationOrder().Select((column, index) => new AvaQuantityColumnSetting(ColumnKey(column.SortMemberPath), index,
-            column.Visibility == Visibility.Visible, DisplayWidth(column))).ToArray(),
+            column.Visibility == Visibility.Visible, DisplayWidth(column), manuallySizedColumns.Contains(column))).ToArray(),
         Sorts = rowsView.SortDescriptions.Select(sort => new AvaQuantitySortSetting(ColumnKey(sort.PropertyName),
             sort.Direction == ListSortDirection.Descending)).ToArray(),
         Grouping = SelectedGrouping(),
@@ -583,6 +688,7 @@ internal sealed class AvaQuantityRunWindow : Window
             if (!columns.TryGetValue(setting.Key, out var column) || !restored.Add(setting.Key)) continue;
             if (column is not MandatoryColumn) column.Visibility = setting.Visible ? Visibility.Visible : Visibility.Collapsed;
             if (column != descriptionColumn && double.IsFinite(setting.Width) && setting.Width > 0) column.Width = new DataGridLength(setting.Width);
+            if (setting.ManuallySized) manuallySizedColumns.Add(column);
             if (column is not MandatoryColumn) order.Add(column);
         }
         order.AddRange(grid.Columns.Where(column => column is not MandatoryColumn && !restored.Contains(ColumnKey(column.SortMemberPath))));
@@ -657,6 +763,13 @@ internal sealed class AvaQuantityRunWindow : Window
                 + $"{ids.Count - matched.Count} Revit-Element(e) ohne Datensatz.");
     }
 
+    internal void SetComputedElementIds(IReadOnlyCollection<long> elementIds)
+    {
+        computedElementIds = elementIds.ToHashSet();
+        foreach (var row in rows)
+            row.SetComputed(row.RevitElementIdNumber is { } id && computedElementIds.Contains(id));
+    }
+
     // Display and snapshot the original ID text; sort and match using the full 64-bit value.
     private static string ColumnKey(string sortProperty) => sortProperty == nameof(RunRow.RevitElementIdNumber)
         ? nameof(RunRow.RevitElementId) : sortProperty;
@@ -708,18 +821,26 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private sealed record GroupingChoice(string DisplayName, GroupingParameterOption? Option, string GroupingProperty);
 
-    private sealed class RunRow(AvaQuantityRecord record, decimal? unitPrice) : INotifyPropertyChanged
+    private sealed class RunRow(AvaQuantityRecord record, decimal? unitPrice, bool isComputed) : INotifyPropertyChanged
     {
         private GroupingChoice? selectedGrouping;
+        private bool computed = isComputed;
         public event PropertyChangedEventHandler? PropertyChanged;
         public void SetGrouping(GroupingChoice? choice)
         {
             selectedGrouping = choice;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(GroupingValue)));
         }
+        public void SetComputed(bool value)
+        {
+            if (computed == value) return;
+            computed = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsComputed)));
+        }
 
         public string Ordinal => record.Ordinal;
         public bool MissingPrice => !unitPrice.HasValue;
+        public bool IsComputed => computed;
         public string Kurztext => record.Kurztext;
         public string Unit => record.Unit;
         public string RevitElementId => record.RevitElementId;
@@ -758,6 +879,7 @@ internal sealed class AvaQuantityRunWindow : Window
             nameof(BgkTypeNumber) => BgkTypeNumber,
             nameof(BgkTypeDescription) => BgkTypeDescription,
             nameof(Result) => Result,
+            nameof(IsComputed) => IsComputed,
             _ => throw new InvalidOperationException("Unbekannte Mengenermittlungsspalte: " + key)
         };
     }

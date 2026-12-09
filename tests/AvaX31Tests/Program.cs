@@ -888,6 +888,25 @@ internal static class Program
             }
             Equal(before, TemplateJson.Serialize(template));
         });
+        Test("project title sorts between existing source titles in full GAEB catalog", () =>
+        {
+            var source = XDocument.Parse(Fixture.Replace("<QDetermItem><QTakeoff Row=\"do not copy me\"/></QDetermItem>", "", StringComparison.Ordinal));
+            var boq = source.Descendants(SourceNs + "BoQ").Single();
+            var body = boq.Element(SourceNs + "BoQBody")!;
+            body.Add(new XElement(SourceNs + "BoQCtgy", new XAttribute("ID", "SourceTen"),
+                new XAttribute("RNoPart", "10"), new XElement(SourceNs + "LblTx", new XElement(SourceNs + "p", new XElement(SourceNs + "span", "Source ten")))));
+            ValidateX82(source);
+            var template = Read(source.ToString(SaveOptions.DisableFormatting));
+            var title = new LvProjectTitle("ProjectTwo", new("OriginalBoQ", "", []), "2", "Project two");
+            template.LvProjectTitles = [title];
+            template.LvSupplements = [new("ProjectItem", title.Anchor, "", "0001", "Project position", "m2", "")];
+            var output = XDocument.Parse(X82QuantityWriter.SerializeCatalog(template, supplementsOnly: false));
+            ValidateX82(output);
+            Require(output.Descendants(SourceNs + "BoQ").Single().Element(SourceNs + "BoQBody")!
+                .Elements(SourceNs + "BoQCtgy").Select(section => (string?)section.Attribute("ID"))
+                .SequenceEqual(["OriginalCategory", "ProjectTwo", "SourceTen"]),
+                "A new title 2 was appended after source title 10 instead of inserted between source 01 and 10.");
+        });
         Test("catalog X82 rejects output beyond the import byte limit before creating a file", () =>
         {
             var template = Read(Fixture);

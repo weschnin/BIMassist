@@ -33,7 +33,7 @@ public partial class TemporaryViewManagerWindow : Window
         itemsView = CollectionViewSource.GetDefaultView(items);
         SnapshotList.ItemsSource = itemsView;
         SortOrder.SelectedIndex = 0;
-        Heading.Text = saving ? "Sichtbare Elemente speichern" : "Temporäre Ansicht wiederherstellen";
+        Heading.Text = saving ? "Temporäre Ansicht speichern" : "Temporäre Ansicht wiederherstellen";
         Closed += OnClosed;
     }
 
@@ -65,6 +65,9 @@ public partial class TemporaryViewManagerWindow : Window
     private string? AskName(string current)
     {
         var prompt = new NamePromptWindow { Owner = this };
+        prompt.Title = "Temporäre Ansicht speichern";
+        if (prompt.FindName("PromptText") is TextBlock label)
+            label.Text = "Bezeichnung für die temporäre Ansicht:";
         if (prompt.FindName("NameBox") is TextBox box) box.Text = current;
         return prompt.ShowDialog() == true ? prompt.EnteredName : null;
     }

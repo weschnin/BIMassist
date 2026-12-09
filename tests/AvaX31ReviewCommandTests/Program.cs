@@ -187,10 +187,9 @@ internal static class Program
         try
         {
             var runLayout = (Grid)runWindow.Content;
-            var runToolbar = QuantityRunWindowTests.Toolbars(runWindow).OrderBy(Grid.GetRow).First();
             var runButtons = QuantityRunWindowTests.Toolbars(runWindow).SelectMany(panel => panel.Children.OfType<Button>())
                 .ToDictionary(button => button.Content?.ToString() ?? string.Empty);
-            var grouping = runToolbar.Children.OfType<ComboBox>().Single(combo => combo.DisplayMemberPath == "DisplayName");
+            var grouping = QuantityRunWindowTests.Grouping(runWindow);
             Check(grouping.IsEnabled, "Saved-run grouping must be selectable without another Revit transaction.");
             var runGrid = runLayout.Children.OfType<DataGrid>().Single();
             Check(runWindow.GroupingDescriptionCount == 1, "The saved grouping parameter and value must group the run rows initially.");
@@ -227,7 +226,7 @@ internal static class Program
         {
             var layout = (Grid)calculatingWindow.Content;
             var toolbar = QuantityRunWindowTests.Toolbars(calculatingWindow).OrderBy(Grid.GetRow).First();
-            var visibility = toolbar.Children.OfType<CheckBox>().Single();
+            var visibility = QuantityRunWindowTests.RunOptions(calculatingWindow).Children.OfType<CheckBox>().Single();
             visibility.IsChecked = true;
             var calculate = toolbar.Children.OfType<Button>().Single(button => Equals(button.Content, "Neu berechnen"));
             Check(calculate.IsEnabled && visibility.IsEnabled, "Recalculation and the active-view switch must be enabled together.");
@@ -239,7 +238,7 @@ internal static class Program
             var heading = layout.Children.OfType<StackPanel>().Single(panel => Grid.GetRow(panel) == 0);
             Check(heading.Children.OfType<TextBlock>().Any(text => text.Text.Contains("Aktualisiertes Projekt")),
                 "Refreshing a calculated run must also update project and timestamp metadata.");
-            var selector = toolbar.Children.OfType<ComboBox>().Single(combo => combo.DisplayMemberPath == "DisplayName");
+            var selector = QuantityRunWindowTests.Grouping(calculatingWindow);
             Check(selector.Items.Count == 3, "After recalculation no grouping parameter from the previous run may remain offered.");
         }
         finally { calculatingWindow.Close(); }
@@ -252,8 +251,7 @@ internal static class Program
         try
         {
             var layout = (Grid)snapshotWindow.Content;
-            var toolbar = QuantityRunWindowTests.Toolbars(snapshotWindow).OrderBy(Grid.GetRow).First();
-            var selector = toolbar.Children.OfType<ComboBox>().Single(combo => combo.DisplayMemberPath == "DisplayName");
+            var selector = QuantityRunWindowTests.Grouping(snapshotWindow);
             var grid = layout.Children.OfType<DataGrid>().Single();
             Check(selector.Items.Count == 5, "Every captured grouping parameter must be offered without querying the live document.");
             selector.SelectedItem = selector.Items.Cast<object>().Single(item =>

@@ -63,7 +63,7 @@ internal static class RevitSelectionBoundaryTests
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Select(path => MetadataReference.CreateFromFile(path));
         var paths = new[] { "Ava/Core/AvaQuantityRun.cs", "Ava/Core/AvaQuantityTable.cs", "Ava/Core/X31ElementSelectionPlanner.cs",
-            "Ava/Core/X31ReviewReader.cs", "Ava/Revit/X31ReviewTransactionRecovery.cs" };
+            "Ava/Core/X31ReviewReader.cs", "Ava/Core/AvaComputedElementIds.cs", "Ava/Revit/X31ReviewTransactionRecovery.cs" };
         var trees = paths.Select(path => CSharpSyntaxTree.ParseText(File.ReadAllText(Path.Combine(root, path))))
             .Prepend(CSharpSyntaxTree.ParseText("global using System; global using System.Linq; global using System.Collections.Generic;"))
             .Append(CSharpSyntaxTree.ParseText(probe));
@@ -119,6 +119,7 @@ internal static class RevitSelectionBoundaryTests
         sealed class Document(int identity)
         {
             public bool IsValidObject { get; set; } = true;
+            public bool IsReadOnly => false;
             public string Title => IsValidObject ? $"Project {identity}" : throw new Exception("Invalid document title read");
             public Element? GetElement(ElementId id) => id.Value == 42 ? new Element() : null;
             public override bool Equals(object? other) => other is Document document && document.GetHashCode() == identity;
@@ -160,7 +161,13 @@ internal static class RevitSelectionBoundaryTests
         }
         enum TemporaryViewMode { TemporaryHideIsolate }
         static class FilteredElementCollector { public static bool IsViewValidForElementIteration(Document d, ElementId id) => true; }
-        static class X31ReviewViewCandidates { public static ElementId[] Find(Document d, View v, IReadOnlySet<long> ids) => []; }
+        static class X31ReviewViewCandidates { public static ElementId[] Find(Document d, View v, IEnumerable<long> ids) => []; }
+        static class AvaComputedElementStorage
+        {
+            private static readonly HashSet<long> Ids = [];
+            public static IReadOnlySet<long> Load(Document d) => Ids.ToHashSet();
+            public static void Save(Document d, IEnumerable<long> ids) { if (!Transaction.Open) throw new Exception("Missing checked transaction"); Ids.Clear(); Ids.UnionWith(ids); }
+        }
         sealed class IdlingEventArgs : EventArgs { }
         enum TransactionStatus { Uninitialized, Started, Pending, Committed, RolledBack }
         sealed class Transaction : IDisposable
@@ -184,6 +191,7 @@ internal static class RevitSelectionBoundaryTests
             public long[] Marked = [];
             public string Status = "";
             public void MarkRevitSelection(IReadOnlyCollection<long> ids) => Marked = ids.ToArray();
+            public void SetComputedElementIds(IReadOnlyCollection<long> ids) => Marked = ids.ToArray();
             public void ShowStatus(string message) => Status = message;
             public void SetRun(AvaQuantityRun run) => throw new Exception("Unexpected run refresh");
         }

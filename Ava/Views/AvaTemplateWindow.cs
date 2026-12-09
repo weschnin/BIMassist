@@ -15,6 +15,7 @@ public sealed class AvaTemplateWindow : Window
     private readonly AvaOwnedEditor childEditors;
     private readonly AvaWorkspace workspace;
     private readonly List<W.Button> bgkRevitButtons = [];
+    private W.Button? bgkMappingButton;
     private readonly W.TextBlock bgkRevitStatus = EditorUi.Text("");
     private readonly IReadOnlyList<string> manualUnitChoices;
     private readonly W.TextBlock workspaceWarning = EditorUi.Text("");
@@ -93,6 +94,7 @@ public sealed class AvaTemplateWindow : Window
     internal string? LvExportProjectPath { get; set; }
     private (SourceStamp Stamp, string Path)? importedLvSource;
     internal Func<MappingRule, MappingRule?>? DiagnosticMappingEditor { get; set; }
+    internal Func<MappingRule, MappingRule?>? BgkCatalogMappingEditor { get; set; }
     internal Func<BgkEntry, BgkEntry?>? BgkEditPrompt { get; set; }
     internal Func<BgkEntry, string?, BgkEntry?>? BgkEditTargetPrompt { get; set; }
 
@@ -257,12 +259,19 @@ public sealed class AvaTemplateWindow : Window
         var search = kind switch { "bgk" => bgkCatalogSearch, "lv" => lvCatalogSearch, _ => parameterCatalogSearch };
         var sourceInfo = kind switch { "bgk" => bgkSourceInfo, "lv" => lvSourceInfo, _ => parameterSourceInfo };
         var sourceLabel = kind switch { "bgk" => "BGK-Quelle", "lv" => "LV-Quelle", _ => "Parameter-Quelle" };
-        buttons.Children.Add(EditorUi.Button(kind switch { "bgk" => "BGK-XML importieren…", "lv" => "LV X82 importieren…", _ => "Parameter-TXT importieren…" }, () => ImportCatalog(kind)));
+        if (kind != "bgk")
+            buttons.Children.Add(EditorUi.Button(kind == "lv" ? "LV X82 importieren…" : "Parameter-TXT importieren…", () => ImportCatalog(kind)));
         if (kind == "bgk")
         {
             buttons.Children.Add(EditorUi.Button("BGK hinzufügen…", AddBgkEntry));
             buttons.Children.Add(EditorUi.Button("BGK bearbeiten…", EditSelectedBgk));
             buttons.Children.Add(EditorUi.Button("BGK / Typ entfernen…", RemoveSelectedBgk));
+            bgkMappingButton = EditorUi.Button("Zuordnung erstellen/bearbeiten…", EditMappingForSelectedBgkType);
+            bgkMappingButton.Name = "BgkCatalogMappingButton";
+            RegisterName(bgkMappingButton.Name, bgkMappingButton);
+            bgkMappingButton.IsEnabled = false;
+            buttons.Children.Add(bgkMappingButton);
+            bgkCatalogTree.SelectedItemChanged += (_, _) => UpdateBgkMappingButton();
             var modelActions = new W.WrapPanel(); W.DockPanel.SetDock(modelActions, W.Dock.Top); panel.Children.Add(modelActions);
             void AddModelAction(string name, string label, string tip, Action run)
             {
@@ -815,6 +824,48 @@ public sealed class AvaTemplateWindow : Window
         var entry = editor.Document.BgkCatalog.Entries.SingleOrDefault(group => group.Key == key);
         return entry != null && entry.Types.Any(type => number == null || type.Number == number) ? (key, number) : null;
     }
+    private void UpdateBgkMappingButton()
+    {
+        if (bgkMappingButton == null) return;
+        bgkMappingButton.IsEnabled = bgkCatalogTree.SelectedItem is W.TreeViewItem { Tag: CatalogTreeNode node } row
+            && node.Key.StartsWith("typ:", StringComparison.Ordinal)
+            && W.ItemsControl.ItemsControlFromItemContainer(row) is W.TreeViewItem { Tag: CatalogTreeNode parent }
+            && parent.Key.StartsWith("bgk:", StringComparison.Ordinal);
+    }
+    private void EditMappingForSelectedBgkType()
+    {
+        if (bgkCatalogTree.SelectedItem is not W.TreeViewItem { Tag: CatalogTreeNode typeNode } row
+            || !typeNode.Key.StartsWith("typ:", StringComparison.Ordinal)
+            || W.ItemsControl.ItemsControlFromItemContainer(row) is not W.TreeViewItem { Tag: CatalogTreeNode parent }
+            || !parent.Key.StartsWith("bgk:", StringComparison.Ordinal)) return;
+        string bgkKey = parent.SourceId, typeNumber = typeNode.SourceId;
+        var matches = editor.Document.Mappings.Where(rule => rule.BgkKey == bgkKey && rule.TypeNumber == typeNumber).ToArray();
+        if (matches.Length > 1)
+        {
+            if (FindName("EditorTabs") is W.TabControl tabs) tabs.SelectedIndex = 4;
+            status.Text = "Für diesen BGK-Typ bestehen mehrere Zuordnungen. Bitte die gewünschte Regel im Register Zuordnungen auswählen.";
+            return;
+        }
+        var draft = matches.SingleOrDefault() ?? new MappingRule { BgkKey = bgkKey, TypeNumber = typeNumber };
+        void Commit(MappingRule result)
+        {
+            try
+            {
+                editor.UpsertMapping(result);
+                if (FindName("EditorTabs") is W.TabControl tabs) tabs.SelectedIndex = 4;
+                RefreshMappings("rule:" + result.Id, reveal: true);
+                RefreshDerived(); MarkTitle();
+            }
+            catch (Exception ex) when (EditorUi.IsInputError(ex)) { ReportError(ex); }
+        }
+        if (BgkCatalogMappingEditor != null)
+        {
+            if (BgkCatalogMappingEditor(TemplateJson.Copy(draft)) is { } result) Commit(result);
+            return;
+        }
+        ShowEditor(() => new MappingEditorWindow(editor.Document, matches.SingleOrDefault(), manualUnitChoices, bgkKey, typeNumber),
+            child => child.Result, Commit);
+    }
     private void EditPosition(bool edit)
     {
         if (childEditors.IsBusy) return;
@@ -1032,7 +1083,6 @@ public sealed class AvaTemplateWindow : Window
             // Parse all input before changing editor state. Each setter validates references on a copy.
             Action replace = kind switch
             {
-                "bgk" => Prepared(CatalogReaders.ReadBgk(stream, dialog.FileName), editor.ReplaceBgk),
                 _ => Prepared(CatalogReaders.ReadSharedParameters(stream, dialog.FileName), editor.ReplaceParameters)
             };
             if (System.Windows.MessageBox.Show(this, "Den entsprechenden Quellkatalog vollständig ersetzen? Bestehende Zuordnungen werden nicht automatisch geändert; ungültige Referenzen verhindern den Import. Die Quelldatei bleibt unverändert.", "Katalog importieren", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
@@ -1127,11 +1177,16 @@ public sealed class AvaTemplateWindow : Window
             var updated = BgkEditTargetPrompt != null ? BgkEditTargetPrompt(current, selectedTypeNumber) : BgkEditPrompt!(current);
             if (updated != null) EditorUi.Guard(this, () => Commit(updated));
         }
-        else ShowEditor(() => new BgkEntryEditorWindow(current, selectedTypeNumber), child => child.Result, Commit);
-
-        void Commit(BgkEntry updated)
+        else
         {
-            editor.ReplaceBgk(BgkCatalogEditor.Update(editor.Document.BgkCatalog, key, updated, editor.Document.Mappings));
+            BgkEntryEditorWindow? draftEditor = null;
+            ShowEditor(() => draftEditor = new BgkEntryEditorWindow(current, selectedTypeNumber), child => child.Result,
+                updated => Commit(updated, draftEditor!.TypeNumberRenames));
+        }
+
+        void Commit(BgkEntry updated, IReadOnlyDictionary<string, string>? typeNumberRenames = null)
+        {
+            editor.UpdateBgkEntry(key, updated, typeNumberRenames);
             Refresh();
         }
     }

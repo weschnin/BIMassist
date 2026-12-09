@@ -47,6 +47,7 @@ internal static class AvaQuantityRunWindowHost
         try
         {
             AvaQuantityRunWindow? window = null;
+            var computedIds = AvaComputedElementStorage.Load(document);
             var settings = AvaQuantityViewSettingsStorage.Load(document);
             settingsSession = new AvaQuantityViewSettingsSession(document, message =>
             {
@@ -73,7 +74,10 @@ internal static class AvaQuantityRunWindowHost
                 postExcel: table => Post(() => handler.SetExcelRequest(table)),
                 openX31Viewer: () => fileViewers?.OpenX31(),
                 openX82Viewer: () => fileViewers?.OpenX82(),
-                openTemplate: () => Post(handler.SetTemplateRequest));
+                openTemplate: () => Post(handler.SetTemplateRequest),
+                postMarkComputed: ids => Post(() => handler.SetComputedRequest(ids)),
+                initiallyComputedElementIds: computedIds,
+                postUncomputedIsolation: () => Post(handler.SetUncomputedIsolationRequest));
             fileViewers = new AvaFileViewerSession(window, window.ShowStatus,
                 templateSnapshot: () => window.CurrentRun.TemplateJson);
             handler.RunWindow = window;

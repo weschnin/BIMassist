@@ -5,6 +5,56 @@ namespace BIMassist.Ava.Core;
 /// <summary>Safe, validated editing operations for the BGK snapshot stored in an AVA template.</summary>
 public static class BgkCatalogEditor
 {
+    public static (Catalog<BgkEntry> Catalog, List<MappingRule> Mappings) UpdateAndRemap(
+        Catalog<BgkEntry> catalog, string key, BgkEntry updated,
+        IReadOnlyDictionary<string, string> typeNumberRenames, IEnumerable<MappingRule> mappings)
+    {
+        if (updated.Key == "///") throw new InvalidDataException("Der BGK-Schlüssel '///' ist reserviert und wird im Katalogbaum nicht angezeigt.");
+        var existing = catalog.Entries.SingleOrDefault(entry => entry.Key == key)
+            ?? throw new InvalidDataException("BGK-Schlüssel nicht gefunden: " + key);
+        var branch = catalog.Entries.Where(entry => entry.Key == key || entry.Key.StartsWith(key + "-", StringComparison.Ordinal)).ToArray();
+        var keyMap = branch.ToDictionary(entry => entry.Key,
+            entry => updated.Key + entry.Key[key.Length..], StringComparer.Ordinal);
+        keyMap[key] = updated.Key;
+        if (keyMap.Values.Distinct(StringComparer.Ordinal).Count() != keyMap.Count
+            || catalog.Entries.Any(entry => !keyMap.ContainsKey(entry.Key) && keyMap.Values.Contains(entry.Key, StringComparer.Ordinal)))
+            throw new InvalidDataException("Der neue BGK-Schlüssel oder ein dadurch umbenannter Untereintrag ist bereits vorhanden.");
+        var updatedTypeNumbers = updated.Types.Select(type => type.Number).ToHashSet(StringComparer.Ordinal);
+        var knownTypeNumbers = existing.Types.Select(type => type.Number).ToHashSet(StringComparer.Ordinal);
+        if (typeNumberRenames.Any(pair => !knownTypeNumbers.Contains(pair.Key) || !updatedTypeNumbers.Contains(pair.Value)))
+            throw new InvalidDataException("Die Typnummern-Änderung verweist nicht auf einen vorhandenen alten und neuen Typ.");
+        if (typeNumberRenames.Values.Distinct(StringComparer.Ordinal).Count() != typeNumberRenames.Count)
+            throw new InvalidDataException("Mehrere alte BGK-Typen dürfen nicht auf dieselbe neue Typnummer verweisen.");
+
+        var candidateEntries = catalog.Entries.Select(entry =>
+        {
+            if (entry.Key == key) return updated;
+            return keyMap.TryGetValue(entry.Key, out var newKey) ? entry with { Key = newKey } : entry;
+        });
+        var candidateCatalog = Manual(catalog, candidateEntries);
+        var candidateMappings = new List<MappingRule>();
+        foreach (var rule in mappings)
+        {
+            var copy = TemplateJson.Copy(rule);
+            if (keyMap.TryGetValue(rule.BgkKey, out var newKey))
+            {
+                copy.BgkKey = newKey;
+                if (rule.BgkKey == key)
+                {
+                    string oldNumber = rule.TypeNumber;
+                    string nextNumber = typeNumberRenames.GetValueOrDefault(oldNumber, oldNumber);
+                    if (typeNumberRenames.Any(pair => pair.Key != oldNumber && pair.Value == nextNumber))
+                        throw new InvalidDataException($"Typnummer {oldNumber} kann nicht durch einen anderen Typ ersetzt werden, solange Zuordnungen sie verwenden.");
+                    if (!updatedTypeNumbers.Contains(nextNumber))
+                        throw new InvalidDataException($"Typnummer {oldNumber} kann nicht entfernt werden, weil Zuordnungen sie verwenden. Ändern Sie die Typnummer oder entfernen Sie zuerst die Zuordnungen.");
+                    copy.TypeNumber = nextNumber;
+                }
+            }
+            candidateMappings.Add(copy);
+        }
+        return (candidateCatalog, candidateMappings);
+    }
+
     public static Catalog<BgkEntry> Add(Catalog<BgkEntry> catalog, BgkEntry entry)
     {
         if (entry.Key == "///") throw new InvalidDataException("Der BGK-Schlüssel '///' ist reserviert und wird im Katalogbaum nicht angezeigt.");

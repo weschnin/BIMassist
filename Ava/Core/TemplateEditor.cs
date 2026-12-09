@@ -228,10 +228,14 @@ public sealed class TemplateEditor
         if (addition.IsUnresolved || supplements.Any(s => s.Id == addition.Id))
             throw new InvalidDataException("Neue LV-Ergänzungen benötigen einen eindeutigen Schlüssel und eine gültige Einordnung.");
         bool AtSameAnchor(LvSupplement s) => !s.IsUnresolved && s.Title.Key == addition.Title.Key && s.AfterSourceItemId == addition.AfterSourceItemId;
-        int index = afterSupplementId == null ? supplements.FindIndex(AtSameAnchor)
-            : supplements.FindIndex(s => s.Id == afterSupplementId && AtSameAnchor(s));
-        if (afterSupplementId != null && index < 0) throw new InvalidDataException("Die ausgewählte LV-Ergänzung ist kein gültiger Anker.");
-        supplements.Insert(index < 0 ? supplements.Count : index + (afterSupplementId == null ? 0 : 1), TemplateJson.Copy(addition));
+        int index = supplements.FindIndex(AtSameAnchor);
+        if (afterSupplementId != null && !supplements.Any(s => s.Id == afterSupplementId && AtSameAnchor(s)))
+            throw new InvalidDataException("Die ausgewählte LV-Ergänzung ist kein gültiger Anker.");
+        var layout = LvSourceLayout.From(p.LvCatalog, p.LvProjectTitles);
+        var ordered = supplements.Where(AtSameAnchor).Append(TemplateJson.Copy(addition))
+            .OrderBy(s => layout.PositionSortKey(s.Number), StringComparer.Ordinal).ToArray();
+        supplements.RemoveAll(AtSameAnchor);
+        supplements.InsertRange(index < 0 ? supplements.Count : Math.Min(index, supplements.Count), ordered);
     });
 
     public void EditLvSupplement(LvSupplement update) => Change(p =>
@@ -315,6 +319,13 @@ public sealed class TemplateEditor
         template.Mappings.RemoveAll(rule => rule.Positions.RemoveAll(p => ids.Contains(p.LvItemId)) > 0 && rule.Positions.Count == 0);
     }
     public void ReplaceParameters(Catalog<SharedParameter> catalog) => Change(p => p.ParameterCatalog = TemplateJson.Copy(catalog));
+    public void UpdateBgkEntry(string key, BgkEntry updated, IReadOnlyDictionary<string, string>? typeNumberRenames = null) => Change(p =>
+    {
+        var result = BgkCatalogEditor.UpdateAndRemap(p.BgkCatalog, key, updated,
+            typeNumberRenames ?? new Dictionary<string, string>(StringComparer.Ordinal), p.Mappings);
+        p.BgkCatalog = result.Catalog;
+        p.Mappings = result.Mappings;
+    });
     public void UpsertMapping(MappingRule rule) => Change(p =>
     {
         int index = p.Mappings.FindIndex(m => m.Id == rule.Id);

@@ -34,6 +34,19 @@ internal static class Program
         window.Update(Array.Empty<TemporaryViewSnapshot>(), "empty", false);
         if (list.Items.Count != 0) throw new Exception("Empty list unsafe");
         window.Show();
+        var prompt = new NamePromptWindow { Owner = window, ShowInTaskbar = false };
+        prompt.Show(); prompt.UpdateLayout();
+        foreach (var label in new[] { "Speichern", "Abbrechen" })
+        {
+            var button = ((Grid)prompt.Content).Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<Button>())
+                .SingleOrDefault(item => Equals(item.Content, label));
+            if (button == null || !button.IsVisible || button.ActualHeight <= 0)
+                throw new Exception($"Name confirmation button {label} is not visible.");
+            var point = button.TransformToAncestor(prompt).Transform(new Point(0, 0));
+            if (point.Y < 0 || point.Y + button.ActualHeight > prompt.ActualHeight)
+                throw new Exception($"Name confirmation button {label} is clipped by the prompt window.");
+        }
+        prompt.Close();
         ThemeService.SetTheme(UiTheme.Light); ThemeService.SetTheme(UiTheme.Dark);
         window.Close();
         if (closes != 1) throw new Exception("Close callback missing/repeated");

@@ -100,6 +100,8 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         private bool isolate;
         private bool missingRequest;
         private bool readSelectionRequest;
+        private IReadOnlySet<long>? computedRequest;
+        private bool uncomputedIsolationRequest;
         private bool x31ExportRequest;
 
         private bool x82ExportRequest;
@@ -115,6 +117,8 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         private bool pendingIsolationStatusErrorReported;
         private TransactionStatus? pendingIsolationFinalStatus;
         private bool pendingReset;
+        private IReadOnlySet<long>? pendingComputedIds;
+        private bool pendingComputedOperation;
 
         public X31ReviewWindow? Window { get; set; }
         public AvaQuantityRunWindow? RunWindow { get; set; }
@@ -154,6 +158,28 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             isolate = isolateRequest;
         }
 
+        public void SetComputedRequest(IEnumerable<string> elementIdTexts)
+        {
+            ArgumentNullException.ThrowIfNull(elementIdTexts);
+            if (HasRequest) throw new InvalidOperationException("Eine Revit-Anforderung wartet bereits auf Ausführung.");
+            var ids = new HashSet<long>();
+            foreach (var text in elementIdTexts)
+            {
+                if (!long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0)
+                    throw new InvalidDataException("Ungültige Revit-ElementID im Mengenermittlungslauf: " + text);
+                ids.Add(id);
+            }
+            if (ids.Count == 0) throw new InvalidOperationException("Der Mengenermittlungslauf enthält keine ElementIDs.");
+            computedRequest = ids;
+        }
+
+        public void SetUncomputedIsolationRequest()
+        {
+            if (HasRequest) throw new InvalidOperationException("Eine Revit-Anforderung wartet bereits auf Ausführung.");
+            uncomputedIsolationRequest = true;
+            isolate = true;
+        }
+
         public void SetReadSelectionRequest()
         {
             if (RunWindow == null) throw new InvalidOperationException("Die Mengenermittlungsansicht ist geschlossen.");
@@ -177,7 +203,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             x82ExportRequest = true;
         }
 
-        private bool HasRequest => request != null || missingRequest || readSelectionRequest || x31ExportRequest || x82ExportRequest || recalculateRequest
+        private bool HasRequest => request != null || missingRequest || readSelectionRequest || computedRequest != null || uncomputedIsolationRequest || x31ExportRequest || x82ExportRequest || recalculateRequest
             || excelRequest != null || templateRequest || openingTemplate;
 
         public void SetTemplateRequest()
@@ -208,6 +234,8 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             request = null;
             missingRequest = false;
             readSelectionRequest = false;
+            computedRequest = null;
+            uncomputedIsolationRequest = false;
             isolate = false;
             x31ExportRequest = false;
             x82ExportRequest = false;
@@ -224,6 +252,8 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             var isolateRequest = isolate;
             var selectMissing = missingRequest;
             var readSelection = readSelectionRequest;
+            var saveComputed = computedRequest;
+            var isolateUncomputed = uncomputedIsolationRequest;
             var exportX31 = x31ExportRequest;
             var exportX82 = x82ExportRequest;
             var recalculate = recalculateRequest;
@@ -275,6 +305,11 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                         window.MarkRevitSelection(uiDocument.Selection.GetElementIds().Select(id => id.Value).ToArray());
                     return;
                 }
+                if (saveComputed != null)
+                {
+                    SaveComputedElementIds(app, activeDocument, saveComputed);
+                    return;
+                }
                 if (openTemplate)
                 {
                     if (RunWindow is not { IsVisible: true } owner) return;
@@ -311,14 +346,14 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     ExportMeasuredX82(activeDocument);
                     return;
                 }
-                if (!selectMissing && (plan == null || plan.ElementIds.Count == 0))
+                if (!selectMissing && !isolateUncomputed && (plan == null || plan.ElementIds.Count == 0))
                 {
                     ReportIsolationStatus("Keine gültigen ElementIDs zum Auswählen vorhanden.");
                     return;
                 }
 
                 var document = activeDocument;
-                if (selectMissing && (uiDocument.ActiveView.IsTemplate
+                if ((selectMissing || isolateUncomputed) && (uiDocument.ActiveView.IsTemplate
                     || !FilteredElementCollector.IsViewValidForElementIteration(document, uiDocument.ActiveView.Id)))
                 {
                     ReportIsolationStatus("Die aktive Projektansicht unterstützt keine elementbasierte Auswahl. Bitte eine gültige Modellansicht aktivieren.");
@@ -326,8 +361,9 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 }
                 // Snapshot while the view still has its user's temporary-hide state;
                 // resetting that mode first would silently include hidden elements.
-                var missingCandidates = selectMissing
-                    ? X31ReviewViewCandidates.Find(document, uiDocument.ActiveView, includedIds)
+                var missingCandidates = selectMissing || isolateUncomputed
+                    ? X31ReviewViewCandidates.Find(document, uiDocument.ActiveView,
+                        isolateUncomputed ? AvaComputedElementStorage.Load(document) : includedIds)
                     : Array.Empty<ElementId>();
                 // This window's Select action affects only selection, never the active
                 // view. Keep the existing reset policy for explicit isolation and the legacy X31 review.
@@ -339,7 +375,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 }
                 var seeds = new List<ElementId>();
                 var missing = new List<string>();
-                if (selectMissing)
+                if (selectMissing || isolateUncomputed)
                     seeds.AddRange(missingCandidates);
                 else foreach (var text in plan!.ElementIds)
                 {
@@ -356,8 +392,8 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 if (seeds.Count == 0)
                 {
                     if (preserveView) uiDocument.Selection.SetElementIds(seeds);
-                    ReportIsolationStatus(selectMissing
-                        ? "Keine nicht enthaltenen Modellkandidaten im Ansichts- und Zuschneidebereich gefunden (Bounding-Box-Prüfung; keine Garantie für tatsächliche Sichtbarkeit)."
+                    ReportIsolationStatus(selectMissing || isolateUncomputed
+                        ? "Keine passenden Modellkandidaten im Ansichts- und Zuschneidebereich gefunden (Bounding-Box-Prüfung; keine Garantie für tatsächliche Sichtbarkeit)."
                         : "Keine der ausgewählten ElementIDs ist im aktiven Revit-Dokument vorhanden.");
                     return;
                 }
@@ -368,14 +404,14 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     ReportIsolationStatus($"{seeds.Count} Revit-Element(e) selektiert." + (missing.Count > 0 ? $" {missing.Count} IDs fehlen im Dokument." : string.Empty));
                     return;
                 }
-                if (!selectMissing && (plan!.SelectionIncomplete || missing.Count > 0))
+                if (!selectMissing && !isolateUncomputed && (plan!.SelectionIncomplete || missing.Count > 0))
                 {
                     uiDocument.Selection.SetElementIds(seeds);
                     ReportIsolationStatus("Teil-Isolation verhindert: Die X31-Zuordnung ist unvollständig oder ElementIDs fehlen. Vorhandene Elemente wurden nur selektiert.");
                     return;
                 }
 
-                var allIds = selectMissing ? seeds : X31ElementSelectionPlanner.ExpandGroupMembers(seeds.Select(id => id.Value), rawId =>
+                var allIds = selectMissing || isolateUncomputed ? seeds : X31ElementSelectionPlanner.ExpandGroupMembers(seeds.Select(id => id.Value), rawId =>
                 {
                     var element = document.GetElement(new ElementId(rawId));
                     return element is Group group ? group.GetMemberIds().Select(member => member.Value) : null;
@@ -417,42 +453,15 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     }
                     catch (Exception ex)
                     {
-                        TransactionStatus status;
-                        try
-                        {
-                            status = transaction.GetStatus();
-                        }
-                        catch (Exception statusError)
-                        {
-                            // The state cannot be read. Try an explicit rollback before
-                            // letting Dispose perform its documented last-resort cleanup.
-                            try
-                            {
-                                status = transaction.RollBack();
-                            }
-                            catch (Exception rollbackError)
-                            {
-                                throw new InvalidOperationException("Transaktionsstatus nicht lesbar; Rücknahme nicht bestätigt: " + statusError.Message + "; " + rollbackError.Message, rollbackError);
-                            }
-                        }
-                        if (status == TransactionStatus.Started)
-                        {
-                            try
-                            {
-                                status = transaction.RollBack();
-                            }
-                            catch (Exception rollbackError)
-                            {
-                                // Idling cannot fire while this transaction is Started.
-                                // Dispose is the last-resort rollback, not proof of success.
-                                throw new InvalidOperationException("Revit konnte die Isolation nicht zurücknehmen; Rücknahme nicht bestätigt: " + rollbackError.Message, rollbackError);
-                            }
-                        }
-                        if (status == TransactionStatus.Pending)
+                        var recovery = X31ReviewTransactionRecovery.Resolve(
+                            transaction.GetStatus, transaction.RollBack, TransactionStatus.Started, TransactionStatus.Pending,
+                            status => status is TransactionStatus.Committed or TransactionStatus.RolledBack or TransactionStatus.Uninitialized);
+                        if (!recovery.CanDispose)
                         {
                             RetainPendingIsolation(app, transaction, allIds.Count, ex.Message);
                             retained = true;
-                            ReportIsolationStatus("Revit verarbeitet die Rücknahme der Isolation noch. Das Ergebnis ist nicht bestätigt; bitte Revit-Meldungen prüfen.");
+                            ReportIsolationStatus("Status oder Rücknahme der Isolation unbestätigt: "
+                                + (recovery.Error?.Message ?? recovery.Status.ToString()) + ". Bitte Revit-Meldungen prüfen.");
                             return;
                         }
                         throw;
@@ -500,6 +509,77 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     : exportX82
                         ? "Der X82-Export des gespeicherten Laufs ist fehlgeschlagen: " + ex.Message
                         : "Revit konnte die Auswahl/Isolation nicht ausführen: " + ex.Message);
+            }
+        }
+
+        private void SaveComputedElementIds(UIApplication app, Document document, IReadOnlySet<long> additions)
+        {
+            if (document.IsReadOnly) throw new InvalidOperationException("Das aktive Revit-Projekt ist schreibgeschützt.");
+            var combined = AvaComputedElementStorage.Load(document).Concat(additions).ToHashSet();
+            var transaction = new Transaction(document, "AVA – berechnete ElementIDs speichern");
+            var retained = false;
+            var subscribed = false;
+            var committed = false;
+            try
+            {
+                app.Idling += OnIsolationTransactionIdling;
+                subscribed = true;
+                if (transaction.Start() != TransactionStatus.Started)
+                    throw new InvalidOperationException("Die Revit-Transaktion zum Speichern der ElementIDs konnte nicht gestartet werden.");
+                transaction.SetFailureHandlingOptions(transaction.GetFailureHandlingOptions().SetForcedModalHandling(true));
+                AvaComputedElementStorage.Save(document, combined);
+                var result = transaction.Commit();
+                if (result == TransactionStatus.Pending)
+                {
+                    pendingComputedIds = combined;
+                    pendingComputedOperation = true;
+                    RetainPendingIsolation(app, transaction, combined.Count, null);
+                    retained = true;
+                    ReportIsolationStatus("Revit verarbeitet das Speichern der berechneten ElementIDs noch; der Tabellenstatus wird erst nach Rückleseprüfung aktualisiert.");
+                    return;
+                }
+                if (result != TransactionStatus.Committed)
+                    throw new InvalidOperationException("Revit hat das Speichern der berechneten ElementIDs nicht bestätigt.");
+                committed = true;
+                var readback = AvaComputedElementStorage.Load(document);
+                if (!readback.SetEquals(combined))
+                    throw new InvalidOperationException("Die Rückleseprüfung der gespeicherten ElementIDs ist fehlgeschlagen.");
+                RunWindow?.SetComputedElementIds(readback);
+                ReportIsolationStatus($"{additions.Count} ElementID(s) dieses Tabellensatzes wurden im aktiven Revit-Projekt gespeichert; insgesamt {readback.Count} ElementID(s) sind als berechnet markiert.");
+            }
+            catch (Exception ex)
+            {
+                var recovery = X31ReviewTransactionRecovery.Resolve(
+                    transaction.GetStatus, transaction.RollBack, TransactionStatus.Started, TransactionStatus.Pending,
+                    state => state is TransactionStatus.Committed or TransactionStatus.RolledBack or TransactionStatus.Uninitialized);
+                if (!recovery.CanDispose)
+                {
+                    pendingComputedIds = null;
+                    pendingComputedOperation = true;
+                    RetainPendingIsolation(app, transaction, 0, "Speichern fehlgeschlagen: " + ex.Message);
+                    retained = true;
+                    ReportIsolationStatus("Status oder Rücknahme der ElementID-Speicherung unbestätigt: "
+                        + (recovery.Error?.Message ?? recovery.Status.ToString()) + ". Bitte Revit-Meldungen prüfen.");
+                    return;
+                }
+                throw;
+            }
+            finally
+            {
+                if (!retained)
+                {
+                    try { if (subscribed) app.Idling -= OnIsolationTransactionIdling; }
+                    finally
+                    {
+                        try { transaction.Dispose(); }
+                        catch (Exception cleanupError)
+                        {
+                            ReportIsolationStatus(committed
+                                ? "ElementIDs wurden gespeichert, aber die Transaktion konnte nicht freigegeben werden: " + cleanupError.Message
+                                : "Die ElementID-Transaktion konnte nicht freigegeben werden; Rücknahme nicht bestätigt: " + cleanupError.Message);
+                        }
+                    }
+                }
             }
         }
 
@@ -658,37 +738,15 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 }
                 catch (Exception ex)
                 {
-                    TransactionStatus status;
-                    try { status = transaction.GetStatus(); }
-                    catch (Exception statusError)
-                    {
-                        try { status = transaction.RollBack(); }
-                        catch (Exception rollbackError)
-                        {
-                            // Unknown: retain and block subsequent transactions; never dispose
-                            // an object that could still be Pending in Revit failure handling.
-                            RetainPendingIsolation(app, transaction, 0, ex.Message);
-                            pendingReset = retained = true;
-                            ReportIsolationStatus("Status und Rücknahme der vorherigen Isolation unbestätigt: "
-                                + statusError.Message + "; " + rollbackError.Message + ". Bitte Revit-Meldungen prüfen und nach Abschluss erneut versuchen.");
-                            return false;
-                        }
-                    }
-                    if (status == TransactionStatus.Started)
-                    {
-                        try { status = transaction.RollBack(); }
-                        catch (Exception rollbackError)
-                        {
-                            // Started cannot be resolved by Idling; Dispose is the last-resort
-                            // rollback, and this result cannot be reported as a successful reset.
-                            throw new InvalidOperationException("Rücknahme der vorherigen Isolation nicht bestätigt: " + rollbackError.Message, rollbackError);
-                        }
-                    }
-                    if (status == TransactionStatus.Pending)
+                    var recovery = X31ReviewTransactionRecovery.Resolve(
+                        transaction.GetStatus, transaction.RollBack, TransactionStatus.Started, TransactionStatus.Pending,
+                        status => status is TransactionStatus.Committed or TransactionStatus.RolledBack or TransactionStatus.Uninitialized);
+                    if (!recovery.CanDispose)
                     {
                         RetainPendingIsolation(app, transaction, 0, ex.Message);
                         pendingReset = retained = true;
-                        ReportIsolationStatus("Revit verarbeitet die Rücknahme der vorherigen Isolation noch. Ergebnis unbestätigt; nach Abschluss bitte erneut versuchen.");
+                        ReportIsolationStatus("Status oder Rücknahme der vorherigen Isolation unbestätigt: "
+                            + (recovery.Error?.Message ?? recovery.Status.ToString()) + ". Bitte Revit-Meldungen prüfen.");
                         return false;
                     }
                     throw;
@@ -739,7 +797,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             var recovery = X31ReviewTransactionRecovery.Resolve(
                 () => pendingIsolationFinalStatus ?? transaction.GetStatus(), transaction.RollBack,
                 TransactionStatus.Started, TransactionStatus.Pending,
-                candidate => candidate is TransactionStatus.Committed or TransactionStatus.RolledBack);
+                candidate => candidate is TransactionStatus.Committed or TransactionStatus.RolledBack or TransactionStatus.Uninitialized);
             if (recovery.Error is { } recoveryError)
             {
                 // Keep the transaction and retry status/rollback on a later idle event.
@@ -766,11 +824,30 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             pendingIsolationTransaction = null;
             var failure = pendingIsolationFailure;
             var wasReset = pendingReset;
+            var wasComputed = pendingComputedOperation;
+            var savedComputedIds = pendingComputedIds;
             pendingReset = false;
+            pendingComputedOperation = false;
+            pendingComputedIds = null;
             pendingIsolationFailure = null;
             pendingIsolationFinalStatus = null;
             pendingIsolationStatusErrorReported = false;
             TryUnsubscribeFromIdling();
+            if (wasComputed)
+            {
+                if (failure != null || status != TransactionStatus.Committed)
+                    ReportIsolationStatus("Berechnete ElementIDs wurden nicht bestätigt; " + (failure ?? "Revit hat die Transaktion nicht übernommen."));
+                else try
+                {
+                    var readback = AvaComputedElementStorage.Load(sourceDocument);
+                    if (savedComputedIds == null || !readback.SetEquals(savedComputedIds))
+                        throw new InvalidOperationException("Die Rückleseprüfung der berechneten ElementIDs ist fehlgeschlagen.");
+                    RunWindow?.SetComputedElementIds(readback);
+                    ReportIsolationStatus($"Berechnete ElementIDs im Projekt gespeichert und rückgelesen ({readback.Count} insgesamt).");
+                }
+                catch (Exception ex) { ReportIsolationStatus("Speicherung berechneter ElementIDs nicht bestätigt: " + ex.Message); }
+                return;
+            }
             if (wasReset)
             {
                 ReportIsolationStatus(failure != null

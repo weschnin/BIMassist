@@ -20,9 +20,13 @@ internal sealed class BgkEntryEditorWindow : Window
     private readonly W.Button updateTypeButton;
     private readonly W.Button removeTypeButton;
     private readonly ObservableCollection<BgkType> typeRows;
+    private readonly Dictionary<string, string> originalTypeNumbers = new(StringComparer.Ordinal);
     private readonly bool editing;
     private BgkType? selectedType;
     internal BgkEntry? Result { get; private set; }
+    internal IReadOnlyDictionary<string, string> TypeNumberRenames => originalTypeNumbers
+        .Where(pair => typeRows.Any(type => type.Number == pair.Value))
+        .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
     internal Action<Exception>? ErrorReporter { get; set; }
 
     internal BgkEntryEditorWindow(BgkEntry? existing, string? selectedTypeNumber = null)
@@ -31,15 +35,16 @@ internal sealed class BgkEntryEditorWindow : Window
         editing = existing != null;
         Title = editing ? "BGK-Eintrag bearbeiten" : "BGK-Eintrag hinzufügen";
         Width = 700; Height = 650; MinWidth = 560; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        key.Text = existing?.Key ?? ""; key.IsReadOnly = editing;
+        key.Text = existing?.Key ?? "";
         description.Text = existing?.Description ?? ""; category = existing?.Category ?? "";
         typeRows = new ObservableCollection<BgkType>(existing?.Types.Select(type => type with { }).ToList() ?? []);
+        foreach (var type in typeRows) originalTypeNumbers[type.Number] = type.Number;
         var root = new W.DockPanel { Margin = new Thickness(14) };
         var footer = new W.WrapPanel(); W.DockPanel.SetDock(footer, W.Dock.Bottom); root.Children.Add(footer);
         saveButton = EditorUi.Button("Übernehmen", () => Guard(Save)); footer.Children.Add(saveButton);
         footer.Children.Add(EditorUi.Button("Abbrechen", Close));
         var panel = new W.StackPanel(); root.Children.Add(EditorUi.Scroll(panel));
-        panel.Children.Add(EditorUi.Text("BGK-Schlüssel und Typnummern sind Zuordnungsschlüssel. Bestehende Schlüssel bleiben hier unverändert; zum Entfernen verknüpfter Schlüssel zuerst die betroffenen Zuordnungen entfernen."));
+        panel.Children.Add(EditorUi.Text("BGK-Schlüssel und Typnummern sind Zuordnungsschlüssel. Beim Umbenennen werden vorhandene Zuordnungen automatisch mitgeführt."));
         EditorUi.Field(panel, "BGK-Schlüssel", key); EditorUi.Field(panel, "Beschreibung", description);
         panel.Children.Add(EditorUi.Text("Typnummern dieser BGK"));
         types.Columns.Add(new W.DataGridTextColumn { Header = "Typnummer", Binding = new System.Windows.Data.Binding("Number"), Width = 150 });
@@ -48,7 +53,7 @@ internal sealed class BgkEntryEditorWindow : Window
         if (!string.IsNullOrEmpty(selectedTypeNumber)) types.SelectedItem = typeRows.FirstOrDefault(type => type.Number == selectedTypeNumber);
         panel.Children.Add(types);
         panel.Children.Add(EditorUi.Button("Neuen Typ eingeben", StartNewType));
-        EditorUi.Field(panel, "Typnummer (bei vorhandenen Typen unveränderlicher Schlüssel)", typeNumber);
+        EditorUi.Field(panel, "Typnummer", typeNumber);
         EditorUi.Field(panel, "Typbezeichnung", typeDescription);
         var typeButtons = new W.WrapPanel(); panel.Children.Add(typeButtons);
         addTypeButton = EditorUi.Button("Typ hinzufügen", () => Guard(AddType)); typeButtons.Children.Add(addTypeButton);
@@ -61,7 +66,7 @@ internal sealed class BgkEntryEditorWindow : Window
     {
         selectedType = types.SelectedItem as BgkType;
         typeNumber.Text = selectedType?.Number ?? "";
-        typeNumber.IsReadOnly = selectedType != null;
+        typeNumber.IsReadOnly = false;
         typeDescription.Text = selectedType?.Description ?? "";
     }
 
@@ -85,8 +90,13 @@ internal sealed class BgkEntryEditorWindow : Window
     private void UpdateType()
     {
         if (selectedType == null) throw new InvalidDataException("Zuerst einen Typ auswählen.");
+        if (string.IsNullOrWhiteSpace(typeNumber.Text)) throw new InvalidDataException("Eine Typnummer ist erforderlich.");
+        if (typeRows.Any(type => type.Number == typeNumber.Text && type.Number != selectedType.Number))
+            throw new InvalidDataException("Diese Typnummer ist in der BGK bereits vorhanden.");
+        var originalNumber = originalTypeNumbers.FirstOrDefault(pair => pair.Value == selectedType.Number).Key;
+        if (originalNumber != null) originalTypeNumbers[originalNumber] = typeNumber.Text;
         var index = typeRows.IndexOf(selectedType);
-        var updated = selectedType with { Description = typeDescription.Text };
+        var updated = selectedType with { Number = typeNumber.Text, Description = typeDescription.Text };
         typeRows[index] = updated; types.SelectedItem = updated;
     }
 

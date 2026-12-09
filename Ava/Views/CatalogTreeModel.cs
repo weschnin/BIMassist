@@ -90,7 +90,14 @@ internal static class CatalogTreeModel
                 }
                 if (node.LvTitle is not { } title) return;
                 SetTitlePlacements(node, node, parent, root);
-                node.Children.AddRange(projectTitles[title.Key].Select(ProjectTitleNode));
+                foreach (var addition in projectTitles[title.Key])
+                {
+                    var sortKey = layout.TitleSortKey(title, addition.Number);
+                    int index = node.Children.FindIndex(child => child.LvTitle is { } anchor
+                        && anchor.NumberParts.Count == title.NumberParts.Count + 1
+                        && string.CompareOrdinal(layout.TitleSortKey(title, anchor.NumberParts[^1]), sortKey) > 0);
+                    node.Children.Insert(index < 0 ? node.Children.Count : index, ProjectTitleNode(addition));
+                }
                 foreach (var child in node.Children) Merge(child, node, parent, root);
                 node.LvPositionPlacementHint = layout.PositionPlacementError(title);
                 node.CanAddLvSupplement = node.LvPositionPlacementHint == null;
@@ -133,7 +140,7 @@ internal static class CatalogTreeModel
 
     private static CatalogTreeNode ProjectTitleNode(LvProjectTitle title) => new(
         (title.IsUnresolved ? "unresolved-title:" : "category:") + title.Id,
-        string.Join(".", title.Anchor.NumberParts) + " " + title.Text
+        title.Number + " " + title.Text
             + (title.IsUnresolved ? " (nicht eingeordnet)" : ""), title.Id)
     { LvTitle = title.Anchor, IsLvProjectTitle = true };
 
