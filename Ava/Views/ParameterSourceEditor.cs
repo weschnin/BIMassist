@@ -8,6 +8,31 @@ namespace BIMassist.Ava.Views;
 
 internal static class EditorUi
 {
+    internal static Action RememberTreeScroll(W.TreeView tree)
+    {
+        var scroll = Find(tree);
+        if (scroll == null) return () => { };
+        double vertical = scroll.VerticalOffset, horizontal = scroll.HorizontalOffset;
+        return () =>
+        {
+            // Recreated items must have their extent before restoring either axis.
+            // Explicit reveal of an added row runs afterwards and takes precedence.
+            tree.UpdateLayout();
+            scroll.ScrollToVerticalOffset(vertical);
+            scroll.ScrollToHorizontalOffset(horizontal);
+        };
+        static W.ScrollViewer? Find(DependencyObject root)
+        {
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+                if (child is W.ScrollViewer viewer) return viewer;
+                if (Find(child) is { } nested) return nested;
+            }
+            return null;
+        }
+    }
+
     internal static void RevealTreeRow(W.TreeView tree, W.TreeViewItem target)
     {
         var path = new Stack<W.TreeViewItem>();

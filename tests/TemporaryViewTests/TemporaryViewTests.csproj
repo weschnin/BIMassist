@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+<ItemGroup><Compile Remove="ApiCompile/**" /><Compile Include="../../Core/TemporaryViewSnapshot.cs" Link="TemporaryViewSnapshot.cs" Condition="Exists('../../Core/TemporaryViewSnapshot.cs')" /><Compile Include="../../Services/TemporaryViewSnapshotStore.cs" Link="TemporaryViewSnapshotStore.cs" Condition="Exists('../../Services/TemporaryViewSnapshotStore.cs')" /><Compile Include="../../Services/TemporaryViewSession.cs" Link="TemporaryViewSession.cs" Condition="Exists('../../Services/TemporaryViewSession.cs')" /><Compile Include="../../Services/TemporaryViewRequest.cs" Link="TemporaryViewRequest.cs" /><Compile Include="../../Services/TemporaryViewHost.cs" Link="TemporaryViewHost.cs" Condition="Exists('../../Services/TemporaryViewHost.cs')" />
+<Compile Include="../../Commands/SaveTemporaryViewCommand.cs" Link="SaveTemporaryViewCommand.cs" Condition="Exists('../../Commands/SaveTemporaryViewCommand.cs')" />
+<Compile Include="../../Commands/RestoreTemporaryViewCommand.cs" Link="RestoreTemporaryViewCommand.cs" Condition="Exists('../../Commands/RestoreTemporaryViewCommand.cs')" /></ItemGroup>
+</Project>

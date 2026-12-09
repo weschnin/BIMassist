@@ -4,7 +4,7 @@
     "baseline_ad_hoc_visible_windows": 3,
     "baseline_winforms_forms": 2,
     "baseline_visual_basic_input_boxes": 9,
-    "current_wpf_named_window_classes": 30,
+    "current_wpf_named_window_classes": 31,
     "current_dock_roots": 2,
     "current_ad_hoc_wpf_window_sites": 3,
     "migrated_wpf_prompt_call_sites": 9,
@@ -185,6 +185,12 @@
     {
       "surface": "SnapshotPickerWindow",
       "path": "Views/SnapshotPickerWindow.xaml.cs",
+      "kind": "xaml-root",
+      "root": "this"
+    },
+    {
+      "surface": "TemporaryViewManagerWindow",
+      "path": "Views/TemporaryViewManagerWindow.xaml.cs",
       "kind": "xaml-root",
       "root": "this"
     },

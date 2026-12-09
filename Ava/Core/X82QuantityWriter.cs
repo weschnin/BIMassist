@@ -21,6 +21,7 @@ public static partial class X82QuantityWriter
         var document = ReadVerifiedCatalog(template);
 
         var supplementEntries = X31Writer.PlaceMeasuredSupplements(document, template, rows);
+        ApplyEffectivePrices(document, template);
         var catalog = template.LvCatalog.Entries.Concat(supplementEntries).ToDictionary(entry => entry.Id, StringComparer.Ordinal);
         var totals = new Dictionary<string, decimal>(StringComparer.Ordinal);
         foreach (var row in rows)
@@ -154,6 +155,7 @@ public static partial class X82QuantityWriter
 
         // Insert against the original anchors first, then remove the master items in the subset.
         var inserted = X31Writer.PlaceSupplements(document, template, supplements, includeEmptyProjectTitles: !supplementsOnly);
+        ApplyEffectivePrices(document, template);
         if (supplementsOnly)
         {
             var ids = inserted.Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
@@ -221,6 +223,37 @@ public static partial class X82QuantityWriter
     {
         var content = SerializeCatalog(template, supplementsOnly);
         SaveDocument(path, content, template.LvCatalog.Source, destination: null, protectedPaths);
+    }
+
+    private static void ApplyEffectivePrices(XDocument document, AvaTemplate template)
+    {
+        var entries = template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+        var overrides = AvaPricing.ActivePriceOverrides(template);
+        var supplements = (template.LvSupplements ?? []).ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+        foreach (var item in document.Descendants(Ns + "Item"))
+        {
+            if (!entries.TryGetValue(RequiredAttribute(item, "ID"), out var entry)) continue;
+            if (supplements.TryGetValue(entry.Id, out var supplement))
+            {
+                if (supplement.UnitPrice is { } supplementPrice) SetOrdered("UP", supplementPrice);
+            }
+            else if (overrides.TryGetValue((entry.BoqId, entry.Id), out var priceOverride))
+                SetOrdered("UP", priceOverride.UnitPrice);
+            // Totals containers are removed below. Preserve their inherited rate explicitly,
+            // not their stale amounts, so reopening the exchange does not lose actual VAT.
+            if (AvaPricing.EffectiveVat(template, entry) is { } vat) SetOrdered("VAT", vat);
+
+            void SetOrdered(string name, decimal value)
+            {
+                var formatted = value.ToString("0.###", CultureInfo.InvariantCulture);
+                if (item.Element(Ns + name) is { } existing) { existing.Value = formatted; return; }
+                var element = new XElement(Ns + name, formatted);
+                string[] beforePrice = ["ALNGroupNo", "ALNSerNo", "Accepted", "Provis", "ProvisAccpt", "LumpSumItem", "NotAppl", "HourIt", "KeyIt", "UPBkdn", "MarkupIt", "CONo", "COStatus", "RefDescr", "RefRNo", "RefPerfNo", "HoldOutType", "UseDur", "UseDurLblTime", "RefBaseItem", "QtyTBD", "Qty", "QtySplit", "PredQty", "BillQty", "QU", "CtlgAssign"];
+                var successor = item.Elements().FirstOrDefault(child => !beforePrice.Contains(child.Name.LocalName, StringComparer.Ordinal)
+                    && (name == "UP" || !(child.Name.LocalName.StartsWith("UP", StringComparison.Ordinal) || child.Name.LocalName is "DiscountPcnt" or "IT")));
+                if (successor == null) item.Add(element); else successor.AddBeforeSelf(element);
+            }
+        }
     }
 
     private static void RemoveCatalogQuantities(XDocument document)

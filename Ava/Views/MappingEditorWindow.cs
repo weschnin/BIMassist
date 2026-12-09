@@ -25,6 +25,8 @@ internal sealed class MappingEditorWindow : Window
     private readonly W.TextBox typeSearch = EditorUi.Input();
     private string selectedBgkKey;
     private string selectedTypeNumber;
+    private bool bgkInitialized;
+    private bool updatingBgkTree;
     public MappingRule? Result { get; private set; }
 
     public MappingEditorWindow(AvaTemplate template, MappingRule? existing, IReadOnlyList<string>? manualUnitChoices = null,
@@ -169,6 +171,10 @@ internal sealed class MappingEditorWindow : Window
         positions.Columns.Add(new W.DataGridTextColumn { Header = "OZ", Binding = new Binding("Ordinal"), Width = 130 });
         positions.Columns.Add(new W.DataGridTextColumn { Header = "Leistung", Binding = new Binding("Text"), Width = new W.DataGridLength(1, W.DataGridLengthUnitType.Star) });
         positions.Columns.Add(new W.DataGridTextColumn { Header = "Eigene Mengenvorschrift", Binding = new Binding("Quantity"), Width = 330 });
+        positions.RowStyle = new Style(typeof(W.DataGridRow), (Style)FindResource(typeof(W.DataGridRow)))
+        {
+            Setters = { new Setter(ToolTipProperty, new Binding("Status")) }
+        };
         var positionDetail = new LvPositionDetail(150) { Visibility = Visibility.Collapsed };
         positions.SelectionChanged += (_, _) => positionDetail.ShowPosition(template.LvCatalog, (positions.SelectedItem as PositionRow)?.Entry);
         W.DockPanel.SetDock(positionDetail, W.Dock.Bottom); positionPanel.Children.Add(positionDetail);
@@ -203,10 +209,11 @@ internal sealed class MappingEditorWindow : Window
         bgkSearch.TextChanged += (_, _) => RefreshBgkTree(); typeSearch.TextChanged += (_, _) => RefreshBgkTree();
         bgk.SelectedItemChanged += (_, _) =>
         {
-            if (bgk.SelectedItem is not W.TreeViewItem { Tag: CatalogTreeNode node }) return;
-            if (node.Children.Count > 0) { selectedBgkKey = node.SourceId; selectedTypeNumber = ""; }
-            else if (W.ItemsControl.ItemsControlFromItemContainer((W.TreeViewItem)bgk.SelectedItem) is W.TreeViewItem parent
-                && parent.Tag is CatalogTreeNode parentNode)
+            if (updatingBgkTree || bgk.SelectedItem is not W.TreeViewItem { Tag: CatalogTreeNode node }) return;
+            if (node.Key.StartsWith("bgk:", StringComparison.Ordinal)) { selectedBgkKey = node.SourceId; selectedTypeNumber = ""; }
+            else if (node.Key.StartsWith("typ:", StringComparison.Ordinal)
+                && W.ItemsControl.ItemsControlFromItemContainer((W.TreeViewItem)bgk.SelectedItem) is W.TreeViewItem parent
+                && parent.Tag is CatalogTreeNode parentNode && parentNode.Key.StartsWith("bgk:", StringComparison.Ordinal))
             { selectedBgkKey = parentNode.SourceId; selectedTypeNumber = node.SourceId; }
         };
         RefreshBgkTree();
@@ -229,9 +236,9 @@ internal sealed class MappingEditorWindow : Window
             var lv = lvById.GetValueOrDefault(p.LvItemId);
             var supplement = supplements.GetValueOrDefault(p.LvItemId);
             string text = lv?.Text ?? supplement?.Text ?? "";
-            if (supplement != null) text += supplement.IsUnresolved ? " — Projekt-Ergänzung (nicht eingeordnet)" : " — Projekt-Ergänzung";
             var entry = lv ?? supplement?.ToEntry();
-            return new PositionRow(p, entry?.Ordinal ?? p.LvItemId, text, p.Quantity?.ToString() ?? "Menge noch offen", entry);
+            return new PositionRow(p, entry?.Ordinal ?? p.LvItemId, text, p.Quantity?.ToString() ?? "Menge noch offen", entry,
+                supplement?.IsUnresolved == true ? "Projekt-Ergänzung (nicht eingeordnet)" : "");
         }).ToList();
     }
     internal MappingRule BuildRule()
@@ -246,31 +253,51 @@ internal sealed class MappingEditorWindow : Window
     }
     private void RefreshBgkTree()
     {
+        var restoreScroll = EditorUi.RememberTreeScroll(bgk);
+        bool revealInitial = !bgkInitialized;
+        bgkInitialized = true;
         var nodes = CatalogTreeModel.BuildBgk(template, string.Join(" ", new[] { bgkSearch.Text, typeSearch.Text }.Where(x => !string.IsNullOrWhiteSpace(x))));
-        bgk.Items.Clear();
-        W.TreeViewItem Create(CatalogTreeNode node, bool root)
+        W.TreeViewItem Create(CatalogTreeNode node)
         {
             var item = new W.TreeViewItem { Tag = node, Header = new W.TextBlock { Text = node.Label, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 },
-                IsExpanded = bgkExpansion.GetValueOrDefault(node.Key, root) };
+                IsExpanded = bgkExpansion.GetValueOrDefault(node.Key, false) };
             EditorUi.SelectTreeItemOnClick(item);
             item.Expanded += (_, e) => { if (ReferenceEquals(e.OriginalSource, item)) bgkExpansion[node.Key] = true; };
             item.Collapsed += (_, e) => { if (ReferenceEquals(e.OriginalSource, item)) bgkExpansion[node.Key] = false; };
-            foreach (var child in node.Children) item.Items.Add(Create(child, false));
+            foreach (var child in node.Children) item.Items.Add(Create(child));
             return item;
         }
-        foreach (var node in nodes) bgk.Items.Add(Create(node, true));
-        var selected = FindBgkNode(selectedBgkKey, selectedTypeNumber);
-        if (selected != null) selected.IsSelected = true;
+        updatingBgkTree = true;
+        try
+        {
+            bgk.Items.Clear();
+            foreach (var node in nodes) bgk.Items.Add(Create(node));
+            var selected = FindBgkNode(selectedBgkKey, selectedTypeNumber, revealInitial);
+            // A hidden selection remains a logical target, not a reason to reopen user-collapsed branches.
+            bool VisiblePath(W.TreeViewItem item) => W.ItemsControl.ItemsControlFromItemContainer(item) is not W.TreeViewItem parent
+                || parent.IsExpanded && VisiblePath(parent);
+            if (selected != null && VisiblePath(selected)) selected.IsSelected = true;
+            restoreScroll();
+            if (revealInitial && selected != null)
+            {
+                void Reveal() => ((FrameworkElement)selected.Header).BringIntoView();
+                if (selected.IsLoaded) Reveal();
+                else selected.Loaded += InitialLoaded;
+                void InitialLoaded(object sender, RoutedEventArgs e) { selected.Loaded -= InitialLoaded; Reveal(); }
+            }
+        }
+        finally { updatingBgkTree = false; }
     }
-    private W.TreeViewItem? FindBgkNode(string key, string typeNumber)
+    private W.TreeViewItem? FindBgkNode(string key, string typeNumber, bool reveal)
     {
+        string target = typeNumber.Length == 0 ? "bgk:" + key : "typ:" + key + ":" + typeNumber;
         W.TreeViewItem? Search(W.ItemsControl parent)
         {
             foreach (W.TreeViewItem item in parent.Items)
             {
-                if (item.Tag is CatalogTreeNode node && node.Key == "typ:" + key + ":" + typeNumber) return item;
+                if (item.Tag is CatalogTreeNode node && node.Key == target) return item;
                 var found = Search(item);
-                if (found != null) { item.IsExpanded = true; return found; }
+                if (found != null) { if (reveal) item.IsExpanded = true; return found; }
             }
             return null;
         }
@@ -282,13 +309,15 @@ internal sealed class MappingEditorWindow : Window
         {
             foreach (W.TreeViewItem item in parent.Items)
             {
-                item.IsExpanded = bgkExpansion[((CatalogTreeNode)item.Tag).Key] = expand || ReferenceEquals(bgk, parent);
+                item.IsExpanded = bgkExpansion[((CatalogTreeNode)item.Tag).Key] = expand;
                 Apply(item);
             }
         }
-        Apply(bgk);
+        updatingBgkTree = true;
+        try { Apply(bgk); }
+        finally { updatingBgkTree = false; }
     }
-    private sealed record PositionRow(MappingPosition Position, string Ordinal, string Text, string Quantity, LvEntry? Entry);
+    private sealed record PositionRow(MappingPosition Position, string Ordinal, string Text, string Quantity, LvEntry? Entry, string Status);
 }
 
 internal sealed class ConditionEditorWindow : Window

@@ -12,7 +12,13 @@ namespace BIMassist.Ava.Views;
 /// <summary>Read-only LV presentation. IDs and source units are never rewritten.</summary>
 internal static class LvPositionDisplay
 {
-    internal static string Heading(LvEntry entry) => entry.Ordinal + " " + entry.Text + " (" + entry.Unit + ")";
+    internal static string Heading(LvEntry entry)
+    {
+        var price = entry.UnitPrice is { } unitPrice
+            ? unitPrice.ToString("#,0.00#", System.Globalization.CultureInfo.GetCultureInfo("de-DE")) + " €/" + entry.Unit
+            : "0,00 €/" + entry.Unit + "; EP fehlt";
+        return entry.Ordinal + " " + entry.Text + " (" + price + ")";
+    }
 
     internal static string Details(Catalog<LvEntry> catalog, LvEntry entry) => Heading(entry) + "\n\n" + LongText(catalog, entry);
 

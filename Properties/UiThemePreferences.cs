@@ -16,12 +16,12 @@ internal static class UiThemePreferences
         try
         {
             return Enum.TryParse<UiTheme>(Settings.Default.UiThemeName, out var theme) && Enum.IsDefined(theme)
-                ? theme : UiTheme.Dark;
+                ? theme : UiTheme.Light;
         }
         catch (ConfigurationErrorsException exception)
         {
             Trace.TraceWarning("BIMassist UI theme preference could not be read: {0}", exception.Message);
-            return UiTheme.Dark;
+            return UiTheme.Light;
         }
     }
 

@@ -116,14 +116,19 @@ public sealed record LvProjectTitle(string Id, LvTitleAnchor Parent, string Numb
 public sealed record LvSupplement(string Id, LvTitleAnchor Title, string AfterSourceItemId,
     string Number, string Text, string Unit, string Description)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? UnitPrice { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsUnresolved { get; init; }
     public LvEntry ToEntry()
     {
         List<string> parts = [.. Title.NumberParts, .. Number.Split('.')];
-        return new(Id, Title.BoqId, parts, string.Join(".", parts), Text, Description, Unit);
+        return new(Id, Title.BoqId, parts, string.Join(".", parts), Text, Description, Unit) { UnitPrice = UnitPrice };
     }
 }
+
+/// <summary>Portable source-bound price only. Never replaces master metadata or units.</summary>
+public sealed record LvPriceOverride(string SourceSha256, string BoqId, string LvItemId, decimal UnitPrice);
 
 public sealed class AvaTemplate
 {
@@ -141,7 +146,9 @@ public sealed class AvaTemplate
     public List<LvSupplement>? LvSupplements { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<LvProjectTitle>? LvProjectTitles { get; set; }
-    [JsonIgnore] public IReadOnlyList<LvEntry> EffectiveLvEntries => LvSourceLayout.EffectiveEntries(this);
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<LvPriceOverride>? LvPriceOverrides { get; set; }
+    [JsonIgnore] public IReadOnlyList<LvEntry> EffectiveLvEntries => AvaPricing.WithEffectivePrices(this, LvSourceLayout.EffectiveEntries(this));
     [JsonRequired] public Catalog<SharedParameter> ParameterCatalog { get; set; } = new(new("", "", ""), []);
     [JsonRequired] public List<MappingRule> Mappings { get; set; } = [];
     // View metadata only: hiding unused mapping branches must never modify the catalog or takeoff rules.

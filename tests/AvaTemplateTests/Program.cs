@@ -403,6 +403,17 @@ internal static class Program
                 Check(Handles(new IOException()) && Handles(new UnauthorizedAccessException()), "file errors not handled");
                 Check(!Handles(new NullReferenceException()), "programming errors must not be disguised as invalid input");
             });
+            Test("Queued BGK snapshot identity reflects the live editor draft", () => {
+                var window = new AvaTemplateWindow { PendingPrompt = () => System.Windows.MessageBoxResult.No };
+                try {
+                    var documentEditor = (TemplateEditor)typeof(AvaTemplateWindow)
+                        .GetField("editor", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+                    string original = window.BgkRevitCatalogIdentity;
+                    documentEditor.Document.TypeIdentification.Scope = ParameterScope.Instance;
+                    Check(window.BgkRevitCatalogIdentity != original,
+                        "Changing identification sources after queue must invalidate a captured BGK catalog snapshot");
+                } finally { window.Close(); }
+            });
             Test("WPF editor is public parameterless resizable and has all work areas", () => {
                 var w = new BIMassist.Ava.Views.AvaTemplateWindow();
                 Check(w.ResizeMode == System.Windows.ResizeMode.CanResize && w.MinWidth >= 800, "window layout");
@@ -715,7 +726,7 @@ internal static class Program
             var tree = PrivateField<System.Windows.Controls.TreeView>(window, "bgkCatalogTree");
             var editor = PrivateField<TemplateEditor>(window, "editor");
             var status = (System.Windows.Controls.TextBlock)window.FindName("BgkRevitStatus");
-            string[] names = ["ApplyBgkToSelection", "ClearBgkFromSelection", "ImportBgkFromReference", "GenerateBgk3DText"];
+            string[] names = ["ApplyBgkToSelection", "ClearBgkFromSelection", "ImportBgkFromReference", "GenerateBgk3DText", "SelectInvalidBgk", "IsolateInvalidBgk"];
             var buttons = names.Select(name => (System.Windows.Controls.Button)window.FindName(name)).ToArray();
             Check(buttons.All(button => !button.IsEnabled) && status.Text.Contains("Revit-Projekt")
                 && window.FindName("TransferBgkCatalog") == null && window.FindName("SaveBgkCatalogExternally") == null,
@@ -741,9 +752,25 @@ internal static class Program
             bool dirty = editor.IsDirty;
             Click(buttons[0]);
             Click(buttons[3]);
-            Check(posted.SequenceEqual(new BgkRevitRequest[] { new BgkRevitRequest.Clear(), new BgkRevitRequest.ChooseReference(),
-                new BgkRevitRequest.Assign(expected), new BgkRevitRequest.ChooseTextSize(expected) }) && editor.IsDirty == dirty && window.IsVisible,
-                "The model toolbar must post exact current catalog IDs and text without changing or closing the draft");
+            Click(buttons[4]);
+            Click(buttons[5]);
+            var snapshot = TemplateJson.Serialize(editor.Document);
+            var requestSummary = string.Join(", ", posted.Select(request => request.GetType().Name));
+            var selectSnapshotMatches = posted.Count > 4 && posted[4] is BgkRevitRequest.SelectInvalidBgk selectRequest
+                && selectRequest.Catalog.TemplateJson == snapshot;
+            var isolateSnapshotMatches = posted.Count > 5 && posted[5] is BgkRevitRequest.IsolateInvalidBgk isolateRequest
+                && isolateRequest.Catalog.TemplateJson == snapshot;
+            var expectedTypes = editor.Document.BgkCatalog.Entries.Single().Types
+                .OrderBy(type => type.Number, StringComparer.Ordinal)
+                .Select(type => new BgkRevitType("09-25", "Rohr", type.Number, type.Description)).ToArray();
+            var expectedRequests = new BgkRevitRequest[] { new BgkRevitRequest.Clear(), new BgkRevitRequest.ChooseReference(),
+                new BgkRevitRequest.Assign(expected), new BgkRevitRequest.ChooseTextSize(expectedTypes) };
+            var requestMatches = posted.Take(4).Zip(expectedRequests, (actual, wanted) => actual.Equals(wanted)).ToArray();
+            Check(requestMatches.Length == 4 && requestMatches.All(match => match)
+                && selectSnapshotMatches && isolateSnapshotMatches
+                && editor.IsDirty == dirty && window.IsVisible,
+                $"The model toolbar posted [{requestSummary}]; first four match={string.Join(",", requestMatches)}; invalid-BGK snapshots match current draft: select={selectSnapshotMatches}, isolate={isolateSnapshotMatches}; "
+                + $"dirty preserved={editor.IsDirty == dirty}, window open={window.IsVisible}");
         }
         finally { window.Close(); File.Delete(path); }
     }

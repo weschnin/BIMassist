@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><PlatformTarget>x64</PlatformTarget></PropertyGroup>
+<ItemGroup>
+<Compile Include="../../Core/TemporaryViewSnapshot.cs" Link="Core/TemporaryViewSnapshot.cs" />
+<Compile Include="../../Core/SnapshotListSorting.cs" Link="Core/SnapshotListSorting.cs" />
+<Compile Include="../../Services/TemporaryViewRequest.cs" Link="Services/TemporaryViewRequest.cs" />
+<Compile Include="../../Views/TemporaryViewManagerWindow.xaml.cs" Link="Views/TemporaryViewManagerWindow.xaml.cs" Condition="Exists('../../Views/TemporaryViewManagerWindow.xaml.cs')" />
+<Page Include="../../Views/TemporaryViewManagerWindow.xaml" Link="Views/TemporaryViewManagerWindow.xaml" Condition="Exists('../../Views/TemporaryViewManagerWindow.xaml')" />
+<Compile Include="../../Views/NamePromptWindow.xaml.cs" Link="Views/NamePromptWindow.xaml.cs" />
+<Page Include="../../Views/NamePromptWindow.xaml" Link="Views/NamePromptWindow.xaml" />
+<Compile Include="../../UI/Services/*.cs" Link="UI/Services/%(Filename)%(Extension)" />
+<Compile Include="../../UI/Controls/VectorIcon.cs" Link="UI/Controls/VectorIcon.cs" />
+<Page Include="../../UI/DesignSystem/**/*.xaml" Link="UI/DesignSystem/%(RecursiveDir)%(Filename)%(Extension)" />
+</ItemGroup></Project>

@@ -295,6 +295,20 @@ namespace BIMassist
                 btnData = new PushButtonData("Schnittbereich speichern", "Schnittbereich speichern", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.SaveSectionBoxCommand");
                 pulldownGroup.AddPushButton(btnData);
 
+                btnData = new PushButtonData("Sichtbare Elemente speichern", "Sichtbare Elemente speichern", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.SaveTemporaryViewCommand")
+                {
+                    ToolTip = "Speichert die Element-IDs der aktiven Ansicht als temporären Snapshot im Projekt.",
+                    LongDescription = "Erfasst alle Elemente der aktiven grafischen Ansicht, die aktuell sichtbar sind, und speichert ihre IDs im RVT. Ein Snapshot enthält keine Geometrie oder Ansichtsparameter."
+                };
+                pulldownGroup.AddPushButton(btnData);
+
+                btnData = new PushButtonData("Temporäre Ansicht wiederherstellen", "Temporäre Ansicht wiederherstellen", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.RestoreTemporaryViewCommand")
+                {
+                    ToolTip = "Isoliert temporär die gespeicherten sichtbaren Elemente in der aktiven Ansicht.",
+                    LongDescription = "Stellt die gespeicherte Element-ID-Menge ausschließlich als temporäre Isolierung wieder her. Dauerhafte Sichtbarkeitseinstellungen werden nicht verändert."
+                };
+                pulldownGroup.AddPushButton(btnData);
+
                 btnData = new PushButtonData("Reference abhängige Elemente auswählen", "Reference abhängige\nElemente auswählen", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.SelectReferenceDependentElementsCommand")
                 {
                     ToolTip = "Wählt in der aktuellen Ansicht alle Elemente aus, die von einer Ebene, Referenzebene oder Referenzlinie abhängen.",
@@ -351,6 +365,12 @@ namespace BIMassist
                 AvaQuantityRunWindowHost.CloseForShutdown();
             }
             catch { } // The general window sweep must still run if the AVA close fails.
+
+            try
+            {
+                BIMassist.Services.TemporaryViewHost.Shutdown();
+            }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceError("Closing temporary-view manager at shutdown: {0}", ex); }
 
             try
             {

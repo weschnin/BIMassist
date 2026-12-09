@@ -256,7 +256,7 @@ namespace BIMassist.Properties {
         }
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("Dark")]
+        [global::System.Configuration.DefaultSettingValueAttribute("Light")]
         public string UiThemeName {
             get { return ((string)(this["UiThemeName"])); }
             set { this["UiThemeName"] = value; }

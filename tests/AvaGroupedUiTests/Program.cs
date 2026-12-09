@@ -17,6 +17,7 @@ internal static class Program
     {
         try
         {
+            CatalogInteractionSpecs.Run();
             TestModelessBgkCompletionLifetime();
             TestModelessMappingCommit();
             if (args is ["--conditions"])
@@ -357,6 +358,8 @@ internal static class Program
                 editorTabs.SelectedIndex = Array.FindIndex(headers, h => h!.Contains("BGK-Katalog", StringComparison.Ordinal)); Layout(main);
                 var bgkActions = ((DockPanel)editorTabs.SelectedContent).Children.OfType<WrapPanel>().SelectMany(panel => panel.Children.OfType<Button>()).Select(button => button.Content?.ToString()).ToArray();
                 Check(new[] { "BGK hinzufügen…", "BGK bearbeiten…", "BGK / Typ entfernen…" }.All(label => bgkActions.Contains(label))
+                    && bgkActions.Contains("Elemente ohne gültige BGK auswählen")
+                    && bgkActions.Contains("Elemente ohne gültige BGK isolieren")
                     && !bgkActions.Contains("BGK-Manager-XML exportieren…")
                     && !bgkActions.Contains("AVA-JSON-Vorlage mit BGK-Katalog exportieren…"),
                     "BGK catalog CRUD should stay available; complete JSON export belongs in the main toolbar");
@@ -516,10 +519,10 @@ internal static class Program
             var range = new System.Windows.Documents.TextRange(detail!.Document.ContentStart, detail.Document.ContentEnd);
             var runs = detail.Document.Blocks.OfType<System.Windows.Documents.Paragraph>()
                 .SelectMany(p => p.Inlines.OfType<System.Windows.Documents.Run>()).ToArray();
-            Check(runs[0].Text == "01 Position (St)" && runs[0].FontWeight == FontWeights.Bold
+            Check(runs[0].Text == "01 Position (0,00 €/St; EP fehlt)" && runs[0].FontWeight == FontWeights.Bold
                 && runs.Skip(1).All(run => run.FontWeight == FontWeights.Normal)
-                && range.Text.Replace("\r\n", "\n").TrimEnd('\n') == "01 Position (St)\n\nErste Zeile\n\n  < 5 und vollständig",
-                "OZ, Kurztext and Einheit must be bold without applying formatting to the exact long text");
+                && range.Text.ReplaceLineEndings("\n").TrimEnd('\n') == "01 Position (0,00 €/St; EP fehlt)\n\nErste Zeile\n\n  < 5 und vollständig",
+                "LV-EP heading must be bold without applying formatting to the exact long text");
         }
     }
 

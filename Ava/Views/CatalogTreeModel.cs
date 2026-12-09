@@ -35,7 +35,7 @@ internal static class CatalogTreeModel
         var nodes = entries.Values.ToDictionary(bgk => bgk.Key, bgk =>
         {
             var root = new CatalogTreeNode("bgk:" + bgk.Key, bgk.Key + " " + bgk.Description, bgk.Key);
-            foreach (var type in bgk.Types)
+            foreach (var type in bgk.Types.OrderBy(type => type.Number, StringComparer.Ordinal))
                 root.Children.Add(new("typ:" + bgk.Key + ":" + type.Number, "Typ " + type.Number + " — " + type.Description, type.Number));
             return root;
         }, StringComparer.Ordinal);
@@ -53,7 +53,9 @@ internal static class CatalogTreeModel
 
     public static List<CatalogTreeNode> BuildLv(AvaTemplate template, string filter = "", bool includeUnresolved = false)
     {
-        var entries = template.LvCatalog.Entries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+        // Keep the master hierarchy separate; the overlay must not insert project supplements twice.
+        var entries = AvaPricing.WithEffectivePrices(template, template.LvCatalog.Entries)
+            .ToDictionary(entry => entry.Id, StringComparer.Ordinal);
         var roots = TryBuildSnapshot(template, entries) ?? BuildFromEntries(entries.Values);
         if (includeUnresolved || template.LvSupplements is { Count: > 0 } || template.LvProjectTitles is { Count: > 0 })
         {
@@ -131,13 +133,13 @@ internal static class CatalogTreeModel
 
     private static CatalogTreeNode ProjectTitleNode(LvProjectTitle title) => new(
         (title.IsUnresolved ? "unresolved-title:" : "category:") + title.Id,
-        string.Join(".", title.Anchor.NumberParts) + " " + title.Text + " — Projekt-Titel"
+        string.Join(".", title.Anchor.NumberParts) + " " + title.Text
             + (title.IsUnresolved ? " (nicht eingeordnet)" : ""), title.Id)
     { LvTitle = title.Anchor, IsLvProjectTitle = true };
 
     private static CatalogTreeNode SupplementNode(LvSupplement addition) => new(
         (addition.IsUnresolved ? "unresolved:" : "item:") + addition.Id,
-        LvPositionDisplay.Heading(addition.ToEntry()) + " — Projekt-Ergänzung" + (addition.IsUnresolved ? " (nicht eingeordnet)" : ""), addition.Id)
+        LvPositionDisplay.Heading(addition.ToEntry()) + (addition.IsUnresolved ? " (nicht eingeordnet)" : ""), addition.Id)
     { LvTitle = addition.Title, IsLvSupplement = true, IsUnresolvedLvSupplement = addition.IsUnresolved, CanAddLvSupplement = !addition.IsUnresolved };
 
     private static List<CatalogTreeNode>? TryBuildSnapshot(AvaTemplate template, IReadOnlyDictionary<string, LvEntry> entries)

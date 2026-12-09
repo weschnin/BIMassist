@@ -43,6 +43,13 @@ internal static class ShutdownWiringTests
                 }
                 {{Method(hostSource, "AvaQuantityRunWindowHost", "CloseForShutdown")}}
             }
+            namespace BIMassist.Services
+            {
+                internal static class TemporaryViewHost
+                {
+                    internal static void Shutdown() => global::App.Steps.Add("temporary views");
+                }
+            }
             public sealed class App
             {
                 private bool _isShuttingDown;
@@ -79,7 +86,7 @@ internal static class ShutdownWiringTests
         foreach (var throwOnClose in new[] { false, true })
         {
             var actual = exercise(throwOnClose);
-            if (actual != "AVA template, AVA after shutdown guards, generic windows, Succeeded")
+            if (actual != "AVA template, AVA after shutdown guards, temporary views, generic windows, Succeeded")
                 throw new Exception($"App.OnShutdown must close the AVA host after setting the shutdown guards and continue other cleanup (AVA close throws: {throwOnClose}). Got: {actual}");
         }
         Console.WriteLine("PASS extracted production shutdown route sets both guards before AVA close and continues cleanup on close failure (no Revit runtime)");

@@ -32,6 +32,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly Action<GroupingParameterOption?> postGrouping;
     private readonly Action<bool> postRecalculate;
     private readonly TextBlock status;
+    private readonly TextBlock financialTotals;
     private readonly QuantityGrid grid;
     private readonly DataGridTextColumn descriptionColumn;
     private readonly ContextMenu cellMenu = new();
@@ -211,10 +212,10 @@ internal sealed class AvaQuantityRunWindow : Window
         AddColumn("Revit-ElementID", nameof(RunRow.RevitElementId), 130);
         AddColumn("Formel mit Parametern", nameof(RunRow.FormulaWithParameters), 260);
         AddColumn("Formel mit Werten", nameof(RunRow.FormulaWithValues), 280);
+        AddColumn("Ergebnis", nameof(RunRow.Result), 100);
         AddColumn("Gruppierungswert", nameof(RunRow.GroupingValue), 140);
         AddColumn("Familie", nameof(RunRow.FamilyName), 160);
         AddColumn("Revit-Typ", nameof(RunRow.TypeName), 160);
-        AddColumn("Ergebnis", nameof(RunRow.Result), 100);
         AddColumn("BGK", nameof(RunRow.Bgk), 100, mandatory: true);
         AddColumn("Typ", nameof(RunRow.BgkTypeNumber), 85, mandatory: true);
         descriptionColumn = AddColumn("Beschreibung", nameof(RunRow.BgkTypeDescription), 120, mandatory: true);
@@ -235,6 +236,11 @@ internal sealed class AvaQuantityRunWindow : Window
             columnMenu.Items.Add(item);
         }
         grid.SetResourceReference(StyleProperty, "Ui.DataGrid");
+        var pricedRowStyle = new Style(typeof(DataGridRow), (Style)FindResource("Ui.DataGridRow"));
+        var missingPriceTrigger = new DataTrigger { Binding = new Binding(nameof(RunRow.MissingPrice)), Value = true };
+        missingPriceTrigger.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension("Brush.Error")));
+        pricedRowStyle.Triggers.Add(missingPriceTrigger);
+        grid.RowStyle = pricedRowStyle;
         cellMenu.SetResourceReference(StyleProperty, "Ui.ContextMenu");
         columnMenu.SetResourceReference(StyleProperty, "Ui.ContextMenu");
         var headerStyle = new Style(typeof(DataGridColumnHeader), (Style)FindResource("Ui.DataGridColumnHeader"));
@@ -258,12 +264,16 @@ internal sealed class AvaQuantityRunWindow : Window
         layout.Children.Add(grid);
 
         status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
-        Grid.SetRow(status, 4);
-        layout.Children.Add(status);
+        var footer = new StackPanel();
+        financialTotals = new TextBlock { Name = "QuantityFinancialTotals", TextWrapping = TextWrapping.Wrap,
+            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 0) };
+        footer.Children.Add(financialTotals);
+        footer.Children.Add(status);
+        Grid.SetRow(footer, 4);
+        layout.Children.Add(footer);
         Content = layout;
         SetRun(run);
         RestoreSettings(settings);
-        Loaded += (_, _) => FitDescriptionColumn();
         foreach (var column in grid.Columns)
         {
             foreach (var property in new[] { DataGridColumn.WidthProperty, DataGridColumn.VisibilityProperty })
@@ -320,10 +330,30 @@ internal sealed class AvaQuantityRunWindow : Window
                 options.Add(new GroupingChoice(label, groupingOptions.FirstOrDefault(option => option.DisplayLabel == label), nameof(RunRow.GroupingValue)));
             groupingSelector.ItemsSource = options;
             rows.Clear();
-            foreach (var record in run.Records) rows.Add(new RunRow(record));
-            FitDescriptionColumn();
+            IReadOnlyDictionary<string, LvEntry> pricedEntries = new Dictionary<string, LvEntry>();
+            try
+            {
+                var template = TemplateJson.Deserialize(run.TemplateJson);
+                pricedEntries = template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+                var summary = AvaPricing.Calculate(template, run.Records.Select(record => (record.LvItemId, record.Unit, record.Result)));
+                var culture = CultureInfo.GetCultureInfo("de-DE");
+                financialTotals.Text = $"Netto: {summary.Net.ToString("N2", culture)} €    Brutto: "
+                    + (summary.Gross is { } gross ? gross.ToString("N2", culture) + " €" : "nicht verfügbar (MwSt im Stamm-LV fehlt)")
+                    + (summary.MissingPriceRows > 0 ? $"    Teilsummen ohne {summary.MissingPriceRows} Zeile(n): EP im LV-Katalog über „LV-Position bearbeiten…“ ergänzen und neu berechnen." : "")
+                    + "    Grundlage: gesamter Lauf, unabhängig von Tabellenfiltern; MwSt aus Stamm-LV.";
+                financialTotals.SetResourceReference(TextBlock.ForegroundProperty,
+                    summary.MissingPriceRows > 0 || summary.UnknownVatRows > 0 ? "Brush.Error" : "Brush.TextPrimary");
+            }
+            catch (Exception ex) when (ex is System.IO.InvalidDataException or ArgumentException or OverflowException)
+            {
+                financialTotals.Text = "Netto / Brutto nicht verfügbar: " + ex.Message;
+                financialTotals.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Error");
+            }
+            foreach (var record in run.Records)
+                rows.Add(new RunRow(record, pricedEntries.TryGetValue(record.LvItemId, out var entry) && entry.Unit == record.Unit ? entry.UnitPrice : null));
             groupingSelector.SelectedItem = options.FirstOrDefault(choice => choice.DisplayName == selectedParameter) ?? options[0];
             ApplyGrouping(groupingSelector.SelectedItem as GroupingChoice);
+            FitContentColumns(hasRun ? new[] { descriptionColumn } : grid.Columns.OfType<DataGridTextColumn>());
             hasRun = true;
             UpdateFilterStatus();
         }
@@ -337,23 +367,29 @@ internal sealed class AvaQuantityRunWindow : Window
     private string SelectedGrouping() => groupingSelector.SelectedItem is GroupingChoice choice && choice.GroupingProperty.Length > 0
         ? choice.DisplayName : "";
 
-    private void FitDescriptionColumn()
+    private void FitContentColumns(IEnumerable<DataGridTextColumn> columns)
     {
         const double maxWidth = 10000; // Width limit shared by the persisted layout and XLSX export.
         var culture = grid.Language.GetEquivalentCulture();
-        var font = new Typeface(grid.FontFamily, grid.FontStyle, grid.FontWeight, grid.FontStretch);
+        var font = new Typeface(grid.FontFamily, grid.FontStyle, FontWeights.SemiBold, grid.FontStretch);
         var dpi = VisualTreeHelper.GetDpi(grid).PixelsPerDip;
         var formatting = TextOptions.GetTextFormattingMode(grid);
-        double width = 120;
-        foreach (var text in rows.Select(row => row.BgkTypeDescription).Distinct(StringComparer.Ordinal))
+        foreach (var column in columns)
         {
-            if (string.IsNullOrEmpty(text)) continue;
-            var measured = new FormattedText(text, culture, grid.FlowDirection, font, grid.FontSize, Brushes.Black, null, formatting, dpi);
-            // Text margin, cell chrome and rounding. Measure all rows, not just realized containers.
-            width = Math.Max(width, Math.Ceiling(measured.WidthIncludingTrailingWhitespace + 24));
-            if (width >= maxWidth) break;
+            double width = 60;
+            var texts = rows.Select(row => row.Cell(ColumnKey(column.SortMemberPath)) is { } value
+                ? value is decimal number ? number.ToString(ResultFormat, culture) : value.ToString() ?? "" : "")
+                .Append(column.Header?.ToString() ?? "").Distinct(StringComparer.Ordinal);
+            foreach (var text in texts)
+            {
+                if (string.IsNullOrEmpty(text)) continue;
+                var measured = new FormattedText(text, culture, grid.FlowDirection, font, grid.FontSize, Brushes.Black, null, formatting, dpi);
+                // Include header sort/filter chrome and every row, including virtualized rows.
+                width = Math.Max(width, Math.Ceiling(measured.WidthIncludingTrailingWhitespace + 40));
+                if (width >= maxWidth) break;
+            }
+            column.Width = new DataGridLength(Math.Min(width, maxWidth));
         }
-        descriptionColumn.Width = new DataGridLength(Math.Min(width, maxWidth));
     }
 
     internal AvaQuantityViewSettings CaptureSettings() => new()
@@ -672,7 +708,7 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private sealed record GroupingChoice(string DisplayName, GroupingParameterOption? Option, string GroupingProperty);
 
-    private sealed class RunRow(AvaQuantityRecord record) : INotifyPropertyChanged
+    private sealed class RunRow(AvaQuantityRecord record, decimal? unitPrice) : INotifyPropertyChanged
     {
         private GroupingChoice? selectedGrouping;
         public event PropertyChangedEventHandler? PropertyChanged;
@@ -683,6 +719,7 @@ internal sealed class AvaQuantityRunWindow : Window
         }
 
         public string Ordinal => record.Ordinal;
+        public bool MissingPrice => !unitPrice.HasValue;
         public string Kurztext => record.Kurztext;
         public string Unit => record.Unit;
         public string RevitElementId => record.RevitElementId;

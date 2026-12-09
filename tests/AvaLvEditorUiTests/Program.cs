@@ -104,7 +104,7 @@ internal static class Program
             try
             {
                 rescue.Start();
-                DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "00015", "Ungültige Nummer");
+                DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "00015", "Ungültige Nummer");
             }
             catch (InvalidOperationException ex) when (ex.Message.Contains("kept the supplement editor open"))
             {
@@ -115,40 +115,41 @@ internal static class Program
                 "A rejected submission must report failure and close the modal without the rescue timer");
             Check(TemplateJson.Serialize(editor.Document) == beforeSubmission, "Rejected submission should not change the template");
 
-            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0020", "Zusatz A");
+            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0020", "Zusatz A");
             var after = editor.Document.EffectiveLvEntries.Single(item => item.Text == "Zusatz A");
             Check(string.Join(",", editor.Document.EffectiveLvEntries.Select(p => p.Ordinal)) == "01.0010,01.0020,01.0030", "New supplement did not follow the exact source position");
             Row(tree, "category:title1").IsSelected = true;
-            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0005", "Zusatz B");
+            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0005", "Zusatz B");
             Check(editor.Document.EffectiveLvEntries[0].Text == "Zusatz B", "Direct title insertion did not precede the source positions");
             var addition = Row(tree, "item:" + after.Id);
-            Check(addition.Header is TextBlock { FontWeight: var weight, Text: var label } && weight == FontWeights.Bold && label.Contains("Projekt-Ergänzung"),
-                "Project supplement was not marked distinctly in the actual catalog tree");
+            Check(addition.Header is TextBlock { FontWeight: var weight, Text: var label } && weight == FontWeights.Bold
+                && label.Contains("Zusatz A") && !label.Contains("Projekt"),
+                "Project supplement must be bold without a synthetic project label");
             DriveEditor(() => addition.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent }), "0025", "Zusatz geändert");
             Check(editor.Document.EffectiveLvEntries.Single(item => item.Id == after.Id).Description == "Langtext\n\nAbsatz 2", "Double-click edit lost stable identity or plain long text");
             Row(tree, "item:" + after.Id).IsSelected = true;
-            Click(window, "Ergänzung nach unten");
+            Click(window, "LV-Position nach unten");
             Check(editor.Document.EffectiveLvEntries.Last().Id == after.Id, "Move down could not move the supplement past the next source position");
-            Click(window, "Ergänzung nach oben");
+            Click(window, "LV-Position nach oben");
             Check(editor.Document.EffectiveLvEntries[2].Id == after.Id, "Move up did not restore the supplement placement");
             var mapping = TemplateJson.Copy(editor.Document.Mappings.Single());
             mapping.Positions.Add(new() { LvItemId = after.Id }); editor.UpsertMapping(mapping);
             string question = "";
             window.RemovalPrompt = prompt => { question = prompt; return false; };
-            Click(window, "LV-Ergänzung löschen…");
+            Click(window, "LV-Position löschen…");
             Check(question.Contains("1 Leistungsposition") && editor.Document.Mappings.Single().Positions.Count == 2, "Cancellation did not disclose/preserve the exact mapping impact");
             window.RemovalPrompt = _ => true;
-            Click(window, "LV-Ergänzung löschen…");
+            Click(window, "LV-Position löschen…");
             Check(editor.Document.Mappings.Single().Positions.Single().LvItemId == "second" && editor.Document.EffectiveLvEntries.All(entry => entry.Id != after.Id),
                 "Confirmed deletion did not remove exactly the supplement and its mapped position");
             Check(editor.Document.LvCatalog.Source == before.Source && editor.Document.LvCatalog.Entries.Select(item => item.Id).SequenceEqual(before.Entries.Select(item => item.Id)) && window.IsVisible,
                 "Supplement editing altered the source catalog or closed the parent");
 
             Row(tree, "item:second").IsSelected = true;
-            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0020", "Anker-Ergänzung");
+            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0020", "Anker-Ergänzung");
             var anchorSupplement = editor.Document.EffectiveLvEntries.Single(item => item.Text == "Anker-Ergänzung");
             Row(tree, "item:" + anchorSupplement.Id).IsSelected = true;
-            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0025", "Ergänzung danach");
+            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0025", "Ergänzung danach");
             var followingSupplement = editor.Document.LvSupplements?.SingleOrDefault(item => item.Text == "Ergänzung danach");
             Check(followingSupplement != null, "Adding a supplement after another supplement was rejected");
             var effectiveEntries = editor.Document.EffectiveLvEntries;
@@ -183,10 +184,10 @@ internal static class Program
             projectRow.IsSelected = true;
             Check(add.IsEnabled && projectRow.Header is TextBlock heading && heading.FontWeight == FontWeights.Bold,
                 "A project leaf must be visibly marked and open to position authoring");
-            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0010", "Im Projekttitel");
+            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0010", "Im Projekttitel");
             Row(tree, "category:empty-source").IsSelected = true;
             Check(add.IsEnabled, "Existing source leaf without a BoQBody must be actionable");
-            DriveEditor(() => Click(window, "LV-Ergänzung hinzufügen…"), "0010", "Im leeren Quelltitel");
+            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0010", "Im leeren Quelltitel");
             var reopened = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
             Check(reopened.LvProjectTitles?.Single().Id == title.Id && reopened.EffectiveLvEntries.Any(e => e.Ordinal == "03.0010")
                 && reopened.EffectiveLvEntries.Any(e => e.Ordinal == "02.0010") && reopened.LvCatalog.Source == before.Source,
@@ -462,7 +463,7 @@ internal static class Program
             {
                 Check(child is LvSupplementEditorWindow, "Expected a separate modal supplement editor");
                 prepare((LvSupplementEditorWindow)child);
-                Click(child, "Ergänzung übernehmen");
+                Click(child, "Position übernehmen");
                 if (child.IsVisible)
                     throw new InvalidOperationException("Acceptance kept the supplement editor open");
             }
@@ -689,7 +690,11 @@ internal static class Program
     {
         var window = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No };
         var editor = Field<TemplateEditor>(window, "editor");
-        editor.ImportJson(TemplateJson.Serialize(SnapshotFixture("<p>First<br/>next</p><div>Last</div>")));
+        var source = SnapshotFixture("<p>First<br/>next</p><div>Last</div>");
+        var priced = new TemplateEditor();
+        priced.ImportJson(TemplateJson.Serialize(source));
+        priced.SetLvUnitPrice("second", 12.5m);
+        editor.ImportJson(TemplateJson.Serialize(priced.Document));
         typeof(AvaTemplateWindow).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null);
         window.ShowInTaskbar = false; window.Left = -10000; window.Top = -10000;
         window.Show();
@@ -698,16 +703,67 @@ internal static class Program
             var before = TemplateJson.Serialize(editor.Document);
             var tree = (TreeView)window.FindName("LvCatalogTree");
             var row = Row(tree, "item:second");
+            Check(((TextBlock)row.Header).Text == "02 Second (12,50 €/m²)", "The LV tree must show the saved override.");
             row.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent });
             var detail = window.OwnedWindows.OfType<Window>().SingleOrDefault();
             Check(detail != null && detail.IsVisible, "Catalog double-click must open a separate details window");
             try
             {
                 var text = ((DockPanel)detail!.Content).Children.OfType<TextBox>().Single();
-                Check(text.IsReadOnly && text.Text == "02 Second (m²)\n\nFirst\nnext\nLast", "Catalog details must show heading/blank/full plain long text, not an ID or markup");
+                Check(text.IsReadOnly && text.Text == "02 Second (12,50 €/m²)\n\nFirst\nnext\nLast", "Catalog details must show the saved override, blank line and full plain long text.");
+                Check(editor.Document.LvCatalog.Entries.Single().UnitPrice == null
+                    && editor.Document.LvCatalog.Source == source.LvCatalog.Source, "Price display must not modify the master LV.");
                 Check(window.IsVisible && TemplateJson.Serialize(editor.Document) == before, "Opening catalog details closed parent or changed data");
             }
             finally { detail!.Close(); }
+
+            EditPrice("0", "Abbrechen");
+            Check(TemplateJson.Serialize(editor.Document) == before, "Cancel must not change the price override.");
+            EditPrice("0", "Einheitspreis übernehmen");
+            Check(AvaPricing.EffectiveUnitPrice(editor.Document, "second") == 0m
+                && ((TextBlock)Row(tree, "item:second").Header).Text == "02 Second (0,00 €/m²)", "An explicit zero must be saved and displayed as priced.");
+            EditPrice("", "Einheitspreis übernehmen");
+            Check(AvaPricing.EffectiveUnitPrice(editor.Document, "second") == null
+                && ((TextBlock)Row(tree, "item:second").Header).Text == "02 Second (0,00 €/m²; EP fehlt)", "Clearing the override must restore the missing master price.");
+            EditPrice("17,125", "Einheitspreis übernehmen");
+            var reopened = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
+            Check(AvaPricing.EffectiveUnitPrice(reopened, "second") == 17.125m
+                && ((TextBlock)Row(tree, "item:second").Header).Text == "02 Second (17,125 €/m²)"
+                && reopened.LvCatalog.Entries.Single() is { UnitPrice: null, Unit: "m²" }
+                && reopened.LvCatalog.Source == source.LvCatalog.Source, "A missing price must be editable without rewriting the master or its unit.");
+            var positionEditor = new PositionEditorWindow(reopened, reopened.Mappings[0].Positions[0]);
+            try
+            {
+                var priceDetails = Field<LvPositionDetail>(positionEditor, "lvDetail").Document;
+                Check(new TextRange(priceDetails.ContentStart, priceDetails.ContentEnd).Text.StartsWith("02 Second (17,125 €/m²)", StringComparison.Ordinal),
+                    "Mapping position details must use the persisted price override.");
+            }
+            finally { positionEditor.Close(); }
+
+            void EditPrice(string value, string action)
+            {
+                Exception? failure = null; bool opened = false;
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+                timer.Tick += (_, _) =>
+                {
+                    if (window.OwnedWindows.OfType<LvPositionDetailsWindow>().FirstOrDefault() is not { IsVisible: true } child) return;
+                    timer.Stop(); opened = true;
+                    try
+                    {
+                        ((TextBox)child.FindName("LvMasterPrice")).Text = value;
+                        ((DockPanel)child.Content).Children.OfType<StackPanel>().Single().Children.OfType<WrapPanel>()
+                            .Single().Children.OfType<Button>().Single(button => Equals(button.Content, action))
+                            .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                        Check(!child.IsVisible, "A valid price or cancellation must close the editor.");
+                    }
+                    catch (Exception ex) { failure = ex; child.Close(); }
+                };
+                Row(tree, "item:second").IsSelected = true;
+                try { timer.Start(); Click(window, "LV-Position bearbeiten…"); }
+                finally { timer.Stop(); }
+                if (failure != null) throw failure;
+                Check(opened, "A selected master LV position must open a price editor.");
+            }
         }
         finally { window.Close(); }
     }
@@ -721,7 +777,7 @@ internal static class Program
         {
             var detail = Field<LvPositionDetail>(window, "lvDetail");
             var displayed = new TextRange(detail.Document.ContentStart, detail.Document.ContentEnd).Text.ReplaceLineEndings("\n").TrimEnd('\n');
-            Check(displayed == "02 Second (m²)\n\nBefore\nAlpha bold\nnext\nBeta < 5 & > 1\n  keep  spaces\nAfter &lt;literal&gt;",
+            Check(displayed == "02 Second (0,00 €/m²; EP fehlt)\n\nBefore\nAlpha bold\nnext\nBeta < 5 & > 1\n  keep  spaces\nAfter &lt;literal&gt;",
                 "Full source long text must retain br/div/p boundaries and inline spaces without formatting or double-decoding literals");
             Check(TemplateJson.Serialize(t) == before, "Source snapshot or entries were rewritten for display");
         }
@@ -734,7 +790,7 @@ internal static class Program
         {
             var tree = CatalogTreeModel.BuildLv(t);
             var node = AllNodes(tree).Single(node => node.Key == "item:second");
-            Check(node.Label == "02 Second (m²)" && node.SourceId == "second", "LV tree must append (unit) after short text, preserving ID");
+            Check(node.Label == "02 Second (0,00 €/m²; EP fehlt)" && node.SourceId == "second", "LV tree must identify the missing EP and append the exact unit, preserving ID");
             var picker = new LvPositionPickerWindow(t);
             try
             {
@@ -764,11 +820,11 @@ internal static class Program
         {
             var detail = Field<LvPositionDetail>(window, "lvDetail");
             string DisplayedText() => new TextRange(detail.Document.ContentStart, detail.Document.ContentEnd).Text.ReplaceLineEndings("\n").TrimEnd('\n');
-            Check(detail.IsReadOnly && DisplayedText() == "01 First (St)\n\nFirst source text"
+            Check(detail.IsReadOnly && DisplayedText() == "01 First (0,00 €/St; EP fehlt)\n\nFirst source text"
                 && ((Run)((Paragraph)detail.Document.Blocks.Single()).Inlines.First()).FontWeight == FontWeights.Bold,
                 $"Initial details must show a bold heading and plain long text (text={DisplayedText().Replace("\n", "\\n")}, weight={((Run)((Paragraph)detail.Document.Blocks.Single()).Inlines.First()).FontWeight})");
             window.SelectLvEntry("second");
-            Check(DisplayedText() == "02 Second (m²)\n\nFull source\n  preserved text < 5 & > 1", "Changed details lost source whitespace, literal symbols or full long text");
+            Check(DisplayedText() == "02 Second (0,00 €/m²; EP fehlt)\n\nFull source\n  preserved text < 5 & > 1", "Changed details lost source whitespace, literal symbols or full long text");
             Check(TemplateJson.Serialize(t) == before, "Display mutated catalog or mapping");
         }
         finally { window.Close(); }
@@ -855,7 +911,15 @@ internal static class Program
             }
             return null;
         }
-        return Find(parent) ?? throw new Exception("Missing row " + key);
+        return Find(parent) ?? throw new Exception("Missing row " + key + "; current tree keys: "
+            + string.Join(", ", parent.Items.OfType<TreeViewItem>().SelectMany(Enumerate).Select(node => node.Key)));
+
+        static IEnumerable<CatalogTreeNode> Enumerate(TreeViewItem row)
+        {
+            if (row.Tag is CatalogTreeNode node) yield return node;
+            foreach (var child in row.Items.OfType<TreeViewItem>())
+                foreach (var nested in Enumerate(child)) yield return nested;
+        }
     }
 
     private static void Click(Window window, string label)

@@ -21,12 +21,118 @@ public sealed record BgkEntry(string Key, string Description, string Category, L
 }
 public sealed record LvEntry(string Id, string BoqId, List<string> NumberParts, string Ordinal, string Text, string Description, string Unit)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? UnitPrice { get; init; }
     public override string ToString() => Ordinal + " | " + Unit + " | " + Text;
 }
 public sealed record SharedParameter(Guid Guid, string Name, string Spec, string Group)
 {
     public override string ToString() => Name + " | " + Spec + " | " + Guid;
 }
+
+/// <summary>Shared effective-price boundary. Imported catalog objects remain immutable.</summary>
+public static class AvaPricing
+{
+    private static readonly XNamespace Ns = "http://www.gaeb.de/GAEB_DA_XML/DA82/3.3";
+    private sealed record Snapshot(XElement? Root);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SourceStamp, Snapshot> Snapshots = new();
+    private static XElement? Source(AvaTemplate template) => Snapshots.GetValue(template.LvCatalog.Source, stamp =>
+    {
+        try
+        {
+            if (stamp.X82SnapshotBase64 is not { } encoded || encoded.Length > ((CatalogReaders.MaxBytes + 2) / 3) * 4) return new(null);
+            var bytes = Convert.FromBase64String(encoded);
+            if (bytes.Length > CatalogReaders.MaxBytes || !Convert.ToHexString(SHA256.HashData(bytes)).Equals(stamp.Sha256, StringComparison.OrdinalIgnoreCase)) return new(null);
+            var root = CatalogReaders.Xml(bytes);
+            return new(root.Name == Ns + "GAEB" ? root : null);
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidDataException) { return new(null); }
+    }).Root;
+
+    internal static string? CanonicalPriceSource(string? digest) =>
+        digest is { Length: 64 } && digest.All(char.IsAsciiHexDigit) ? digest.ToUpperInvariant() : null;
+
+    internal static bool MatchesPriceSource(LvPriceOverride price, string? canonicalSource) =>
+        canonicalSource != null && CanonicalPriceSource(price.SourceSha256) == canonicalSource;
+
+    internal static IReadOnlyDictionary<(string BoqId, string LvItemId), LvPriceOverride> ActivePriceOverrides(AvaTemplate template)
+    {
+        var source = CanonicalPriceSource(template.LvCatalog.Source.Sha256);
+        return (template.LvPriceOverrides ?? []).Where(price => MatchesPriceSource(price, source))
+            .ToDictionary(price => (price.BoqId, price.LvItemId));
+    }
+
+    public static IReadOnlyList<LvEntry> WithEffectivePrices(AvaTemplate template, IReadOnlyList<LvEntry> entries)
+    {
+        var overrides = ActivePriceOverrides(template);
+        var sourceItems = Source(template)?.Descendants(Ns + "Item").ToLookup(item =>
+            ((string?)item.Ancestors(Ns + "BoQ").FirstOrDefault()?.Attribute("ID"), (string?)item.Attribute("ID")));
+        return entries.Select(entry => overrides.TryGetValue((entry.BoqId, entry.Id), out var price)
+            ? entry with { UnitPrice = price.UnitPrice }
+            : entry.UnitPrice.HasValue ? entry : entry with
+            { UnitPrice = CatalogReaders.ReadPrice(sourceItems?[(entry.BoqId, entry.Id)].SingleOrDefault()?.Element(Ns + "UP")) }).ToArray();
+    }
+
+    public static decimal? EffectiveUnitPrice(AvaTemplate template, string itemId) =>
+        template.EffectiveLvEntries.SingleOrDefault(entry => entry.Id == itemId)?.UnitPrice;
+
+    internal const string UnitPriceInputError = "EP als nichtnegative Zahl bis 9999999999,999 mit höchstens drei Nachkommastellen eingeben.";
+
+    internal static bool IsEditableUnitPrice(decimal value) =>
+        value is >= 0 and <= 9999999999.999m && decimal.Round(value, 3) == value;
+
+    public static decimal? ParseUnitPrice(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (!decimal.TryParse(text.Trim().Replace(',', '.'), NumberStyles.AllowDecimalPoint,
+            CultureInfo.InvariantCulture, out var value) || !IsEditableUnitPrice(value))
+            throw new InvalidDataException(UnitPriceInputError);
+        return value;
+    }
+
+    public static decimal? EffectiveVat(AvaTemplate template, LvEntry entry)
+    {
+        var root = Source(template);
+        var boq = root?.Descendants(Ns + "BoQ").SingleOrDefault(node => (string?)node.Attribute("ID") == entry.BoqId);
+        if (boq == null) return null;
+        var item = boq.Descendants(Ns + "Item").SingleOrDefault(node => (string?)node.Attribute("ID") == entry.Id);
+        XElement? origin = item;
+        if (origin == null && template.LvSupplements?.SingleOrDefault(s => s.Id == entry.Id) is { } supplement)
+        {
+            var anchor = supplement.Title;
+            while (template.LvProjectTitles?.SingleOrDefault(t => t.Id == anchor.CategoryId) is { } title) anchor = title.Parent;
+            origin = boq.Descendants(Ns + "BoQCtgy").SingleOrDefault(node => (string?)node.Attribute("ID") == anchor.CategoryId);
+        }
+        foreach (var node in (origin?.AncestorsAndSelf() ?? []).Where(node => node.Name == Ns + "Item" || node.Name == Ns + "BoQCtgy"))
+        {
+            var vat = node.Name == Ns + "Item" ? node.Element(Ns + "VAT") : node.Element(Ns + "Totals")?.Element(Ns + "VAT");
+            if (vat != null) return VatValue(vat);
+        }
+        return VatValue(boq.Element(Ns + "BoQInfo")?.Element(Ns + "Totals")?.Element(Ns + "VAT"));
+    }
+
+    private static decimal? VatValue(XElement? element) => element != null
+        && CatalogReaders.TryReadXmlDecimal(element, out var value) && value is >= 0 and <= 100 ? value : null;
+
+    public static AvaPriceSummary Calculate(AvaTemplate template, IEnumerable<(string ItemId, string Unit, decimal Quantity)> rows)
+    {
+        var entries = template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+        decimal net = 0, gross = 0;
+        int missing = 0, unknownVat = 0;
+        foreach (var row in rows)
+        {
+            if (!entries.TryGetValue(row.ItemId, out var entry) || entry.Unit != row.Unit || entry.UnitPrice is not { } price)
+            { missing++; continue; }
+            var amount = row.Quantity * price;
+            net += amount;
+            if (EffectiveVat(template, entry) is { } vat) gross += amount * (1 + vat / 100);
+            else unknownVat++;
+        }
+        return new(net, unknownVat == 0 ? gross : null, missing, unknownVat);
+    }
+}
+
+public sealed record AvaPriceSummary(decimal Net, decimal? Gross, int MissingPriceRows, int UnknownVatRows);
 
 /// <summary>Read-only readers for the supplied DA82/3.3, Baugruppe XML and Revit definition TXT formats.
 /// They do not bind parameters, infer model identity, or validate the full GAEB XSD.</summary>
@@ -52,7 +158,8 @@ public static class CatalogReaders
             string outline = Text(item.Descendants(ns + "OutlineText").FirstOrDefault());
             string detail = Text(item.Descendants(ns + "DetailTxt").FirstOrDefault());
             entries.Add(new(RequiredAttribute(item, "ID"), RequiredAttribute(boq, "ID"), parts,
-                string.Join(".", parts), string.IsNullOrWhiteSpace(outline) ? detail : outline, detail, item.Element(ns + "QU")?.Value ?? ""));
+                string.Join(".", parts), string.IsNullOrWhiteSpace(outline) ? detail : outline, detail, item.Element(ns + "QU")?.Value ?? "")
+            { UnitPrice = ReadPrice(item.Element(ns + "UP")) });
         }
         Unique(entries.Select(e => e.Id), "LV-ID");
         Unique(entries.Select(e => e.BoqId + "\0" + e.Ordinal), "LV-OZ");
@@ -105,6 +212,19 @@ public static class CatalogReaders
         Unique(entries.Select(e => e.Guid.ToString()), "Parameter-GUID");
         return new(Stamp(bytes, fileName, "Revit shared parameters"), entries);
     }
+
+    internal static decimal? ReadPrice(XElement? element)
+    {
+        if (element == null) return null;
+        if (!TryReadXmlDecimal(element, out var value))
+            throw new InvalidDataException("Ungültiger Einheitspreis im Stamm-LV.");
+        return value;
+    }
+
+    // xs:decimal collapses XML whitespace and allows a sign; editor input uses a separate policy.
+    internal static bool TryReadXmlDecimal(XElement element, out decimal value) => decimal.TryParse(
+        element.Value.Trim(' ', '\t', '\r', '\n'), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+        CultureInfo.InvariantCulture, out value);
 
     internal static byte[] ReadBytes(Stream input)
     {

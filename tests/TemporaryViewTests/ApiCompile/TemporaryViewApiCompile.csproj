@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><PlatformTarget>x64</PlatformTarget><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
+<ItemGroup>
+<PackageReference Include="Autodesk.Revit.SDK" Version="[2026.0.0.9999]" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
+<Reference Include="RevitAPI"><HintPath>$(PkgAutodesk_Revit_SDK)/ref/net8.0/RevitAPI.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="RevitAPIUI"><HintPath>$(PkgAutodesk_Revit_SDK)/ref/net8.0/RevitAPIUI.dll</HintPath><Private>false</Private></Reference>
+<Compile Include="../../../Core/TemporaryViewSnapshot.cs;../../../Core/SnapshotListSorting.cs;../../../Services/TemporaryView*.cs;../../../Commands/SaveTemporaryViewCommand.cs;../../../Commands/RestoreTemporaryViewCommand.cs;../../../Views/TemporaryViewManagerWindow.xaml.cs;../../../Views/NamePromptWindow.xaml.cs;../../../Views/WpfOwner.cs;../../../UI/Services/*.cs;../../../UI/Controls/VectorIcon.cs" />
+<Page Include="../../../Views/TemporaryViewManagerWindow.xaml;../../../Views/NamePromptWindow.xaml;../../../UI/DesignSystem/**/*.xaml" />
+</ItemGroup></Project>

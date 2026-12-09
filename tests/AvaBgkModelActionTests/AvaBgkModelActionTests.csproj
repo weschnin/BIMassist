@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><DefineConstants>AVA_X31_API_DOUBLES</DefineConstants></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Ava/Views/BgkRevitRequest.cs" Link="BgkRevitRequest.cs" />
+    <Compile Include="../../Ava/Revit/AvaBgkRevitActions.cs" Link="AvaBgkRevitActions.cs" />
+    <Compile Include="../../Ava/Core/*.cs" Link="Core/%(Filename)%(Extension)" />
+    <Compile Include="../../Ava/Revit/AvaInvalidBgkCandidates.cs" Link="AvaInvalidBgkCandidates.cs" />
+    <Compile Include="../../Ava/Revit/AvaInvalidBgkIsolationSession.cs" Link="AvaInvalidBgkIsolationSession.cs" />
+    <Compile Include="../../Ava/Revit/RevitQuantityReader.cs" Link="RevitQuantityReader.cs" />
+    <Compile Include="../../Ava/Revit/RevitUnitCatalog.cs" Link="RevitUnitCatalog.cs" />
+    <Compile Include="../../Ava/Revit/AvaPhysicalModelCandidates.cs" Link="AvaPhysicalModelCandidates.cs" />
+    <Compile Include="../../Ava/Revit/X31ReviewViewCandidates.cs" Link="X31ReviewViewCandidates.cs" />
+    <Compile Include="../../Ava/Revit/X31ReviewTransactionRecovery.cs" Link="X31ReviewTransactionRecovery.cs" />
+    <Compile Include="../../Core/Bgk3DTextSpec.cs" Link="Bgk3DTextSpec.cs" />
+    <Compile Include="../../Core/Bgk3DTextBatch.cs" Link="Bgk3DTextBatch.cs" />
+  </ItemGroup>
+</Project>

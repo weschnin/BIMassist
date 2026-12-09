@@ -109,6 +109,26 @@ public sealed class TemplateEditor
         return unresolvedCount;
     }
 
+    public void SetLvUnitPrice(string id, decimal? unitPrice) => Change(p =>
+    {
+        if (unitPrice is { } value && !AvaPricing.IsEditableUnitPrice(value))
+            throw new InvalidDataException(AvaPricing.UnitPriceInputError);
+        var supplement = p.LvSupplements?.SingleOrDefault(item => item.Id == id);
+        if (supplement != null)
+        {
+            p.LvSupplements![p.LvSupplements.IndexOf(supplement)] = supplement with { UnitPrice = unitPrice };
+            return;
+        }
+        var entry = p.LvCatalog.Entries.SingleOrDefault(item => item.Id == id)
+            ?? throw new InvalidDataException("LV-Position für den Einheitspreis nicht gefunden.");
+        var source = AvaPricing.CanonicalPriceSource(p.LvCatalog.Source.Sha256)
+            ?? throw new InvalidDataException("Für Preisänderungen das Stamm-LV erneut als X82 importieren. Der Vorlage fehlt ein gültiger SHA-256 der Quelle.");
+        p.LvPriceOverrides ??= [];
+        p.LvPriceOverrides.RemoveAll(price => AvaPricing.MatchesPriceSource(price, source) && price.BoqId == entry.BoqId && price.LvItemId == id);
+        if (unitPrice.HasValue) p.LvPriceOverrides.Add(new(source, entry.BoqId, id, unitPrice.Value));
+        if (p.LvPriceOverrides.Count == 0) p.LvPriceOverrides = null;
+    });
+
     public void AddLvProjectTitle(LvProjectTitle title) => Change(p => AddProjectTitle(p, title));
 
     public void EditLvProjectTitle(string id, string number, string text) => Change(p => EditProjectTitle(p, id, number, text));
@@ -193,6 +213,13 @@ public sealed class TemplateEditor
     {
         var anchors = branch.Select(t => t.Anchor.Key).ToHashSet(StringComparer.Ordinal);
         return (template.LvSupplements ?? []).Where(s => anchors.Contains(s.Title.Key)).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+    }
+
+    internal void ValidateLvSupplementChange(LvSupplement value, bool create, string? afterSupplementId = null)
+    {
+        var preview = new TemplateEditor { Document = TemplateJson.Copy(Document) };
+        if (create) preview.AddLvSupplement(value, afterSupplementId);
+        else preview.EditLvSupplement(value);
     }
 
     public void AddLvSupplement(LvSupplement addition, string? afterSupplementId = null) => Change(p =>

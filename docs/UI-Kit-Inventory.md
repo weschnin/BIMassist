@@ -38,7 +38,7 @@ Read-only inventory of **every tracked production C# and XAML source**. Test/gen
 | winforms_form_classes | 2 |
 | visual_basic_inputbox_call_sites | 9 |
 
-Counts distinguish 27 named Window classes from three visible ad-hoc Window sites and one hidden native-dialog owner. Add one Page and one UserControl for 33 WPF root definitions/sites including hidden plumbing. These are source definitions/sites, not simultaneously open runtime instances.
+Counts distinguish 28 named Window classes from three visible ad-hoc Window sites and one hidden native-dialog owner. Add one Page and one UserControl for 34 WPF root definitions/sites including hidden plumbing. These are source definitions/sites, not simultaneously open runtime instances.
 
 ## Every declared WPF root
 
@@ -73,6 +73,7 @@ Counts distinguish 27 named Window classes from three visible ad-hoc Window site
 | `SectionBoxSaveWindow` (Window) | `Views/SectionBoxSaveWindow.xaml:1` | Modal from SaveSectionBoxCommand/WpfOwner; document/schema snapshot and owned name prompt. **Integrate:** Theme XAML root; leave command-side write/transaction boundary and duplicate replacement confirmation unchanged. |
 | `SnapshotManagerWindow` (Window) | `Views/SnapshotManagerWindow.xaml:1` | Modeless from RestoreSectionBoxCommand/WpfOwner; retains document/schema + SectionBoxExternalEventHandler. **Integrate:** Theme XAML root; retain sorting, show/rename/delete request routing and document guards; audit non-button-close cleanup separately. |
 | `SnapshotPickerWindow` (Window) | `Views/SnapshotPickerWindow.xaml:1` | Compiled legacy picker, no production constructor call found. **Integrate:** Theme XAML root for complete coverage; preserve selection/result contract; do not silently delete. |
+| `TemporaryViewManagerWindow` (Window) | `Views/TemporaryViewManagerWindow.xaml:1` | Modeless child opened by TemporaryViewHost; project-bound TemporaryViewSession owns ExternalEvent work. **Integrate:** Theme this root; preserve Revit ownership, queued scalar requests, read-only list refresh and guarded shutdown; all model changes remain in the ExternalEvent callback. |
 
 ## Ad-hoc windows (do not miss these)
 
@@ -172,7 +173,7 @@ The sole existing dynamic color resources are two `DynamicResourceExtension(Syst
 ## Reusable mechanisms
 
 - BIMassist.csproj already targets net8.0-windows/x64 with UseWPF; only NuGet is pinned Autodesk.Revit.SDK, excluded runtime assets, host API Private=false. No UI package or third-party UI assembly to remove.
-- Views/WpfOwner.cs is the central HWND/modal/modeless ownership seam, NOT an existing theme entrypoint. Several direct Show/ShowDialog and private factories bypass it: constructors/root attachment must cover those too.
+- Views/WpfOwner.cs is the central HWND/modal/modeless ownership seam and also applies the scoped ThemeService at its entrypoints. Several direct Show/ShowDialog and private factories bypass it; constructor/root attachment must cover those too, including before XAML resolves static resources.
 - Ava/Views/ParameterSourceEditor.cs: EditorUi Text/Button/Input/Field/Scroll/Choice/Guard is a dependency-free factory seam used across AVA editors. Local values for spacing/padding/min-size currently outrank style setters.
 - Helpers/RelayCommand.cs supports explicit RaiseCanExecuteChanged; Core/RelayCommands<T> conditionally hooks CommandManager.RequerySuggested. Borehole AwesRelay aliases RelayCommands<object>. Preserve both semantics.
 - ViewModels/ViewModelBase.cs, Models/Baugruppe.cs, Models/Typmarkierung.cs, four converters and snapshot sorting are reusable native binding support. SearchTextConverter currently returns Aqua/Transparent directly.
@@ -182,7 +183,7 @@ The sole existing dynamic color resources are two `DynamicResourceExtension(Syst
 
 ## Migration traps / acceptance boundaries
 
-- No App.xaml, no WPF Application subclass, no current ThemeManager/ApplyTheme, no merged dictionaries or global theme hooks. App.cs is Revit IExternalApplication. Never instantiate/replace Application or write Application.Current.Resources/SystemParameters/Revit UI resources.
+- No App.xaml or WPF Application subclass. ThemeService applies compiled design/theme dictionaries locally to BIMassist roots and updates those scopes without changing host resources. App.cs is Revit IExternalApplication. Never instantiate/replace Application or write Application.Current.Resources/SystemParameters/Revit UI resources.
 - Install token/style dictionaries on each BIMassist Window/Page/UserControl only; runtime changes update those local dictionaries on their Dispatcher. Owners are not a safe assumption for dynamic-resource inheritance across independent Window trees. Avoid static strong root registries or detach on Closed/Unloaded.
 - Local hardcoded colors and direct Brushes assignments defeat implicit styles; audit JSON color sites plus search highlight converter, error/success/warning colors, protected-node backgrounds, white dock roots, X82 headers and X31 group rows. DynamicResource exists only twice in C# filtered-header system colors; XAML has none.
 - Existing explicit/local Style values (quantity header/cell, filtered header, X31 group row, editor TextBlock column style) do not automatically compose with implicit kit styles. Base them on the kit style while keeping ContextMenu and triggers. Preserve current semantic keyed styles and data templates.

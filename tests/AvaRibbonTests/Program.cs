@@ -149,6 +149,9 @@ string viewsStart = Regex.Split(ribbon[(viewsGroup.Index + viewsGroup.Length)..]
 var firstViewCommand = Regex.Match(viewsStart, @"new\s+PushButtonData\([^;]+?""(BIMassist\.Commands\.\w+)""");
 Check(firstViewCommand.Groups[1].Value == "BIMassist.Commands.RestoreSectionBoxCommand",
     "Schnittbereich verwalten must be the first command in Ansichten.");
+foreach (string commandName in new[] { "SaveTemporaryViewCommand", "RestoreTemporaryViewCommand" })
+    Check(Regex.Matches(viewsStart, @"new\s+PushButtonData\([^;]+?""BIMassist\.Commands\." + commandName + @"""\s*\)(?:\s*\{[^}]*\})?\s*;\s*pulldownGroup\.AddPushButton\(btnData\)").Count == 1,
+        $"Ansichten must expose {commandName} exactly once.");
 var geometryGroup = Regex.Match(ribbon, @"new\s+PulldownButtonData\(\s*""Geometrien""\s*,\s*""Geometrien""\s*\)");
 Check(geometryGroup.Success, "The Geometrien pulldown is missing.");
 var geometryStart = Regex.Split(ribbon[(geometryGroup.Index + geometryGroup.Length)..], @"new\s+PulldownButtonData\(")[0];
@@ -157,8 +160,8 @@ foreach (string commandName in new[] { "SplitWallLayersCommand", "SplitFloorLaye
         $"Geometrien must register {commandName} exactly once.");
 int appShutdown = ribbon.IndexOf("public Result OnShutdown(", StringComparison.Ordinal);
 Check(appShutdown >= 0 && Regex.IsMatch(ribbon[appShutdown..],
-    @"try\s*\{\s*AvaTemplateWindowHost\.CloseForShutdown\(\);\s*\}\s*catch\s*(\(Exception\s+\w+\)\s*)?\{[^}]*\}[\s\S]*?CloseModelessWindows\(\);"),
-    "Production shutdown must close the editor through its dedicated guarded host before the general sweep.");
+    @"try\s*\{\s*AvaTemplateWindowHost\.CloseForShutdown\(\);\s*\}\s*catch\s*(\(Exception\s+\w+\)\s*)?\{[^}]*\}[\s\S]*?TemporaryViewHost\.Shutdown\(\);[\s\S]*?CloseModelessWindows\(\);"),
+    "Production shutdown must close the editor and temporary view host through guarded APIs before the general sweep.");
 var ava = Regex.Match(ribbon, "new\\s+PulldownButtonData\\(\\s*\"AVA\"\\s*,\\s*\"BGK/GAEB\"\\s*\\)");
 int info = ribbon.IndexOf("new PushButtonData(\"BIMassist Info\"", StringComparison.Ordinal);
 if (!ava.Success || info <= ava.Index) throw new Exception("AVA group must precede Info.");

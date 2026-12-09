@@ -11,11 +11,13 @@ public enum UiTheme { Dark, Light }
 /// <summary>Scopes compiled resources to BIMassist roots, never to the host application.</summary>
 public static class ThemeService
 {
+    public static readonly RoutedEvent ThemeChangedEvent = EventManager.RegisterRoutedEvent(
+        "ThemeChanged", RoutingStrategy.Direct, typeof(RoutedEventHandler), typeof(ThemeService));
     private static readonly ConditionalWeakTable<FrameworkElement, ThemeScope> Scopes = new();
     private static readonly ConditionalWeakTable<Dispatcher, ResourceDictionary> DesignSystems = new();
     private static readonly List<WeakReference<ThemeScope>> LiveScopes = [];
     private static readonly object Sync = new();
-    private static UiTheme current;
+    private static UiTheme current = UiTheme.Light;
     private static Action<UiTheme>? savePreference;
 
     public static UiTheme Current { get { lock (Sync) return current; } }
@@ -171,6 +173,7 @@ public static class ThemeService
                 return;
             }
             resources.MergedDictionaries[themeIndex] = Load($"Themes/{theme}.xaml");
+            if (element is UIElement target) target.RaiseEvent(new RoutedEventArgs(ThemeChangedEvent, target));
         }
     }
 }

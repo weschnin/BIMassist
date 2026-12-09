@@ -23,8 +23,9 @@ internal static class GallerySpecs
     internal static void Run()
     {
         ValidateMockAnalysis();
-        var root = new ComponentGalleryWindow();
         var oldTheme = ThemeService.Current;
+        ThemeService.Configure(() => UiTheme.Dark, _ => { });
+        var root = new ComponentGalleryWindow();
         int renders = 0;
         string output = Path.Combine(Environment.GetEnvironmentVariable("TMPDIR") ?? throw new InvalidOperationException("Isolated scratch directory required"), "gallery-renders");
         Directory.CreateDirectory(output);

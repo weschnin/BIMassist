@@ -44,8 +44,8 @@ internal static class Program
             apply.Invoke(null, [root]);
             root.Show();
             Pump();
-            Require(((SolidColorBrush)root.FindResource("Brush.Background")).Color == (Color)ColorConverter.ConvertFromString("#181A1F"),
-                "Initial theme must be Dark.");
+            Require(((SolidColorBrush)root.FindResource("Brush.Background")).Color == (Color)ColorConverter.ConvertFromString("#F5F6F8"),
+                "Initial theme must be Light.");
             int merges = root.Resources.MergedDictionaries.Count;
             apply.Invoke(null, [root]);
             Require(root.Resources.MergedDictionaries.Count == merges, "Repeated Apply duplicates resource dictionaries.");

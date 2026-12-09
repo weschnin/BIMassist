@@ -9,10 +9,10 @@ internal sealed record LvSupplementTitleChoice(LvTitleAnchor Title, string Label
 internal sealed class LvSupplementEditorWindow : Window
 {
     internal LvSupplementEditorWindow(LvSupplement draft, bool create, IReadOnlyList<LvSupplementTitleChoice> targets,
-        Action<LvSupplement> apply)
+        Action<LvSupplement> validate)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
-        Title = create ? "Projekt-Ergänzung hinzufügen" : "Projekt-Ergänzung bearbeiten";
+        Title = create ? "LV-Position hinzufügen" : "LV-Position bearbeiten";
         Width = 660; Height = 580; MinWidth = 480; MinHeight = 390;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         NameScope.SetNameScope(this, new NameScope());
@@ -28,6 +28,7 @@ internal sealed class LvSupplementEditorWindow : Window
         var number = Input("LvSupplementNumber", draft.Number);
         var text = Input("LvSupplementText", draft.Text);
         var unit = Input("LvSupplementUnit", draft.Unit);
+        var price = Input("LvSupplementPrice", draft.UnitPrice?.ToString("0.###", System.Globalization.CultureInfo.GetCultureInfo("de-DE")) ?? "");
         unit.IsReadOnly = !create;
         var description = Input("LvSupplementDescription", draft.Description);
         description.AcceptsReturn = true; description.TextWrapping = TextWrapping.Wrap;
@@ -49,22 +50,24 @@ internal sealed class LvSupplementEditorWindow : Window
         EditorUi.Field(fields, "OZ (Positionsnummer, optional mit Index, z. B. 0020.A)", number);
         EditorUi.Field(fields, "Kurztext", text);
         EditorUi.Field(fields, "Einheit", unit);
+        EditorUi.Field(fields, "Einheitspreis (€/Einheit; leer = fehlend, 0 = Nullpreis)", price);
         var longLabel = EditorUi.Text("Langtext"); W.DockPanel.SetDock(longLabel, W.Dock.Top); root.Children.Add(longLabel);
         root.Children.Add(description);
-        var accept = EditorUi.Button("Ergänzung übernehmen", () =>
+        var accept = EditorUi.Button("Position übernehmen", () =>
         {
-            var current = draft with { Number = number.Text.Trim(), Text = text.Text.Trim(), Unit = create ? unit.Text.Trim() : draft.Unit, Description = description.Text };
-            if (selection.SelectedItem is LvSupplementTitleChoice target)
-                current = current with { Title = target.Title, AfterSourceItemId = "", IsUnresolved = false };
             try
             {
-                apply(current);
-                Result = current; DialogResult = true;
+                var current = draft with { Number = number.Text.Trim(), Text = text.Text.Trim(), Unit = create ? unit.Text.Trim() : draft.Unit,
+                    Description = description.Text, UnitPrice = AvaPricing.ParseUnitPrice(price.Text) };
+                if (selection.SelectedItem is LvSupplementTitleChoice target)
+                    current = current with { Title = target.Title, AfterSourceItemId = "", IsUnresolved = false };
+                validate(current);
+                Result = current; Close();
             }
             catch (Exception ex) when (EditorUi.IsInputError(ex)) { error.Text = ex.Message; }
         });
         accept.IsDefault = true; buttons.Children.Add(accept);
-        var cancel = EditorUi.Button("Abbrechen", () => DialogResult = false); cancel.IsCancel = true; buttons.Children.Add(cancel);
+        var cancel = EditorUi.Button("Abbrechen", Close); cancel.IsCancel = true; buttons.Children.Add(cancel);
         Content = root;
         Loaded += (_, _) => number.Focus();
     }
@@ -78,7 +81,7 @@ internal sealed class LvProjectTitleEditorWindow : Window
         Action<LvProjectTitle> validate)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
-        Title = create ? "Projekt-Titel hinzufügen" : "Projekt-Titel bearbeiten";
+        Title = create ? "LV-Titel hinzufügen" : "LV-Titel bearbeiten";
         Width = 530; SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         NameScope.SetNameScope(this, new NameScope());

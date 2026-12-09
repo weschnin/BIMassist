@@ -66,6 +66,24 @@ public static class TemplateValidator
         Unique(template.LvCatalog.Entries.Select(l => l.BoqId + "\0" + l.Ordinal), "LV-OZ");
         foreach (var lv in template.LvCatalog.Entries)
             if (lv.NumberParts.Count == 0 || lv.NumberParts.Any(string.IsNullOrWhiteSpace) || string.Join(".", lv.NumberParts) != lv.Ordinal || string.IsNullOrWhiteSpace(lv.BoqId)) Error("LV_SNAPSHOT", lv.Id, "OZ-Teile oder BoQ-ID sind ungültig.");
+        if (template.LvPriceOverrides is { Count: > 0 } prices)
+        {
+            var activeSource = AvaPricing.CanonicalPriceSource(template.LvCatalog.Source.Sha256);
+            var masterKeys = template.LvCatalog.Entries.Select(lv => (lv.BoqId, lv.Id)).ToHashSet();
+            var priceKeys = new HashSet<(string Source, string BoqId, string ItemId)>();
+            foreach (var price in prices)
+            {
+                if (price == null || AvaPricing.CanonicalPriceSource(price.SourceSha256) is not { } source
+                    || string.IsNullOrWhiteSpace(price.BoqId) || string.IsNullOrWhiteSpace(price.LvItemId))
+                { Error("LV_PRICE_OVERRIDE", "LV-Preise", "Gültiger SHA-256 der Quelle und Positionskennung sind erforderlich."); continue; }
+                if (!priceKeys.Add((source, price.BoqId, price.LvItemId)))
+                    Error("LV_PRICE_OVERRIDE", price.LvItemId, "Mehr als ein Einheitspreis für dieselbe Quelle und LV-Position.");
+                if (!AvaPricing.IsEditableUnitPrice(price.UnitPrice))
+                    Error("LV_PRICE_OVERRIDE", price.LvItemId, AvaPricing.UnitPriceInputError);
+                if (source == activeSource && !masterKeys.Contains((price.BoqId, price.LvItemId)))
+                    Error("LV_PRICE_OVERRIDE", price.LvItemId, "Die Position ist in dieser Stamm-LV-Quelle nicht vorhanden.");
+            }
+        }
         var supplements = template.LvSupplements ?? [];
         var projectTitles = template.LvProjectTitles ?? [];
         var layout = supplements.Count == 0 && projectTitles.Count == 0 ? null : LvSourceLayout.From(template.LvCatalog, projectTitles);
@@ -104,7 +122,7 @@ public static class TemplateValidator
         Unique(template.Mappings.Select(m => m.Id.ToString()), "Regeln");
         Unique(template.Mappings.SelectMany(m => m.Conditions).Where(c => c.Id != Guid.Empty).Select(c => c.Id.ToString()), "Bedingungen");
         Unique(template.Mappings.SelectMany(m => m.Positions).Select(p => p.Id.ToString()), "Positionen");
-        var numericProofInputs = new HashSet<RuleCondition>();
+        var proofInputs = new HashSet<RuleCondition>();
         foreach (var rule in template.Mappings)
         {
             string groupPath = rule.BgkKey + " / " + rule.TypeNumber + " [" + rule.Id + "]";
@@ -134,12 +152,14 @@ public static class TemplateValidator
                     if (condition.Source.Spec == "INTEGER" && decimal.Truncate(condition.Number) != condition.Number) Error("CONDITION_TYPE", path, "INTEGER erwartet eine Ganzzahl.");
                     if (UnitCatalog.Allows(condition.Source.Spec, condition.Unit)
                         && !result.Skip(diagnosticStart).Any(d => d.Severity == DiagnosticSeverity.Error))
-                        numericProofInputs.Add(condition);
+                        proofInputs.Add(condition);
                 }
                 else if ((condition.Source.Spec == "TEXT" && condition.Operand == OperandKind.Text) || (condition.Source.Spec == "YESNO" && condition.Operand == OperandKind.Boolean))
                 {
                     if (condition.Operator is not (ConditionOperator.Equal or ConditionOperator.NotEqual)) Error("CONDITION_OPERATOR", path, "Text/Ja-Nein unterstützt nur gleich / ungleich.");
                     if (condition.Unit.Length > 0 || condition.AllowCustomUnit) Error("CONDITION_UNIT", path, "Text/Ja-Nein darf keine Einheit haben.");
+                    if (!result.Skip(diagnosticStart).Any(d => d.Severity == DiagnosticSeverity.Error))
+                        proofInputs.Add(condition);
                 }
                 else Error("CONDITION_TYPE", path, "Bedingungstyp / Spezifikation nicht unterstützt oder widersprüchlich: " + condition.Source.Spec);
             }
@@ -206,26 +226,67 @@ public static class TemplateValidator
         }
         foreach (var group in template.Mappings.GroupBy(m => (m.BgkKey, m.TypeNumber)).Where(g => g.Count() > 1))
         {
-            var rules = group.Select(rule => ViableNumericBranches(rule.Conditions, numericProofInputs)).ToArray();
-            if (rules.Where((rule, index) => rules.Skip(index + 1).Any(other =>
-                rule.Any(left => other.Any(right => !HasContradiction(left, right))))).Any())
-                Warn("MULTIPLE_RULES", group.Key.ToString(),
-                    "Mehrere Regeln können dasselbe Element erfüllen. Alle passenden Leistungspositionen werden dann addiert; es gibt keine Priorität oder Else-Regel. Bedingungen und gewünschte Mehrfachleistungen prüfen.");
+            var rules = group.ToArray();
+            var branches = rules.Select(rule => ViableBranches(rule.Conditions, proofInputs)).ToArray();
+            for (int first = 0; first < rules.Length; first++)
+                for (int second = first + 1; second < rules.Length; second++)
+                    if (branches[first].Any(left => branches[second].Any(right => !HasContradiction(left, right))))
+                    {
+                        var leftRule = rules[first]; var rightRule = rules[second];
+                        bool sameConditions = leftRule.Conditions.Concat(rightRule.Conditions).All(proofInputs.Contains)
+                            && ConditionSignature(leftRule.Conditions) == ConditionSignature(rightRule.Conditions);
+                        string relationship = !sameConditions ? "Mögliche Überlappung (nicht als identisch nachgewiesen)"
+                            : PositionSignature(leftRule) == PositionSignature(rightRule)
+                                ? "Identische Bedingungen und Positionen (einschließlich Mengenvorschriften)"
+                                : "Identische Bedingungen; unterschiedliche Positionen oder Mengenvorschriften";
+                        string Positions(MappingRule rule) => string.Join(", ", rule.Positions.Select(p =>
+                            lvById[p.LvItemId].FirstOrDefault() is { } lv ? $"OZ {lv.Ordinal} [LV-ID {p.LvItemId}]" : $"LV-ID {p.LvItemId}"));
+                        Warn("MULTIPLE_RULES", group.Key.ToString(),
+                            $"Regeln {leftRule.Id} und {rightRule.Id}: {relationship}. " +
+                            $"Positionen der ersten Regel: {Positions(leftRule)}; der zweiten: {Positions(rightRule)}. " +
+                            "Alle passenden Leistungspositionen werden addiert; es gibt keine Priorität oder Else-Regel. " +
+                            "Gewünschte Mehrfachleistungen sind zulässig; Bedingungen und Positionen prüfen.");
+                    }
         }
         if (template.Mappings.Count == 0) Warn("NO_MAPPINGS", "Profil", "Noch keine Zuordnungen.");
         return result;
     }
 
-    private static List<NumericCondition[]> ViableNumericBranches(IReadOnlyList<RuleCondition> conditions,
-        HashSet<RuleCondition> numericProofInputs)
+    // Compare authored conditions without editor row IDs. Only reorder within AND branches
+    // and between OR alternatives; never flatten mixed AND/OR expressions.
+    private static string ConditionSignature(IReadOnlyList<RuleCondition> conditions)
+    {
+        var branches = new List<string>();
+        var branch = new List<string>();
+        void Finish() { branches.Add(System.Text.Json.JsonSerializer.Serialize(branch.OrderBy(s => s, StringComparer.Ordinal))); branch.Clear(); }
+        foreach (var condition in conditions)
+        {
+            if (condition.JoinWithPrevious == ConditionJoin.Or) Finish();
+            branch.Add(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                condition.Source, condition.Operator, condition.Operand, condition.Unit, condition.AllowCustomUnit,
+                Value = condition.Operand == OperandKind.Numeric ? condition.Number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : condition.Operand == OperandKind.Boolean ? condition.Boolean.ToString() : condition.Text
+            }));
+        }
+        Finish();
+        return System.Text.Json.JsonSerializer.Serialize(branches.OrderBy(s => s, StringComparer.Ordinal));
+    }
+
+    private static string PositionSignature(MappingRule rule) => System.Text.Json.JsonSerializer.Serialize(rule.Positions
+        .Select(p => System.Text.Json.JsonSerializer.Serialize(new { p.LvItemId, p.Quantity }))
+        .OrderBy(s => s, StringComparer.Ordinal));
+
+    private static List<ProvenCondition[]> ViableBranches(IReadOnlyList<RuleCondition> conditions,
+        HashSet<RuleCondition> proofInputs)
     {
         // The evaluator groups adjacent AND conditions and starts a new branch at each OR.
         // An invalid join supplies no proof, just like an unconditional (empty) branch.
         if (conditions.Count > 0 && conditions[0].JoinWithPrevious != ConditionJoin.And
             || conditions.Any(c => !Enum.IsDefined(c.JoinWithPrevious))) return [[]];
 
-        var viable = new List<NumericCondition[]>();
-        var current = new List<NumericCondition>();
+        var viable = new List<ProvenCondition[]>();
+        var current = new List<ProvenCondition>();
         void FinishBranch()
         {
             var branch = current.ToArray();
@@ -235,14 +296,17 @@ public static class TemplateValidator
         foreach (var condition in conditions)
         {
             if (condition.JoinWithPrevious == ConditionJoin.Or) FinishBranch();
-            if (numericProofInputs.Contains(condition)) current.Add(NumericCondition.From(condition));
+            if (proofInputs.Contains(condition)) current.Add(ProvenCondition.From(condition));
         }
         FinishBranch();
         return viable;
     }
 
-    private static bool HasContradiction(NumericCondition[] first, NumericCondition[] second) => first.Any(a =>
-        second.Any(b => a.Read == b.Read && (Before(a.Upper, b.Lower) || Before(b.Upper, a.Lower))));
+    private static bool HasContradiction(ProvenCondition[] first, ProvenCondition[] second) => first.Any(a =>
+        second.Any(b => a.Read == b.Read && (Before(a.Upper, b.Lower) || Before(b.Upper, a.Lower)
+            || a.EqualValue != null && b.EqualValue != null && a.EqualValue != b.EqualValue
+            || a.EqualValue != null && a.EqualValue == b.ExcludedValue
+            || b.EqualValue != null && b.EqualValue == a.ExcludedValue)));
 
     private static bool Before(NumericBound? upper, NumericBound? lower)
     {
@@ -268,13 +332,22 @@ public static class TemplateValidator
     private readonly record struct ConditionReadKey(ParameterKind Kind, ParameterScope Scope, Guid SharedGuid,
         string Name, string Spec, string BuiltInId, string Unit);
 
-    private readonly record struct NumericCondition(ConditionReadKey Read, NumericBound? Lower, NumericBound? Upper)
+    private readonly record struct ProvenCondition(ConditionReadKey Read, NumericBound? Lower, NumericBound? Upper,
+        string? EqualValue = null, string? ExcludedValue = null)
     {
-        internal static NumericCondition From(RuleCondition condition)
+        internal static ProvenCondition From(RuleCondition condition)
         {
             var source = condition.Source;
             var read = new ConditionReadKey(source.Kind, source.Scope, source.SharedGuid, source.Name, source.Spec,
                 source.BuiltInId, condition.AllowCustomUnit ? "1" : condition.Unit);
+            // Text uses the evaluator's ordinal comparison. A Boolean exclusion fixes the
+            // other of its two values; text exclusions alone cannot exhaust the text domain.
+            if (condition.Operand == OperandKind.Boolean)
+                return new(read, null, null,
+                    (condition.Operator == ConditionOperator.Equal ? condition.Boolean : !condition.Boolean).ToString());
+            if (condition.Operand == OperandKind.Text)
+                return condition.Operator == ConditionOperator.Equal
+                    ? new(read, null, null, condition.Text) : new(read, null, null, null, condition.Text);
             var open = new NumericBound(condition.Number, false);
             var closed = new NumericBound(condition.Number, true);
             // Takeoff applies conversion tolerance to equality, not to the ordered operators.
@@ -305,6 +378,8 @@ public static class TemplateValidator
             return "Ein einzeiliger Kurztext ist erforderlich.";
         if (string.IsNullOrWhiteSpace(supplement.Unit) || supplement.Unit.Length > 4 || supplement.Unit.Any(char.IsWhiteSpace))
             return "Eine Einheit mit höchstens vier Zeichen ohne Leerzeichen ist erforderlich.";
+        if (supplement.UnitPrice is { } unitPrice && !AvaPricing.IsEditableUnitPrice(unitPrice))
+            return AvaPricing.UnitPriceInputError;
         try
         {
             System.Xml.XmlConvert.VerifyNCName(supplement.Id);

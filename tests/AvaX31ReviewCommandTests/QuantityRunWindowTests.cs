@@ -23,6 +23,9 @@ internal static class QuantityRunWindowTests
     internal static IEnumerable<StackPanel> Toolbars(AvaQuantityRunWindow window) => ((Grid)window.Content).Children
         .OfType<StackPanel>().Where(panel => panel.Orientation == Orientation.Horizontal);
     internal static DataGrid Grid(AvaQuantityRunWindow window) => ((Grid)window.Content).Children.OfType<DataGrid>().Single();
+    private static TextBlock Status(AvaQuantityRunWindow window) => ((Grid)window.Content).Children.OfType<StackPanel>()
+        .Single(panel => System.Windows.Controls.Grid.GetRow(panel) == 4).Children.OfType<TextBlock>()
+        .Single(text => string.IsNullOrEmpty(text.Name));
     internal static ComboBox Grouping(AvaQuantityRunWindow window) => Toolbars(window).SelectMany(panel => panel.Children.OfType<ComboBox>())
         .Single(combo => combo.DisplayMemberPath == "DisplayName");
     internal static Button Button(AvaQuantityRunWindow window, string label) => Toolbars(window).SelectMany(panel => panel.Children.OfType<Button>())
@@ -139,7 +142,7 @@ internal static class QuantityRunWindowTests
             var selected = grid.SelectedItems.Cast<object>().Select(item => Value(item, "RevitElementId")).ToHashSet();
             Check(selected.SetEquals(["12", "00012"]) && grid.SelectedItems.Count == 2 && outbound == 0,
                 "The result must replace stale selection with every matching visible row, including duplicate element rows.");
-            var status = ((Grid)window.Content).Children.OfType<TextBlock>().Single();
+            var status = Status(window);
             Check(status.Text.Contains("2 Tabellenzeile(n) markiert") && status.Text.Contains("2 passende Zeile(n) ausgefiltert")
                 && status.Text.Contains("1 Revit-Element(e) ohne Datensatz"), "The result must distinguish filtered from unmatched IDs.");
             Button(window, "Filter zurücksetzen").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
@@ -217,9 +220,11 @@ internal static class QuantityRunWindowTests
             var count = changes.Count;
             window.SetRun(run with { Records = [Record("17", 8m)] });
             captured = Capture(window);
-            Check(captured.Columns.SequenceEqual(before.Columns) && captured.Sorts.SequenceEqual(before.Sorts)
+            Check(captured.Columns.Where(column => column.Key != "BgkTypeDescription")
+                    .SequenceEqual(before.Columns.Where(column => column.Key != "BgkTypeDescription"))
+                && captured.Sorts.SequenceEqual(before.Sorts)
                 && captured.Grouping == before.Grouping && captured.VisibleOnly,
-                "SetRun must preserve the user's current presentation instead of reinitializing it.");
+                "SetRun must preserve the user's presentation, except that the description column refits to the new records.");
             Check(changes.Count == count, "SetRun must suppress transient restore notifications.");
             window.SetRun(run with { Records = [Record() with { GroupingValues = new Dictionary<string, string>(), GroupingParameter = "", GroupingValue = "" }] });
             Check(Capture(window).Grouping == "" && Equals(Value(grid.Items[0], "GroupingValue"), ""),
@@ -438,7 +443,7 @@ internal static class QuantityRunWindowTests
             Invoke(unit, "Anwenden");
             Check(grid.Items.Count == 0 && window.CaptureTable().Rows.Count == 0, "Keine Werte must select no rows, not just blanks.");
             var clear = Button(window, "Filter zurücksetzen");
-            Check(clear.IsEnabled && ((Grid)window.Content).Children.OfType<TextBlock>().Any(text => text.Text.Contains("0 von 4")),
+            Check(clear.IsEnabled && Status(window).Text.Contains("0 von 4"),
                 "An empty filtered view must show zero of four records and offer recovery without a data cell.");
             clear.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Check(GridIds(grid).SequenceEqual(["10", "2", "1", "13"]) && !clear.IsEnabled, "Reset must restore all rows and remove filters.");
@@ -541,7 +546,7 @@ internal static class QuantityRunWindowTests
         try
         {
             Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Check(posts == 0 && ((Grid)window.Content).Children.OfType<TextBlock>().Any(text => text.Text.Contains("Keine Datensätze")),
+            Check(posts == 0 && Status(window).Text.Contains("Keine Datensätze"),
                 "An empty run must visibly explain why Excel export cannot proceed, without posting an empty table.");
             window.SetRun(Run(Record()));
             foreach (var column in Grid(window).Columns) column.Visibility = Visibility.Collapsed;
