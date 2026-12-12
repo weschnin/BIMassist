@@ -18,8 +18,11 @@ internal static class EditorUi
             // Recreated items must have their extent before restoring either axis.
             // Explicit reveal of an added row runs afterwards and takes precedence.
             tree.UpdateLayout();
-            scroll.ScrollToVerticalOffset(vertical);
-            scroll.ScrollToHorizontalOffset(horizontal);
+            // TabControl may recreate the TreeView template while a tab is detached.
+            // Restore on its current ScrollViewer, not the one captured before the switch.
+            var current = Find(tree);
+            current?.ScrollToVerticalOffset(vertical);
+            current?.ScrollToHorizontalOffset(horizontal);
         };
         static W.ScrollViewer? Find(DependencyObject root)
         {

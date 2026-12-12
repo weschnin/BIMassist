@@ -76,11 +76,13 @@ namespace BIMassist.Commands
         internal string TypNummer { get; set; } = "";
         internal string Typbeschreibung { get; set; } = "";
         internal bool FamilyAutoSave { get; set; }
+        internal bool AvaProjectTypeOnly { get; set; }
     }
     internal sealed class BgkAssignExternalEventHandler
     {
         internal Action<string>? Report { get; set; }
         internal Func<bool>? CanContinue { get; set; }
+        internal bool HasPendingProjectWrite => false;
         internal bool TrySetRequest(BgkAssignRequest request) => true;
         internal void Execute(UIApplication application) { }
     }

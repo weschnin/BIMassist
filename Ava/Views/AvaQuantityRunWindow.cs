@@ -72,6 +72,7 @@ internal sealed class AvaQuantityRunWindow : Window
         IReadOnlySet<long>? initiallyComputedElementIds = null, Action? postUncomputedIsolation = null)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
+        Resources[typeof(Button)] = FindResource("DangerButton");
         this.actionsEnabled = actionsEnabled;
         this.postSettings = postSettings;
         if (initiallyComputedElementIds != null) computedElementIds = initiallyComputedElementIds.ToHashSet();
@@ -309,9 +310,9 @@ internal sealed class AvaQuantityRunWindow : Window
             financialLine.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) });
             financialLine.Children.Add(amount);
         }
-        netAmount = new TextBlock { Name = "QuantityNetAmount", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 14, 0) };
-        vatAmount = new TextBlock { Name = "QuantityVatAmount", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 14, 0) };
-        grossAmount = new TextBlock { Name = "QuantityGrossAmount", FontWeight = FontWeights.SemiBold };
+        netAmount = new TextBlock { Name = "QuantityNetAmount", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+        vatAmount = new TextBlock { Name = "QuantityVatAmount", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+        grossAmount = new TextBlock { Name = "QuantityGrossAmount", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         AmountGroup("Netto-Betrag:", netAmount);
         financialLine.Children.Add(new TextBlock { Text = "Prozentsatz MwSt:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) });
         vatPercent = new TextBox { Name = "QuantityVatPercent", Text = "19", Width = 62, MinHeight = 26,

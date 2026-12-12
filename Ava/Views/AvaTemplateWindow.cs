@@ -111,6 +111,7 @@ public sealed class AvaTemplateWindow : Window
     public AvaTemplateWindow(AvaWorkspace workspace, IReadOnlyList<string> manualUnitChoices)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
+        Resources[typeof(W.Button)] = FindResource("DangerButton");
         this.workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         this.manualUnitChoices = manualUnitChoices ?? throw new ArgumentNullException(nameof(manualUnitChoices));
         childEditors = new(this);
@@ -120,7 +121,7 @@ public sealed class AvaTemplateWindow : Window
         lvExpandAll = EditorUi.Button("Alles aufklappen", () => ExpandCatalogs(lvCatalogTree, lvCatalogTreeExpansion, true));
         lvCollapseAll = EditorUi.Button("Alles zuklappen", () => ExpandCatalogs(lvCatalogTree, lvCatalogTreeExpansion, false));
         NameScope.SetNameScope(this, new NameScope());
-        Title = "AVA-Vorlage / Prüfliste"; Width = 1200; Height = 820; MinWidth = 900; MinHeight = 620;
+        Title = "AVA-Vorlage / Prüfliste"; Width = 1200; Height = 820; MinWidth = 900; MinHeight = 680;
         ResizeMode = ResizeMode.CanResize; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new W.DockPanel { Margin = new Thickness(16) };
         var topbar = new W.DockPanel(); W.DockPanel.SetDock(topbar, W.Dock.Top); root.Children.Add(topbar);
@@ -146,10 +147,10 @@ public sealed class AvaTemplateWindow : Window
         toolbar.Children.Add(EditorUi.Button("Öffnen…", () => Open(false)));
         toolbar.Children.Add(EditorUi.Button("Speichern", () => Save(false)));
         toolbar.Children.Add(EditorUi.Button("Speichern unter…", () => Save(true)));
-        var importTemplate = EditorUi.Button("JSON importieren…", () => Open(true));
+        var importTemplate = EditorUi.Button("AVA-Vorlage importieren…", () => Open(true));
         importTemplate.Margin = new Thickness(12, 0, 7, 7);
         toolbar.Children.Add(importTemplate);
-        toolbar.Children.Add(EditorUi.Button("JSON exportieren…", Export));
+        toolbar.Children.Add(EditorUi.Button("AVA-Vorlage exportieren…", Export));
         takeoffNavigation = EditorUi.Button("Zur Mengenermittlung", () =>
         {
             if (!closing && !IsStopping) PostTakeoffNavigation?.Invoke();
@@ -190,7 +191,18 @@ public sealed class AvaTemplateWindow : Window
         {
             if (diagnostics.SelectedItem is Diagnostic diagnostic) { EditDiagnosticMapping(diagnostic); e.Handled = true; }
         };
-        tabs.SelectionChanged += (_, e) => { if (ReferenceEquals(e.Source, tabs)) RefreshDerived(); };
+        Action? restoreBgkViewport = null, restoreLvViewport = null;
+        tabs.SelectionChanged += (_, e) =>
+        {
+            if (!ReferenceEquals(e.Source, tabs)) return;
+            if (e.RemovedItems.Contains(tabs.Items[1])) restoreBgkViewport = EditorUi.RememberTreeScroll(bgkCatalogTree);
+            if (e.RemovedItems.Contains(tabs.Items[2])) restoreLvViewport = EditorUi.RememberTreeScroll(lvCatalogTree);
+            if (e.AddedItems.Contains(tabs.Items[1]) && restoreBgkViewport != null)
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, restoreBgkViewport);
+            if (e.AddedItems.Contains(tabs.Items[2]) && restoreLvViewport != null)
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, restoreLvViewport);
+            RefreshDerived();
+        };
         profileName.Name = "ProfileName"; RegisterName(profileName.Name, profileName);
         reviewScope.Name = "ReviewScope"; RegisterName(reviewScope.Name, reviewScope);
         profileName.TextChanged += (_, _) => { if (!refreshing) { editor.Document.Name = profileName.Text; MarkTitle(); } };
@@ -259,8 +271,24 @@ public sealed class AvaTemplateWindow : Window
         var search = kind switch { "bgk" => bgkCatalogSearch, "lv" => lvCatalogSearch, _ => parameterCatalogSearch };
         var sourceInfo = kind switch { "bgk" => bgkSourceInfo, "lv" => lvSourceInfo, _ => parameterSourceInfo };
         var sourceLabel = kind switch { "bgk" => "BGK-Quelle", "lv" => "LV-Quelle", _ => "Parameter-Quelle" };
-        if (kind != "bgk")
-            buttons.Children.Add(EditorUi.Button(kind == "lv" ? "LV X82 importieren…" : "Parameter-TXT importieren…", () => ImportCatalog(kind)));
+        W.WrapPanel? lvFiles = null;
+        W.DockPanel Group(string name, string label, W.WrapPanel content)
+        {
+            var group = new W.DockPanel { Name = name };
+            var heading = new W.TextBlock { Text = label, Width = 105, VerticalAlignment = VerticalAlignment.Center };
+            W.DockPanel.SetDock(heading, W.Dock.Left);
+            group.Children.Add(heading);
+            group.Children.Add(content);
+            return group;
+        }
+        if (kind == "lv")
+        {
+            lvFiles = new W.WrapPanel();
+            buttons.Children.Add(Group("LvActionsFiles", "LV-Dateien", lvFiles));
+            lvFiles.Children.Add(EditorUi.Button("LV X82 importieren…", () => ImportCatalog(kind)));
+        }
+        else if (kind != "bgk")
+            buttons.Children.Add(EditorUi.Button("Parameter-TXT importieren…", () => ImportCatalog(kind)));
         if (kind == "bgk")
         {
             buttons.Children.Add(EditorUi.Button("BGK hinzufügen…", AddBgkEntry));
@@ -297,27 +325,36 @@ public sealed class AvaTemplateWindow : Window
         }
         else if (kind == "lv")
         {
-            var actions = new W.WrapPanel(); W.DockPanel.SetDock(actions, W.Dock.Top); panel.Children.Add(actions);
-            void AddAction(string name, string label, Action action)
+            var actions = new W.StackPanel(); W.DockPanel.SetDock(actions, W.Dock.Top); panel.Children.Add(actions);
+            var titleActions = new W.WrapPanel();
+            var positionActions = new W.WrapPanel();
+            actions.Children.Add(Group("LvActionsTitles", "LV-Titel", titleActions));
+            actions.Children.Add(Group("LvActionsPositions", "LV-Positionen", positionActions));
+            void AddAction(W.WrapPanel group, string name, string label, Action action, string? actionName = null)
             {
                 var button = EditorUi.Button(label, action); button.Name = name; button.IsEnabled = false;
-                RegisterName(name, button); actions.Children.Add(button);
+                if (actionName != null)
+                {
+                    button.ToolTip = actionName;
+                    System.Windows.Automation.AutomationProperties.SetName(button, actionName);
+                }
+                RegisterName(name, button); group.Children.Add(button);
             }
-            AddAction("LvTitleAdd", "LV-Titel hinzufügen…", AddLvProjectTitle);
-            AddAction("LvTitleEdit", "LV-Titel bearbeiten…", EditLvProjectTitle);
-            AddAction("LvTitleRemove", "LV-Titel löschen…", RemoveLvProjectTitle);
-            AddAction("LvSupplementAdd", "LV-Position hinzufügen…", AddLvSupplement);
-            AddAction("LvSupplementEdit", "LV-Position bearbeiten…", EditSelectedLvPosition);
-            AddAction("LvSupplementUp", "LV-Position nach oben", () => MoveLvSupplement(-1));
-            AddAction("LvSupplementDown", "LV-Position nach unten", () => MoveLvSupplement(1));
-            AddAction("LvSupplementRemove", "LV-Position löschen…", RemoveLvSupplement);
+            AddAction(titleActions, "LvTitleAdd", "Titel hinzufügen…", AddLvProjectTitle);
+            AddAction(titleActions, "LvTitleEdit", "Titel bearbeiten…", EditLvProjectTitle);
+            AddAction(titleActions, "LvTitleRemove", "Titel löschen…", RemoveLvProjectTitle);
+            AddAction(positionActions, "LvSupplementAdd", "Position hinzufügen…", AddLvSupplement);
+            AddAction(positionActions, "LvSupplementEdit", "Position bearbeiten…", EditSelectedLvPosition);
+            AddAction(positionActions, "LvSupplementUp", "↑", () => MoveLvSupplement(-1), "LV-Position nach oben");
+            AddAction(positionActions, "LvSupplementDown", "↓", () => MoveLvSupplement(1), "LV-Position nach unten");
+            AddAction(positionActions, "LvSupplementRemove", "Position löschen…", RemoveLvSupplement);
             void AddExport(string name, string label, bool supplementsOnly)
             {
                 var button = EditorUi.Button(label, () => ExportLvCatalog(supplementsOnly));
                 button.Name = name;
                 button.ToolTip = "Erstellt eine neue X82-Datei ohne Mengen. Vorhandene Dateien werden nicht ersetzt.";
                 RegisterName(name, button);
-                buttons.Children.Add(button);
+                lvFiles!.Children.Add(button);
             }
             AddExport("LvExportSupplements", "Nur LV-Ergänzungen als X82…", true);
             AddExport("LvExportComplete", "Vollständigen LV-Katalog als X82…", false);
@@ -381,8 +418,8 @@ public sealed class AvaTemplateWindow : Window
             }
             else
             {
-                var hierarchyHint = EditorUi.Text("Das Stamm-LV bleibt unverändert. Projekt-Titel und -Positionen sind fett. Beim Hinzufügen stehen nur die nach der LV-Gliederung zulässigen Ebenen zur Auswahl.");
-                W.DockPanel.SetDock(hierarchyHint, W.Dock.Top); panel.Children.Add(hierarchyHint); panel.Children.Add(tree);
+                tree.ToolTip = "Das Stamm-LV bleibt unverändert. Projekt-Titel und -Positionen sind fett. Beim Hinzufügen stehen nur die nach der LV-Gliederung zulässigen Ebenen zur Auswahl.";
+                panel.Children.Add(tree);
             }
         }
         else
@@ -1013,7 +1050,7 @@ public sealed class AvaTemplateWindow : Window
     }
     private void Export()
     {
-        var dialog = SaveDialog("Portable JSON-Kopie exportieren"); if (dialog.ShowDialog(this) != true) return;
+        var dialog = SaveDialog("AVA-Vorlage exportieren"); if (dialog.ShowDialog(this) != true) return;
         EditorUi.Guard(this, () => ExportPath(dialog.FileName));
     }
     internal void ExportPath(string path)

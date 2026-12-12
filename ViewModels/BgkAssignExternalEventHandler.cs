@@ -1,5 +1,7 @@
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
+using Autodesk.Revit.UI.Events;
+using BIMassist.Ava.Revit;
 using BIMassist.Core;
 using System;
 using System.Collections.Generic;
@@ -24,18 +26,21 @@ namespace BIMassist
         public string Typbeschreibung { get; set; }
         public bool BestaetigungBGKZUweisung { get; set; }
         public bool FamilyAutoSave { get; set; }
+        // AVA writes project types; the BGK Manager retains family editing.
+        public bool AvaProjectTypeOnly { get; set; }
     }
 
     public class BgkAssignExternalEventHandler : IExternalEventHandler
     {
         private BgkAssignRequest _req;
 
-        public Action<string> Report { get; set; }
+        public Action<string>? Report { get; set; }
         internal Func<bool>? CanContinue { get; set; }
+        internal bool HasPendingProjectWrite { get; private set; }
 
         public bool TrySetRequest(BgkAssignRequest req)
         {
-            if (_req != null) return false;
+            if (_req != null || HasPendingProjectWrite) return false;
             _req = req;
             return true;
         }
@@ -82,6 +87,11 @@ namespace BIMassist
                     }
                     if (CanContinue?.Invoke() == false || !doc.IsValidObject || !doc.Equals(app.ActiveUIDocument?.Document))
                         throw new InvalidOperationException("Das aktive Revit-Projekt hat sich während der Auswahl geändert.");
+                    if (_req.AvaProjectTypeOnly && ids.Count > 0)
+                    {
+                        AssignAvaProjectTypes(app, doc, ids);
+                        return;
+                    }
                     assigned = AssignInProjectSelection(doc, ids);
                 }
                 else throw new InvalidOperationException("BGK-Übertragung im aktuellen Dokumentmodus nicht möglich.");
@@ -110,6 +120,117 @@ namespace BIMassist
         }
 
         #region Implementation
+
+        private void AssignAvaProjectTypes(UIApplication app, Document document, IList<ElementId> selection)
+        {
+            if (string.IsNullOrWhiteSpace(_req.BgkKey))
+                throw new InvalidOperationException("Der BGK-Schlüssel ist leer; keine Zuweisung vorgenommen.");
+            var values = new List<(BuiltInParameter Id, string Name, string Value)>
+            {
+                (BuiltInParameter.ASSEMBLY_CODE, "Baugruppencode", string.IsNullOrEmpty(_req.BgkDescription)
+                    ? _req.BgkKey : $"{_req.BgkKey} {_req.BgkDescription}"),
+                (BuiltInParameter.ALL_MODEL_TYPE_COMMENTS, "Typkommentare", _req.TypNummer ?? string.Empty)
+            };
+            var typeDescription = _req.Typbeschreibung;
+            if (!string.IsNullOrWhiteSpace(typeDescription))
+                values.Add((BuiltInParameter.ALL_MODEL_DESCRIPTION, "Beschreibung", typeDescription));
+            var ids = selection.Distinct().ToArray();
+            var types = new HashSet<ElementId>();
+            foreach (var id in ids)
+            {
+                var element = document.GetElement(id)
+                    ?? throw new InvalidOperationException($"Das ausgewählte Element {id} ist nicht mehr im Projekt vorhanden.");
+                if ((element as FamilyInstance)?.Symbol?.Family?.IsInPlace == true)
+                    throw new InvalidOperationException($"Projektfamilie (In-Place) {id}: BGK-Zuweisung über AVA wird nicht unterstützt.");
+                var typeId = element.GetTypeId();
+                if (types.Add(typeId))
+                {
+                    var type = GetType(typeId);
+                    foreach (var (parameterId, name, _) in values)
+                    {
+                        var parameter = type.get_Parameter(parameterId);
+                        if (parameter == null || parameter.IsReadOnly || parameter.StorageType != StorageType.String)
+                            throw new InvalidOperationException($"Der Projekttypparameter '{name}' ist an Typ {typeId} nicht bearbeitbar.");
+                    }
+                }
+            }
+
+            Transaction? transaction = null;
+            var terminal = TransactionStatus.Uninitialized;
+            string? failure = null;
+            var ready = false;
+            app.Idling += OnIdling;
+            HasPendingProjectWrite = true;
+            try
+            {
+                transaction = new Transaction(document, "AVA – BGK zuweisen");
+                if (transaction.Start() != TransactionStatus.Started)
+                    throw new InvalidOperationException("Revit konnte die BGK-Transaktion nicht starten.");
+                transaction.SetFailureHandlingOptions(transaction.GetFailureHandlingOptions().SetForcedModalHandling(true));
+                foreach (var typeId in types)
+                {
+                    var type = GetType(typeId);
+                    foreach (var (parameterId, name, value) in values)
+                        SetString(type.get_Parameter(parameterId), value, $"{name} (Typ {typeId})");
+                }
+                VerifyValues("vor dem Commit");
+                transaction.Commit();
+            }
+            catch (Exception ex) { failure = ex.Message; }
+
+            Complete();
+            if (HasPendingProjectWrite)
+                Report?.Invoke("BGK-Zuweisung noch nicht bestätigt; Revit verarbeitet die Transaktion.");
+
+            ElementType GetType(ElementId id) => document.GetElement(id) as ElementType
+                ?? throw new InvalidOperationException($"Der Projekttyp {id} ist nicht mehr vorhanden.");
+
+            void VerifyValues(string phase)
+            {
+                foreach (var id in types)
+                {
+                    var type = GetType(id);
+                    foreach (var (parameterId, name, value) in values)
+                    {
+                        var parameter = type.get_Parameter(parameterId);
+                        if (parameter == null || parameter.StorageType != StorageType.String
+                            || !string.Equals(parameter.AsString() ?? string.Empty, value, StringComparison.Ordinal))
+                            throw new InvalidOperationException($"Der Projekttypparameter '{name}' (Typ {id}) enthält {phase} nicht den zugewiesenen Wert.");
+                    }
+                }
+            }
+
+            void OnIdling(object? sender, IdlingEventArgs args) { if (ready) Complete(); }
+
+            void Complete()
+            {
+                ready = false;
+                try
+                {
+                    if (transaction is { } current)
+                    {
+                        var recovery = X31ReviewTransactionRecovery.Resolve(current.GetStatus, current.RollBack,
+                            TransactionStatus.Started, TransactionStatus.Pending,
+                            s => s is TransactionStatus.Uninitialized or TransactionStatus.Committed or TransactionStatus.RolledBack);
+                        if (!recovery.CanDispose) return;
+                        terminal = recovery.Status;
+                        current.Dispose();
+                        transaction = null;
+                    }
+                    app.Idling -= OnIdling;
+                    HasPendingProjectWrite = false;
+                    if (terminal != TransactionStatus.Committed)
+                        Report?.Invoke("BGK-Typwerte nicht gespeichert: " + (failure ?? "Revit hat die Transaktion zurückgenommen."));
+                    else
+                    {
+                        VerifyValues("nach dem Commit");
+                        Report?.Invoke($"BGK-Daten für {ids.Length} Element(e) an {types.Count} Projekttyp(en) gespeichert und geprüft. Die Werte gelten für alle Instanzen dieser Typen.");
+                    }
+                }
+                catch (Exception ex) { Report?.Invoke("BGK-Zuweisung nicht vollständig bestätigt: " + ex.Message); }
+                finally { ready = HasPendingProjectWrite; }
+            }
+        }
 
         private int AssignInProjectSelection(Document doc, IList<ElementId> elementIds)
         {
@@ -157,7 +278,7 @@ namespace BIMassist
             return true;
         }
 
-        private static void SetString(Parameter parameter, string value, string name)
+        private static void SetString(Parameter? parameter, string value, string name)
         {
             value ??= string.Empty;
             if (parameter == null || parameter.IsReadOnly || parameter.StorageType != StorageType.String

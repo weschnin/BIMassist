@@ -18,10 +18,12 @@ internal static class CatalogInteractionSpecs
         NewBgkIsCommittedAndRevealedThroughActiveFilter();
         CatalogTypesAreSortedAfterAdding();
         LvActionsUsePlainNames();
+        TemplateToolbarCaptionsAndRedButtons();
         LvPriceLabelsDistinguishMissingFromZero();
         DuplicateMappingIsRevealed();
         SavedScrollSnapshotRestoresBothOffsets();
         RefreshKeepsCatalogViewport();
+        RefreshKeepsInactiveCatalogViewport();
     }
 
     private static void ThemeSelectorIsAtTopRight()
@@ -91,13 +93,55 @@ internal static class CatalogInteractionSpecs
         var w = Window(Fixture());
         try
         {
+            w.Show(); Tabs(w).SelectedIndex = 2; Pump(w);
             foreach (var (name, label) in new[]
             {
-                ("LvTitleAdd", "LV-Titel hinzufügen…"), ("LvSupplementAdd", "LV-Position hinzufügen…"),
-                ("LvTitleEdit", "LV-Titel bearbeiten…"), ("LvTitleRemove", "LV-Titel löschen…"),
-                ("LvSupplementEdit", "LV-Position bearbeiten…"), ("LvSupplementRemove", "LV-Position löschen…"),
-                ("LvSupplementUp", "LV-Position nach oben"), ("LvSupplementDown", "LV-Position nach unten")
+                ("LvTitleAdd", "Titel hinzufügen…"), ("LvSupplementAdd", "Position hinzufügen…"),
+                ("LvTitleEdit", "Titel bearbeiten…"), ("LvTitleRemove", "Titel löschen…"),
+                ("LvSupplementEdit", "Position bearbeiten…"), ("LvSupplementRemove", "Position löschen…"),
+                ("LvSupplementUp", "↑"), ("LvSupplementDown", "↓")
             }) Check(w.FindName(name) is Button b && Equals(b.Content, label), "Wrong LV action caption: " + name);
+            foreach (var (name, label) in new[]
+            {
+                ("LvSupplementUp", "LV-Position nach oben"), ("LvSupplementDown", "LV-Position nach unten")
+            })
+            {
+                var button = (Button)w.FindName(name);
+                var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(button);
+                Check(peer.GetName() == label, "Wrong accessible name for " + name + ": " + peer.GetName());
+            }
+            var groups = Visual<DockPanel>(w).Where(group => group.Name.StartsWith("LvActions", StringComparison.Ordinal))
+                .ToDictionary(group => group.Name);
+            Check(groups.ContainsKey("LvActionsFiles") && groups.ContainsKey("LvActionsTitles") && groups.ContainsKey("LvActionsPositions"),
+                "LV toolbar must separate file transfer, title edits, and position edits.");
+            Check(groups["LvActionsFiles"].Children.OfType<TextBlock>().Any(label => label.Text == "LV-Dateien")
+                && groups["LvActionsTitles"].Children.OfType<TextBlock>().Any(label => label.Text == "LV-Titel")
+                && groups["LvActionsPositions"].Children.OfType<TextBlock>().Any(label => label.Text == "LV-Positionen")
+                && Visual<Button>(groups["LvActionsFiles"]).Count() == 3
+                && Visual<Button>(groups["LvActionsTitles"]).Count() == 3
+                && Visual<Button>(groups["LvActionsPositions"]).Count() == 5,
+                "LV title and position actions must be grouped with their related operations.");
+            var tree = Field<TreeView>(w, "lvCatalogTree");
+            Check(tree.ActualHeight > 100, $"Grouped toolbar must leave a usable LV tree at minimum window size: {tree.ActualWidth}x{tree.ActualHeight}.");
+        }
+        finally { w.Close(); }
+    }
+
+    private static void TemplateToolbarCaptionsAndRedButtons()
+    {
+        var w = Window(Fixture());
+        try
+        {
+            w.Show(); Pump(w);
+            var buttons = Visual<Button>(w).ToArray();
+            Check(buttons.Any(b => Equals(b.Content, "AVA-Vorlage importieren…"))
+                && buttons.Any(b => Equals(b.Content, "AVA-Vorlage exportieren…"))
+                && !buttons.Any(b => b.Content?.ToString()?.StartsWith("JSON ") == true),
+                "Portable template controls must use AVA labels rather than the internal JSON format.");
+            Check(buttons.Length >= 6 && buttons.All(b => Equals(b.BorderBrush, w.FindResource("Brush.Error"))),
+                "All AVA-template action buttons must have a red outline in the active theme: "
+                + string.Join("; ", buttons.Where(b => !Equals(b.BorderBrush, w.FindResource("Brush.Error")))
+                    .Select(b => $"{b.Content}: {b.BorderBrush}")));
         }
         finally { w.Close(); }
     }
@@ -189,6 +233,59 @@ internal static class CatalogInteractionSpecs
                 Pump(w);
                 Check(Math.Abs(scroll.VerticalOffset - before) < 0.6,
                     $"Refresh changed {field} viewport from {before} to {scroll.VerticalOffset}.");
+            }
+        }
+        finally { w.Close(); }
+    }
+
+    private static void RefreshKeepsInactiveCatalogViewport()
+    {
+        var t = Fixture();
+        string wideLabel = new('W', 220);
+        for (int i = 10; i < 150; i++)
+        {
+            t.BgkCatalog.Entries.Add(new(i.ToString("000"), wideLabel + i, "", [new("110", "Type")]));
+            t.LvCatalog.Entries.Add(new("lv" + i, "b", [i.ToString("000")], i.ToString("000"), wideLabel + i, "", "St"));
+        }
+        var w = Window(t);
+        try
+        {
+            w.Show();
+            foreach (var (index, other, field) in new[] { (1, 2, "bgkCatalogTree"), (2, 1, "lvCatalogTree") })
+            {
+                Tabs(w).SelectedIndex = index; Pump(w);
+                var tree = Field<TreeView>(w, field);
+                var row = tree.Items.OfType<TreeViewItem>().First();
+                row.IsExpanded = true;
+                Pump(w);
+                var scroll = Visual<ScrollViewer>(tree).First();
+                var selected = Rows(tree).ElementAt(8);
+                var selectedKey = ((CatalogTreeNode)selected.Tag).Key;
+                selected.IsSelected = true;
+                EditorUi.RevealTreeRow(tree, selected);
+                Pump(w);
+                // Keep the selected row in the viewport while testing both offsets.
+                scroll.ScrollToHorizontalOffset(Math.Min(50, scroll.ScrollableWidth / 2)); Pump(w);
+                double top = scroll.VerticalOffset, left = scroll.HorizontalOffset;
+                Check(top > 0 && left > 0, "Inactive-tab fixture must scroll on both axes: " + field);
+                InViewport(tree, selected);
+                Tabs(w).SelectedIndex = other; Pump(w);
+                Tabs(w).SelectedIndex = index; Pump(w);
+                CheckViewport("Tab switch alone");
+                Tabs(w).SelectedIndex = other; Pump(w);
+                typeof(AvaTemplateWindow).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(w, null);
+                Pump(w);
+                Tabs(w).SelectedIndex = index; Pump(w);
+                CheckViewport("Inactive refresh");
+
+                void CheckViewport(string operation)
+                {
+                    var restored = Visual<ScrollViewer>(tree).First();
+                    Check(Math.Abs(restored.VerticalOffset - top) < .6 && Math.Abs(restored.HorizontalOffset - left) < .6
+                        && tree.SelectedItem is TreeViewItem { Tag: CatalogTreeNode node } && node.Key == selectedKey
+                        && tree.Items.OfType<TreeViewItem>().First().IsExpanded,
+                        $"{operation} changed {field} offsets, selection or expansion: ({top}, {left}) -> ({restored.VerticalOffset}, {restored.HorizontalOffset}).");
+                }
             }
         }
         finally { w.Close(); }

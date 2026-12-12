@@ -61,7 +61,7 @@ namespace BIMassist
             try
             {
 
-                var bgkGroup = panel.AddItem(new PulldownButtonData("AVA", "BGK/GAEB")
+                var bgkGroup = panel.AddItem(new PulldownButtonData("AVA", "LV/AVA")
                 {
                     ToolTip = "BGK-Zuordnung, AVA-Vorlagen und Mengenermittlung",
                     Image = GetImageSource("label_16px.png"),
@@ -306,6 +306,13 @@ namespace BIMassist
                 {
                     ToolTip = "Isoliert temporär die gespeicherten sichtbaren Elemente in der aktiven Ansicht.",
                     LongDescription = "Stellt die gespeicherte Element-ID-Menge ausschließlich als temporäre Isolierung wieder her. Dauerhafte Sichtbarkeitseinstellungen werden nicht verändert."
+                };
+                pulldownGroup.AddPushButton(btnData);
+
+                btnData = new PushButtonData("Temporäreansicht invertieren", "Temporäreansicht invertieren", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.InvertTemporaryViewCommand")
+                {
+                    ToolTip = "Kehrt die temporäre Sichtbarkeit von Elementen in der aktiven Ansicht um.",
+                    LongDescription = "Erfasst die aktuell temporär sichtbaren Elemente, setzt die temporäre Ausblendung/Isolation zurück und isoliert die vorher temporär ausgeblendeten Elemente der regulären Ansicht. Dauerhafte Ausblendungen bleiben unverändert. Zuschnitt und Verdeckungen werden nicht exakt geprüft."
                 };
                 pulldownGroup.AddPushButton(btnData);
 

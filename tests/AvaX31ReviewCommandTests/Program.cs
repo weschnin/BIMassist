@@ -314,7 +314,7 @@ internal static class Program
 
         Check(command.IndexOf("X31ReviewViewCandidates.Find(document, uiDocument.ActiveView, includedIds)", StringComparison.Ordinal)
                 < command.IndexOf("if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)) return;", StringComparison.Ordinal),
-            "Candidate snapshot must respect temporary hide/isolate before resetting the view mode.");
+            "Legacy missing candidates must honor the original temporary visibility.");
         Check(!command.Contains("using var transaction = new Transaction(document, \"AVA – vorherige", StringComparison.Ordinal)
             && command.Contains("if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)) return;", StringComparison.Ordinal)
             && command.Contains("pendingReset", StringComparison.Ordinal)

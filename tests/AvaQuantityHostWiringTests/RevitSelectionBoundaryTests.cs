@@ -39,6 +39,9 @@ internal static class RevitSelectionBoundaryTests
                     var handler = new X31ReviewExternalEventHandler(document, new HashSet<long>());
                     handler.UpdateRun(new AvaQuantityRun(1, Guid.NewGuid(), DateTimeOffset.UtcNow, "", "", "", "{}", []));
                     handler.RunWindow = window;
+                    var pending = action.StartsWith("uncomputed-pending", StringComparison.Ordinal);
+                    Transaction.DeferCommit = pending;
+                    if (pending) view.UncomputedId = 9007199254740993L;
                     if (action == "read")
                     {
                         var request = handler.GetType().GetMethod("SetReadSelectionRequest");
@@ -49,15 +52,44 @@ internal static class RevitSelectionBoundaryTests
                         catch (InvalidOperationException) { }
                         selection.Ids = [new(9007199254740993L), new(15)];
                     }
+                    else if (action.StartsWith("uncomputed", StringComparison.Ordinal))
+                    {
+                        if (action is "uncomputed-empty" or "uncomputed-unreadable") view.AddUncomputed = false;
+                        if (action == "uncomputed-unreadable") Transaction.Unreadable = true;
+                        if (action == "uncomputed-rejected") view.RejectIsolation = true;
+                        handler.SetUncomputedIsolationRequest();
+                    }
                     else handler.SetRequest(new X31SelectionPlan(["42"], false), action == "isolate");
                     if (closed) { handler.RunWindow = null; handler.CancelRequest(); }
                     AvaQuantityRunWindowHost.IsShuttingDown = shuttingDown;
                     app.InCallback = true;
                     handler.Execute(app);
                     handler.Execute(app); // Consumed or cancelled requests may not run a second time.
+                    if (pending)
+                    {
+                        app.RaiseIdling();
+                        if (selection.Writes != 0 || !selection.Ids.Select(id => id.Value).SequenceEqual([15L])
+                            || Transaction.Disposals != 0 || !window.Status.Contains("nicht bestätigt", StringComparison.Ordinal))
+                            throw new Exception("A still-Pending isolation must leave selection unchanged and must not report success or dispose.");
+                        view.AddUncomputed = false; // Completion must use the original IDs, not rescan the view.
+                        if (action == "uncomputed-pending-view") ui.CurrentView = new View { Id = new(8) };
+                        var otherSelection = new Selection();
+                        if (action == "uncomputed-pending-project")
+                            app.Current = new UIDocument(new Document(2), new View { Id = view.Id }, otherSelection);
+                        if (action == "uncomputed-pending-selection-error") selection.RejectWrite = true;
+                        Transaction.CompleteCommit(action == "uncomputed-pending-rollback"
+                            ? TransactionStatus.RolledBack : TransactionStatus.Committed);
+                        app.RaiseIdling();
+                        app.Current = ui;
+                        ui.CurrentView = view;
+                        selection.RejectWrite = false;
+                        app.RaiseIdling(); // Do not retry after completion, even if the original context is back.
+                        if (otherSelection.Writes != 0) throw new Exception("Completion selected elements in the wrong project.");
+                    }
                     app.InCallback = false;
                     return new object[] { selection.Reads, selection.Writes, selection.Ids.Select(id => id.Value).ToArray(),
-                        view.Resets, view.Isolations, Transaction.Commits, window.Marked, window.Status, ui.ViewReads };
+                        view.Resets, view.Isolations, Transaction.Commits, window.Marked, window.Status, ui.ViewReads,
+                        view.TemporaryActive, Transaction.Rollbacks, Transaction.Disposals };
                 }
             """);
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
@@ -77,6 +109,10 @@ internal static class RevitSelectionBoundaryTests
         {
             // Transaction counters on the isolated doubles are reset for each action.
             method.DeclaringType!.Assembly.GetType("Transaction")!.GetField("Commits")!.SetValue(null, 0);
+            method.DeclaringType!.Assembly.GetType("Transaction")!.GetField("Rollbacks")!.SetValue(null, 0);
+            method.DeclaringType!.Assembly.GetType("Transaction")!.GetField("Regenerations")!.SetValue(null, 0);
+            method.DeclaringType!.Assembly.GetType("Transaction")!.GetField("Disposals")!.SetValue(null, 0);
+            method.DeclaringType!.Assembly.GetType("Transaction")!.GetField("Unreadable")!.SetValue(null, false);
             try { return (object[])method.Invoke(null, [action, same, closed, sourceValid, activeValid, shutdown])!; }
             catch (TargetInvocationException ex) { throw new Exception(ex.InnerException!.Message, ex.InnerException); }
         }
@@ -107,6 +143,43 @@ internal static class RevitSelectionBoundaryTests
         var isolate = Exercise("isolate");
         Check((int)isolate[3] == 1 && (int)isolate[4] == 1 && (int)isolate[5] == 2,
             "Explicit isolation must reset and apply through the existing checked transactions.");
+        var uncomputed = Exercise("uncomputed");
+        Check(((long[])uncomputed[2]).SequenceEqual([43L]) && (int)uncomputed[3] == 1
+            && (int)uncomputed[4] == 1 && (int)uncomputed[5] == 1,
+            "Uncomputed isolation must reset, collect and isolate the computed-ID complement in one transaction.");
+        var pendingCommit = Exercise("uncomputed-pending");
+        Check((int)pendingCommit[1] == 1 && ((long[])pendingCommit[2]).SequenceEqual([9007199254740993L]),
+            "Confirmed Pending uncomputed isolation must select its original 64-bit complement exactly once.");
+        Check((int)pendingCommit[11] == 1 && ((string)pendingCommit[7]).Contains("1 Revit-Element(e) temporär isoliert.", StringComparison.Ordinal),
+            "Confirmed Pending isolation must release the transaction and report success.");
+        foreach (var action in new[] { "uncomputed-pending-project", "uncomputed-pending-view" })
+        {
+            var switched = Exercise(action);
+            Check((int)switched[1] == 0 && ((long[])switched[2]).SequenceEqual([15L]) && (int)switched[11] == 1,
+                $"{action}: Switching context must suppress deferred selection without preventing transaction cleanup.");
+            Check(((string)switched[7]).Contains("temporär isoliert; Auswahl nicht geändert", StringComparison.Ordinal),
+                $"{action}: Report the isolation commit and that selection was skipped after the context changed.");
+        }
+        var selectionError = Exercise("uncomputed-pending-selection-error");
+        Check((int)selectionError[1] == 1 && ((long[])selectionError[2]).SequenceEqual([15L])
+            && ((string)selectionError[7]).Contains("temporär isoliert; Auswahl konnte nicht aktualisiert werden", StringComparison.Ordinal)
+            && ((string)selectionError[7]).Contains("Selection rejected", StringComparison.Ordinal),
+            "A deferred selection exception must report the committed isolation and the selection failure separately.");
+        var rolledBack = Exercise("uncomputed-pending-rollback");
+        Check((int)rolledBack[1] == 0 && ((long[])rolledBack[2]).SequenceEqual([15L]) && (int)rolledBack[11] == 1
+            && ((string)rolledBack[7]).Contains("nicht übernommen", StringComparison.Ordinal),
+            "A rolled-back Pending isolation must leave selection unchanged and must not report a commit.");
+        var rejectedIsolation = Exercise("uncomputed-rejected");
+        Check((int)rejectedIsolation[5] == 0 && (bool)rejectedIsolation[9] && ((long[])rejectedIsolation[2]).SequenceEqual([15L]),
+            "A rejected isolation must preserve the previous temporary view and selection.");
+        var empty = Exercise("uncomputed-empty");
+        Check((int)empty[3] == 1 && (int)empty[4] == 0 && (int)empty[5] == 0
+            && (int)empty[10] == 1 && (bool)empty[9] && ((long[])empty[2]).SequenceEqual([15L]),
+            "An empty complement must roll back the temporary reset and preserve the previous view and selection.");
+        var unreadable = Exercise("uncomputed-unreadable");
+        Check((int)unreadable[10] == 1 && (int)unreadable[11] == 0
+            && ((string)unreadable[7]).Contains("unbestätigt", StringComparison.OrdinalIgnoreCase),
+            "An unreadable rollback status must retain the transaction and report uncertainty, not dispose or report a preserved view as confirmed.");
         if (failed.Count > 0) throw new Exception(string.Join("\n", failed));
         Console.WriteLine("PASS actual selection/isolation handler with API doubles: requests, originating project, 64-bit snapshots, no view changes on selection, checked isolate");
     }
@@ -120,6 +193,7 @@ internal static class RevitSelectionBoundaryTests
         {
             public bool IsValidObject { get; set; } = true;
             public bool IsReadOnly => false;
+            public void Regenerate() { if (!Transaction.Open) throw new Exception("Regenerate outside transaction"); Transaction.Regenerations++; }
             public string Title => IsValidObject ? $"Project {identity}" : throw new Exception("Invalid document title read");
             public Element? GetElement(ElementId id) => id.Value == 42 ? new Element() : null;
             public override bool Equals(object? other) => other is Document document && document.GetHashCode() == identity;
@@ -127,15 +201,22 @@ internal static class RevitSelectionBoundaryTests
         }
         sealed class UIApplication(UIDocument ui)
         {
+            public UIDocument Current { get; set; } = ui;
             public bool InCallback { get => ui.Selection.InCallback; set => ui.Selection.InCallback = value; }
-            public UIDocument ActiveUIDocument => InCallback ? ui : throw new Exception("Outside callback");
-            public event EventHandler<IdlingEventArgs>? Idling { add { } remove { } }
+            public UIDocument ActiveUIDocument => InCallback ? Current : throw new Exception("Outside callback");
+            public event EventHandler<IdlingEventArgs>? Idling;
+            public void RaiseIdling()
+            {
+                Current.Selection.InCallback = true;
+                Idling?.Invoke(this, new IdlingEventArgs());
+            }
         }
         sealed class UIDocument(Document document, View view, Selection selection)
         {
             public Document Document => document;
             public int ViewReads { get; private set; }
-            public View ActiveView { get { ViewReads++; return view; } }
+            public View CurrentView { get; set; } = view;
+            public View ActiveView { get { ViewReads++; return CurrentView; } }
             public Selection Selection => selection;
         }
         sealed class Selection
@@ -143,28 +224,59 @@ internal static class RevitSelectionBoundaryTests
             public bool InCallback;
             public int Reads;
             public int Writes;
+            public bool RejectWrite;
             public ElementId[] Ids = [new(15)];
             public ICollection<ElementId> GetElementIds() { CheckContext(); Reads++; return Ids; }
-            public void SetElementIds(IEnumerable<ElementId> ids) { CheckContext(); Writes++; Ids = ids.ToArray(); }
+            public void SetElementIds(IEnumerable<ElementId> ids)
+            {
+                CheckContext();
+                if (Transaction.Open) throw new Exception("Selection must wait for the checked transaction");
+                Writes++;
+                if (RejectWrite) throw new Exception("Selection rejected");
+                Ids = ids.ToArray();
+            }
             private void CheckContext() { if (!InCallback) throw new Exception("Outside callback"); }
         }
         sealed class View
         {
             public bool IsTemplate => false;
-            public ElementId Id => new(4);
+            public ElementId Id { get; init; } = new(4);
             public int Resets;
             public int Isolations;
-            public bool IsInTemporaryViewMode(TemporaryViewMode mode) { return Resets == 0; }
-            public void DisableTemporaryViewMode(TemporaryViewMode mode) { RequireTransaction(); Resets++; }
-            public void IsolateElementsTemporary(IEnumerable<ElementId> ids) { RequireTransaction(); Isolations++; }
+            public bool AddUncomputed = true;
+            public long UncomputedId = 43;
+            public bool RejectIsolation;
+            public bool TemporaryActive = true;
+            public bool IsInTemporaryViewMode(TemporaryViewMode mode) => TemporaryActive;
+            public void DisableTemporaryViewMode(TemporaryViewMode mode)
+            {
+                RequireTransaction();
+                var previous = TemporaryActive;
+                Transaction.Restore = () => TemporaryActive = previous;
+                TemporaryActive = false;
+                Resets++;
+            }
+            public void IsolateElementsTemporary(IEnumerable<ElementId> ids)
+            {
+                RequireTransaction();
+                if (RejectIsolation) throw new Exception("Isolation rejected");
+                TemporaryActive = true;
+                Isolations++;
+            }
             private static void RequireTransaction() { if (!Transaction.Open) throw new Exception("Missing checked transaction"); }
         }
         enum TemporaryViewMode { TemporaryHideIsolate }
         static class FilteredElementCollector { public static bool IsViewValidForElementIteration(Document d, ElementId id) => true; }
-        static class X31ReviewViewCandidates { public static ElementId[] Find(Document d, View v, IEnumerable<long> ids) => []; }
+        static class X31ReviewViewCandidates
+        {
+            public static ElementId[] Find(Document d, View v, IEnumerable<long> ids) =>
+                (v.TemporaryActive || !v.AddUncomputed ? new long[] { 42 }
+                    : Transaction.Regenerations == 0 ? throw new Exception("View collector used before regeneration") : [42, v.UncomputedId])
+                    .Where(id => !ids.Contains(id)).Select(id => new ElementId(id)).ToArray();
+        }
         static class AvaComputedElementStorage
         {
-            private static readonly HashSet<long> Ids = [];
+            private static readonly HashSet<long> Ids = [42];
             public static IReadOnlySet<long> Load(Document d) => Ids.ToHashSet();
             public static void Save(Document d, IEnumerable<long> ids) { if (!Transaction.Open) throw new Exception("Missing checked transaction"); Ids.Clear(); Ids.UnionWith(ids); }
         }
@@ -174,15 +286,40 @@ internal static class RevitSelectionBoundaryTests
         {
             public static bool Open;
             public static int Commits;
+            public static int Rollbacks;
+            public static int Regenerations;
+            public static int Disposals;
+            public static bool Unreadable;
+            public static bool DeferCommit;
+            private static Transaction? pending;
+            private TransactionStatus status;
+            public static Action? Restore;
             public Transaction(Document d, string name) { }
-            public TransactionStatus Start() { if (Open) throw new Exception("Nested transaction"); Open = true; return TransactionStatus.Started; }
-            public TransactionStatus Commit() { if (!Open) throw new Exception("No open transaction"); Open = false; Commits++; return TransactionStatus.Committed; }
-            public TransactionStatus GetStatus() => Open ? TransactionStatus.Started : TransactionStatus.Uninitialized;
-            public TransactionStatus RollBack() { Open = false; return TransactionStatus.RolledBack; }
+            public TransactionStatus Start() { if (Open) throw new Exception("Nested transaction"); Open = true; Restore = null; return status = TransactionStatus.Started; }
+            public TransactionStatus Commit()
+            {
+                if (!Open) throw new Exception("No open transaction");
+                Commits++;
+                if (DeferCommit) { pending = this; return status = TransactionStatus.Pending; }
+                Open = false;
+                Restore = null;
+                return status = TransactionStatus.Committed;
+            }
+            public static void CompleteCommit(TransactionStatus result)
+            {
+                if (pending == null) throw new Exception("Expected Pending commit");
+                if (result == TransactionStatus.RolledBack) Restore?.Invoke();
+                pending.status = result;
+                pending = null;
+                Open = false;
+                Restore = null;
+            }
+            public TransactionStatus GetStatus() => Unreadable ? throw new Exception("Status unavailable") : status;
+            public TransactionStatus RollBack() { Restore?.Invoke(); Restore = null; Open = false; Rollbacks++; return status = TransactionStatus.RolledBack; }
             public Transaction GetFailureHandlingOptions() => this;
             public Transaction SetForcedModalHandling(bool modal) => this;
             public void SetFailureHandlingOptions(Transaction transaction) { }
-            public void Dispose() { if (Open) throw new Exception("Unconfirmed transaction"); }
+            public void Dispose() { if (Open) throw new Exception("Unconfirmed transaction"); Disposals++; }
         }
         sealed class X31ReviewWindow { public void ShowStatus(string message) { } }
         sealed class AvaQuantityRunWindow

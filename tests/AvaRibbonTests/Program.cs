@@ -164,7 +164,7 @@ int appShutdown = ribbon.IndexOf("public Result OnShutdown(", StringComparison.O
 Check(appShutdown >= 0 && Regex.IsMatch(ribbon[appShutdown..],
     @"try\s*\{\s*AvaTemplateWindowHost\.CloseForShutdown\(\);\s*\}\s*catch\s*(\(Exception\s+\w+\)\s*)?\{[^}]*\}[\s\S]*?TemporaryViewHost\.Shutdown\(\);[\s\S]*?CloseModelessWindows\(\);"),
     "Production shutdown must close the editor and temporary view host through guarded APIs before the general sweep.");
-var ava = Regex.Match(ribbon, "new\\s+PulldownButtonData\\(\\s*\"AVA\"\\s*,\\s*\"BGK/GAEB\"\\s*\\)");
+var ava = Regex.Match(ribbon, "new\\s+PulldownButtonData\\(\\s*\"AVA\"\\s*,\\s*\"LV/AVA\"\\s*\\)");
 int info = ribbon.IndexOf("new PushButtonData(\"BIMassist Info\"", StringComparison.Ordinal);
 if (!ava.Success || info <= ava.Index) throw new Exception("AVA group must precede Info.");
 int nextGroup = ribbon.IndexOf("new PushButtonData(\"Metadaten\"", ava.Index, StringComparison.Ordinal);
@@ -173,7 +173,7 @@ string segment = ribbon[ava.Index..nextGroup];
 var avaLabels = Regex.Matches(segment, "new PushButtonData\\(\"[^\"]+\",\\s*\"([^\"]+)\"")
     .Select(match => match.Groups[1].Value).ToArray();
 Check(avaLabels.SequenceEqual(["AVA-Vorlage verwalten", "Mengenermittlung"]),
-    "BGK/GAEB must contain exactly AVA-Vorlage verwalten and Mengenermittlung. Actual: " + string.Join(", ", avaLabels));
+    "LV/AVA must contain exactly AVA-Vorlage verwalten and Mengenermittlung. Actual: " + string.Join(", ", avaLabels));
 Check(!ribbon.Contains("GetBGKManagerDockablePaneID") && !ribbon.Contains("BGKManagerPaneProvider")
     && ribbon.Contains("GetMetadataDockablePaneID"), "The BGK pane must not be registered or managed; metadata docking must remain.");
 if (segment.Contains("BIMassist.Commands.AvaLvViewerCommand", StringComparison.Ordinal)
@@ -191,11 +191,11 @@ if (!segment.Contains("Image = GetImageSource(\"label_16px.png\")", StringCompar
     || !segment.Contains("BIMassist.Commands.AvaTemplateCommand", StringComparison.Ordinal)
     || !segment.Contains("BIMassist.Commands.AvaQuantityTakeoffCommand", StringComparison.Ordinal)
     || !segment.Contains("AVA-Vorlage verwalten", StringComparison.Ordinal))
-    throw new Exception("BGK/GAEB group must carry the former BGK icon while its commands remain icon-free.");
+    throw new Exception("LV/AVA group must carry the former BGK icon while its commands remain icon-free.");
 int takeoff = segment.IndexOf("new PushButtonData(\"AVA Mengenermittlung\", \"Mengenermittlung\"", StringComparison.Ordinal);
 int review = segment.IndexOf("new PushButtonData(\"AVA Mengenermittlung kontrollieren oder prüfen\"", StringComparison.Ordinal);
 if (takeoff < 0 || review >= 0)
-    throw new Exception("BGK/GAEB must expose one unified Mengenermittlung action instead of a separate X31 review button.");
+    throw new Exception("LV/AVA must expose one unified Mengenermittlung action instead of a separate X31 review button.");
 string reviewCommand = File.ReadAllText(Path.Combine(root, "Commands", "AvaX31ReviewCommand.cs"));
 string runHost = File.ReadAllText(Path.Combine(root, "Ava", "Revit", "AvaQuantityRunWindowHost.cs"));
 int activeProjectCheck = reviewCommand.IndexOf("!sourceDocument.Equals(activeDocument)", StringComparison.Ordinal);

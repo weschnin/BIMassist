@@ -134,7 +134,7 @@ internal static class Program
             try
             {
                 rescue.Start();
-                DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "00015", "Ungültige Nummer");
+                DriveEditor(() => Click(window, "Position hinzufügen…"), "00015", "Ungültige Nummer");
             }
             catch (InvalidOperationException ex) when (ex.Message.Contains("kept the supplement editor open"))
             {
@@ -145,11 +145,11 @@ internal static class Program
                 "A rejected submission must report failure and close the modal without the rescue timer");
             Check(TemplateJson.Serialize(editor.Document) == beforeSubmission, "Rejected submission should not change the template");
 
-            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0020", "Zusatz A");
+            DriveEditor(() => Click(window, "Position hinzufügen…"), "0020", "Zusatz A");
             var after = editor.Document.EffectiveLvEntries.Single(item => item.Text == "Zusatz A");
             Check(string.Join(",", editor.Document.EffectiveLvEntries.Select(p => p.Ordinal)) == "01.0010,01.0020,01.0030", "New supplement did not follow the exact source position");
             Row(tree, "category:title1").IsSelected = true;
-            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0005", "Zusatz B");
+            DriveEditor(() => Click(window, "Position hinzufügen…"), "0005", "Zusatz B");
             Check(editor.Document.EffectiveLvEntries[0].Text == "Zusatz B", "Direct title insertion did not precede the source positions");
             var addition = Row(tree, "item:" + after.Id);
             Check(addition.Header is TextBlock { FontWeight: var weight, Text: var label } && weight == FontWeights.Bold
@@ -158,28 +158,28 @@ internal static class Program
             DriveEditor(() => addition.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent }), "0025", "Zusatz geändert");
             Check(editor.Document.EffectiveLvEntries.Single(item => item.Id == after.Id).Description == "Langtext\n\nAbsatz 2", "Double-click edit lost stable identity or plain long text");
             Row(tree, "item:" + after.Id).IsSelected = true;
-            Click(window, "LV-Position nach unten");
+            Click(window, "↓");
             Check(editor.Document.EffectiveLvEntries.Last().Id == after.Id, "Move down could not move the supplement past the next source position");
-            Click(window, "LV-Position nach oben");
+            Click(window, "↑");
             Check(editor.Document.EffectiveLvEntries[2].Id == after.Id, "Move up did not restore the supplement placement");
             var mapping = TemplateJson.Copy(editor.Document.Mappings.Single());
             mapping.Positions.Add(new() { LvItemId = after.Id }); editor.UpsertMapping(mapping);
             string question = "";
             window.RemovalPrompt = prompt => { question = prompt; return false; };
-            Click(window, "LV-Position löschen…");
+            Click(window, "Position löschen…");
             Check(question.Contains("1 Leistungsposition") && editor.Document.Mappings.Single().Positions.Count == 2, "Cancellation did not disclose/preserve the exact mapping impact");
             window.RemovalPrompt = _ => true;
-            Click(window, "LV-Position löschen…");
+            Click(window, "Position löschen…");
             Check(editor.Document.Mappings.Single().Positions.Single().LvItemId == "second" && editor.Document.EffectiveLvEntries.All(entry => entry.Id != after.Id),
                 "Confirmed deletion did not remove exactly the supplement and its mapped position");
             Check(editor.Document.LvCatalog.Source == before.Source && editor.Document.LvCatalog.Entries.Select(item => item.Id).SequenceEqual(before.Entries.Select(item => item.Id)) && window.IsVisible,
                 "Supplement editing altered the source catalog or closed the parent");
 
             Row(tree, "item:second").IsSelected = true;
-            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0020", "Anker-Ergänzung");
+            DriveEditor(() => Click(window, "Position hinzufügen…"), "0020", "Anker-Ergänzung");
             var anchorSupplement = editor.Document.EffectiveLvEntries.Single(item => item.Text == "Anker-Ergänzung");
             Row(tree, "item:" + anchorSupplement.Id).IsSelected = true;
-            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0025", "Ergänzung danach");
+            DriveEditor(() => Click(window, "Position hinzufügen…"), "0025", "Ergänzung danach");
             var followingSupplement = editor.Document.LvSupplements?.SingleOrDefault(item => item.Text == "Ergänzung danach");
             Check(followingSupplement != null, "Adding a supplement after another supplement was rejected");
             var effectiveEntries = editor.Document.EffectiveLvEntries;
@@ -214,10 +214,10 @@ internal static class Program
             projectRow.IsSelected = true;
             Check(add.IsEnabled && projectRow.Header is TextBlock heading && heading.FontWeight == FontWeights.Bold,
                 "A project leaf must be visibly marked and open to position authoring");
-            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0010", "Im Projekttitel");
+            DriveEditor(() => Click(window, "Position hinzufügen…"), "0010", "Im Projekttitel");
             Row(tree, "category:empty-source").IsSelected = true;
             Check(add.IsEnabled, "Existing source leaf without a BoQBody must be actionable");
-            DriveEditor(() => Click(window, "LV-Position hinzufügen…"), "0010", "Im leeren Quelltitel");
+            DriveEditor(() => Click(window, "Position hinzufügen…"), "0010", "Im leeren Quelltitel");
             var reopened = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
             Check(reopened.LvProjectTitles?.Single().Id == title.Id && reopened.EffectiveLvEntries.Any(e => e.Ordinal == "03.0010")
                 && reopened.EffectiveLvEntries.Any(e => e.Ordinal == "02.0010") && reopened.LvCatalog.Source == before.Source,
@@ -792,7 +792,7 @@ internal static class Program
                     catch (Exception ex) { failure = ex; child.Close(); }
                 };
                 Row(tree, "item:second").IsSelected = true;
-                try { timer.Start(); Click(window, "LV-Position bearbeiten…"); }
+                try { timer.Start(); Click(window, "Position bearbeiten…"); }
                 finally { timer.Stop(); }
                 if (failure != null) throw failure;
                 Check(opened, "A selected master LV position must open a price editor.");
@@ -957,11 +957,17 @@ internal static class Program
 
     private static void Click(Window window, string label)
     {
-        var root = (DockPanel)window.Content;
-        var panels = root.Children.OfType<WrapPanel>().Concat(root.Children.OfType<TabControl>()
-            .SelectMany(tabs => tabs.Items.OfType<TabItem>()).SelectMany(tab => (tab.Content as DockPanel)?.Children.OfType<WrapPanel>() ?? []));
-        panels.SelectMany(panel => panel.Children.OfType<Button>()).Single(button => Equals(button.Content, label))
+        FindButtons((DependencyObject)window.Content).Single(button => Equals(button.Content, label))
             .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+        static IEnumerable<Button> FindButtons(DependencyObject parent)
+        {
+            foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+            {
+                if (child is Button button) yield return button;
+                foreach (var nested in FindButtons(child)) yield return nested;
+            }
+        }
     }
     private static T Field<T>(object target, string name) => (T)target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(target)!;
     private static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }

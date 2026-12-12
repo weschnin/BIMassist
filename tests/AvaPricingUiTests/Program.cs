@@ -44,6 +44,19 @@ internal static class Program
                 && footerText.Contains("Brutto-Betrag") && !footerText.Contains("Grundlage:"), "Footer has stale or missing labels: " + footerText);
             foreach (var amount in new[] { net!, vat!, gross! })
                 Check(Equals(amount.Foreground, window.FindResource("Brush.Error")), "Incomplete money amount must be red");
+            var labels = Descendants(window).OfType<TextBlock>().ToArray();
+            foreach (var (amount, label) in new[] { (net!, "Netto-Betrag:"), (vat!, "MwSt-Betrag:"), (gross!, "Brutto-Betrag:") })
+            {
+                var heading = labels.Single(text => text.Text == label);
+                var center = amount.TranslatePoint(new Point(0, amount.ActualHeight / 2), window).Y;
+                var labelCenter = heading.TranslatePoint(new Point(0, heading.ActualHeight / 2), window).Y;
+                Check(Math.Abs(center - labelCenter) <= 2, $"{label} and its amount are vertically misaligned: {labelCenter} vs {center}.");
+            }
+            var buttons = Descendants(window).OfType<Button>().Where(b => b.Content is string).ToArray();
+            Check(buttons.Length > 10 && buttons.All(b => Equals(b.BorderBrush, window.FindResource("Brush.Error"))),
+                "All Mengenermittlung action buttons must have a red outline in the active theme: "
+                + string.Join("; ", buttons.Where(b => !Equals(b.BorderBrush, window.FindResource("Brush.Error")))
+                    .Select(b => $"{b.Content}: {b.BorderBrush}")));
             Check(Descendants(window).OfType<TextBlock>().Any(block => block.Text.Contains("Teilsummen", StringComparison.Ordinal)),
                 "Missing prices must remain explained after the initial SetRun and filter-status refresh.");
             rate!.Text = "7,5"; Pump();

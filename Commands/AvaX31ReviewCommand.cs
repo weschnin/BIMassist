@@ -119,6 +119,9 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         private bool pendingReset;
         private IReadOnlySet<long>? pendingComputedIds;
         private bool pendingComputedOperation;
+        private UncomputedIsolationSelection? pendingUncomputedSelection;
+
+        private sealed record UncomputedIsolationSelection(ElementId ViewId, ElementId[] Ids);
 
         public X31ReviewWindow? Window { get; set; }
         public AvaQuantityRunWindow? RunWindow { get; set; }
@@ -359,16 +362,17 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     ReportIsolationStatus("Die aktive Projektansicht unterstützt keine elementbasierte Auswahl. Bitte eine gültige Modellansicht aktivieren.");
                     return;
                 }
-                // Snapshot while the view still has its user's temporary-hide state;
-                // resetting that mode first would silently include hidden elements.
-                var missingCandidates = selectMissing || isolateUncomputed
-                    ? X31ReviewViewCandidates.Find(document, uiDocument.ActiveView,
-                        isolateUncomputed ? AvaComputedElementStorage.Load(document) : includedIds)
+                // The legacy X31 difference respects the current temporary view. The
+                // persisted computed-ID complement instead needs the regular view scope:
+                // a prior temporary isolation may contain only computed elements.
+                var computedIds = isolateUncomputed ? AvaComputedElementStorage.Load(document).ToHashSet() : null;
+                var missingCandidates = selectMissing
+                    ? X31ReviewViewCandidates.Find(document, uiDocument.ActiveView, includedIds)
                     : Array.Empty<ElementId>();
                 // This window's Select action affects only selection, never the active
                 // view. Keep the existing reset policy for explicit isolation and the legacy X31 review.
                 var preserveView = quantityRun != null && !isolateRequest;
-                if (!preserveView)
+                if (!preserveView && !isolateUncomputed)
                 {
                     uiDocument.Selection.SetElementIds(Array.Empty<ElementId>());
                     if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)) return;
@@ -389,7 +393,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     else seeds.Add(id);
                 }
                 seeds = seeds.Distinct().ToList();
-                if (seeds.Count == 0)
+                if (!isolateUncomputed && seeds.Count == 0)
                 {
                     if (preserveView) uiDocument.Selection.SetElementIds(seeds);
                     ReportIsolationStatus(selectMissing || isolateUncomputed
@@ -416,7 +420,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     var element = document.GetElement(new ElementId(rawId));
                     return element is Group group ? group.GetMemberIds().Select(member => member.Value) : null;
                 }).Select(id => new ElementId(id)).ToList();
-                uiDocument.Selection.SetElementIds(seeds);
+                if (!isolateUncomputed) uiDocument.Selection.SetElementIds(seeds);
                 // Temporary view isolation changes view state and requires a transaction;
                 // selection alone remains outside it and the takeoff/export stays read-only.
                 var transaction = new Transaction(document, "AVA – X31 temporär isolieren");
@@ -437,11 +441,34 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                             throw new InvalidOperationException("Die Revit-Transaktion für die temporäre Isolation konnte nicht gestartet werden.");
                         var options = transaction.GetFailureHandlingOptions().SetForcedModalHandling(true);
                         transaction.SetFailureHandlingOptions(options);
-                        uiDocument.ActiveView.IsolateElementsTemporary(allIds);
+                        ElementId? uncomputedViewId = null;
+                        if (computedIds != null)
+                        {
+                            var view = uiDocument.ActiveView;
+                            const TemporaryViewMode mode = TemporaryViewMode.TemporaryHideIsolate;
+                            if (view.IsInTemporaryViewMode(mode))
+                            {
+                                view.DisableTemporaryViewMode(mode);
+                                document.Regenerate();
+                            }
+                            allIds.AddRange(X31ReviewViewCandidates.Find(document, view, computedIds));
+                            if (allIds.Count == 0)
+                            {
+                                if (transaction.RollBack() != TransactionStatus.RolledBack
+                                    || transaction.GetStatus() != TransactionStatus.RolledBack)
+                                    throw new InvalidOperationException("Die Rücknahme der temporären Ansicht ist nicht bestätigt.");
+                                ReportIsolationStatus("Keine noch nicht berechneten Modellkandidaten im Ansichts- und Zuschneidebereich gefunden. Die Ansicht bleibt unverändert.");
+                                return;
+                            }
+                            uncomputedViewId = view.Id;
+                            view.IsolateElementsTemporary(allIds);
+                        }
+                        else uiDocument.ActiveView.IsolateElementsTemporary(allIds);
                         var commitStatus = transaction.Commit();
                         if (commitStatus == TransactionStatus.Pending)
                         {
-                            RetainPendingIsolation(app, transaction, allIds.Count, null);
+                            RetainPendingIsolation(app, transaction, allIds.Count, null,
+                                uncomputedViewId == null ? null : new UncomputedIsolationSelection(uncomputedViewId, allIds.ToArray()));
                             retained = true;
                             ReportIsolationStatus("Revit verarbeitet die temporäre Isolation noch. Das Ergebnis ist nicht bestätigt; bitte Revit-Meldungen prüfen.");
                             return;
@@ -449,6 +476,15 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                         if (commitStatus != TransactionStatus.Committed)
                             throw new InvalidOperationException("Die temporäre Isolation konnte nicht in Revit übernommen werden.");
                         committed = true;
+                        if (isolateUncomputed)
+                        {
+                            try { uiDocument.Selection.SetElementIds(allIds); }
+                            catch (Exception ex)
+                            {
+                                ReportIsolationStatus($"{allIds.Count} Revit-Element(e) temporär isoliert; Auswahl nicht geändert: " + ex.Message);
+                                return;
+                            }
+                        }
                         ReportIsolationStatus($"{allIds.Count} Revit-Element(e) temporär isoliert.");
                     }
                     catch (Exception ex)
@@ -776,12 +812,14 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             }
         }
 
-        private void RetainPendingIsolation(UIApplication app, Transaction transaction, int count, string? failure)
+        private void RetainPendingIsolation(UIApplication app, Transaction transaction, int count, string? failure,
+            UncomputedIsolationSelection? uncomputedSelection = null)
         {
             pendingIsolationTransaction = transaction;
             pendingIsolationApplication = app;
             pendingIsolationCount = count;
             pendingIsolationFailure = failure;
+            pendingUncomputedSelection = uncomputedSelection;
             pendingIsolationStatusErrorReported = false;
             pendingIsolationFinalStatus = null;
         }
@@ -826,9 +864,12 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             var wasReset = pendingReset;
             var wasComputed = pendingComputedOperation;
             var savedComputedIds = pendingComputedIds;
+            var uncomputedSelection = pendingUncomputedSelection;
+            var app = pendingIsolationApplication;
             pendingReset = false;
             pendingComputedOperation = false;
             pendingComputedIds = null;
+            pendingUncomputedSelection = null;
             pendingIsolationFailure = null;
             pendingIsolationFinalStatus = null;
             pendingIsolationStatusErrorReported = false;
@@ -859,9 +900,34 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             else if (failure != null)
                 ReportIsolationStatus("Revit konnte die Isolation nicht ausführen: " + failure);
             else if (status == TransactionStatus.Committed)
-                ReportIsolationStatus($"{pendingIsolationCount} Revit-Element(e) temporär isoliert.");
+            {
+                if (uncomputedSelection != null) CompleteUncomputedIsolationSelection(app, uncomputedSelection);
+                else ReportIsolationStatus($"{pendingIsolationCount} Revit-Element(e) temporär isoliert.");
+            }
             else
                 ReportIsolationStatus("Die temporäre Isolation wurde von Revit nicht übernommen.");
+        }
+
+        private void CompleteUncomputedIsolationSelection(UIApplication? app, UncomputedIsolationSelection selection)
+        {
+            var committed = $"{selection.Ids.Length} Revit-Element(e) temporär isoliert";
+            try
+            {
+                var uiDocument = app?.ActiveUIDocument;
+                if (uiDocument?.Document is not { IsValidObject: true } activeDocument || !IsForDocument(activeDocument)
+                    || uiDocument.ActiveView?.Id.Equals(selection.ViewId) != true)
+                {
+                    ReportIsolationStatus(committed + "; Auswahl nicht geändert: Das ursprüngliche Projekt oder die ursprüngliche Ansicht ist nicht mehr aktiv.");
+                    return;
+                }
+                uiDocument.Selection.SetElementIds(selection.Ids);
+            }
+            catch (Exception ex)
+            {
+                ReportIsolationStatus(committed + "; Auswahl konnte nicht aktualisiert werden: " + ex.Message);
+                return;
+            }
+            ReportIsolationStatus(committed + ".");
         }
 
         private void TryUnsubscribeFromIdling()

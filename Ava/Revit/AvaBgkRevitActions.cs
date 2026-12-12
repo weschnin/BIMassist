@@ -15,6 +15,7 @@ internal sealed class AvaBgkRevitActions(AvaTemplateWindow editor)
     private BgkClearSelectionSession? clear;
     private BgkReferenceImportSession? reference;
     private AvaInvalidBgkIsolationSession? invalidIsolation;
+    private BgkAssignExternalEventHandler? assignment;
     private Window? prompt;
     private bool closed;
 
@@ -24,7 +25,7 @@ internal sealed class AvaBgkRevitActions(AvaTemplateWindow editor)
         Action<BgkRevitRequest> enqueue)
     {
         if (closed || !isCurrent()) return;
-        if (clear?.IsBusy == true || reference?.IsBusy == true || invalidIsolation?.IsBusy == true)
+        if (clear?.IsBusy == true || reference?.IsBusy == true || invalidIsolation?.IsBusy == true || assignment?.HasPendingProjectWrite == true)
         {
             Status("Die vorherige BGK-Modellaktion wird noch verarbeitet.");
             return;
@@ -69,13 +70,13 @@ internal sealed class AvaBgkRevitActions(AvaTemplateWindow editor)
                 break;
             case BgkRevitRequest.Assign assign:
                 var ids = uiDocument.Selection.GetElementIds().ToList();
-                var assignment = new BgkAssignExternalEventHandler { Report = Status, CanContinue = isCurrent };
+                assignment = new BgkAssignExternalEventHandler { Report = Status, CanContinue = isCurrent };
                 assignment.TrySetRequest(new BgkAssignRequest
                 {
                     Mode = AssignMode.ProjectSelection, TargetDocument = document, ElementIds = ids,
                     BgkKey = assign.Type.Key, BgkDescription = assign.Type.Description,
                     TypNummer = assign.Type.Number, Typbeschreibung = assign.Type.TypeDescription,
-                    FamilyAutoSave = settings.FamilyAutoSave
+                    AvaProjectTypeOnly = true
                 });
                 Status(ids.Count == 0 ? "Bitte Elemente im Modell auswählen und mit ENTER bestätigen …" : "BGK-Daten werden zugewiesen …");
                 assignment.Execute(application);
@@ -228,6 +229,7 @@ internal sealed class AvaBgkRevitActions(AvaTemplateWindow editor)
     internal void Close(bool inApiContext)
     {
         closed = true;
+        if (assignment != null) { assignment.Report = null; assignment.CanContinue = static () => false; assignment = null; }
         try { CancelPrompt(); }
         finally
         {
