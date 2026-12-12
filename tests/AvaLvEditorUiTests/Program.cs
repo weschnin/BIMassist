@@ -158,9 +158,9 @@ internal static class Program
             DriveEditor(() => addition.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent }), "0025", "Zusatz geändert");
             Check(editor.Document.EffectiveLvEntries.Single(item => item.Id == after.Id).Description == "Langtext\n\nAbsatz 2", "Double-click edit lost stable identity or plain long text");
             Row(tree, "item:" + after.Id).IsSelected = true;
-            Click(window, "↓");
+            ((Button)window.FindName("LvSupplementDown")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(editor.Document.EffectiveLvEntries.Last().Id == after.Id, "Move down could not move the supplement past the next source position");
-            Click(window, "↑");
+            ((Button)window.FindName("LvSupplementUp")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(editor.Document.EffectiveLvEntries[2].Id == after.Id, "Move up did not restore the supplement placement");
             var mapping = TemplateJson.Copy(editor.Document.Mappings.Single());
             mapping.Positions.Add(new() { LvItemId = after.Id }); editor.UpsertMapping(mapping);
@@ -439,6 +439,9 @@ internal static class Program
             var additions = window.FindName("LvExportSupplements") as Button;
             var complete = window.FindName("LvExportComplete") as Button;
             Check(additions is { IsEnabled: true } && complete is { IsEnabled: true }, "Missing enabled X82 catalog export buttons");
+            Check(Equals(additions!.Content, "LV Ergänzungen exportieren")
+                && Equals(complete!.Content, "Komplettes LV-Katalog exportieren"),
+                $"Wrong X82 catalog export captions: '{additions?.Content}' and '{complete?.Content}'.");
             string? path = null;
             bool canceled = false;
             window.LvCatalogExportPathSelector = only => canceled ? null : path ?? Path.Combine(dir, only ? "additions.x82" : "full.x82");

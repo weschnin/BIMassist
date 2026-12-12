@@ -100,7 +100,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         private bool isolate;
         private bool missingRequest;
         private bool readSelectionRequest;
-        private IReadOnlySet<long>? computedRequest;
+        private ComputedStatusRequest? computedRequest;
         private bool uncomputedIsolationRequest;
         private bool x31ExportRequest;
 
@@ -122,6 +122,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         private UncomputedIsolationSelection? pendingUncomputedSelection;
 
         private sealed record UncomputedIsolationSelection(ElementId ViewId, ElementId[] Ids);
+        private sealed record ComputedStatusRequest(AvaQuantityRun Run, IReadOnlySet<long> Ids, bool IsComputed);
 
         public X31ReviewWindow? Window { get; set; }
         public AvaQuantityRunWindow? RunWindow { get; set; }
@@ -161,10 +162,12 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             isolate = isolateRequest;
         }
 
-        public void SetComputedRequest(IEnumerable<string> elementIdTexts)
+        public void SetComputedRequest(IEnumerable<string> elementIdTexts, bool isComputed)
         {
             ArgumentNullException.ThrowIfNull(elementIdTexts);
             if (HasRequest) throw new InvalidOperationException("Eine Revit-Anforderung wartet bereits auf Ausführung.");
+            if (RunWindow == null || quantityRun == null)
+                throw new InvalidOperationException("Die Mengenermittlungsansicht oder der gespeicherte Lauf ist nicht verfügbar.");
             var ids = new HashSet<long>();
             foreach (var text in elementIdTexts)
             {
@@ -173,7 +176,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 ids.Add(id);
             }
             if (ids.Count == 0) throw new InvalidOperationException("Der Mengenermittlungslauf enthält keine ElementIDs.");
-            computedRequest = ids;
+            computedRequest = new ComputedStatusRequest(quantityRun, ids, isComputed);
         }
 
         public void SetUncomputedIsolationRequest()
@@ -268,7 +271,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             {
                 if (pendingIsolationTransaction != null)
                 {
-                    ReportIsolationStatus("Revit verarbeitet noch die vorherige temporäre Isolation. Bitte warten Sie auf das Ergebnis.");
+                    ReportIsolationStatus("Revit verarbeitet noch die vorherige Anforderung. Bitte warten Sie auf das Ergebnis.");
                     return;
                 }
                 if (pendingIsolationApplication != null)
@@ -310,6 +313,12 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 }
                 if (saveComputed != null)
                 {
+                    if (RunWindow == null) return;
+                    if (!ReferenceEquals(quantityRun, saveComputed.Run) || !saveComputed.Ids.All(includedIds.Contains))
+                    {
+                        ReportIsolationStatus("Der Mengenermittlungslauf hat sich geändert oder enthält nicht alle angeforderten ElementIDs. Bitte erneut versuchen.");
+                        return;
+                    }
                     SaveComputedElementIds(app, activeDocument, saveComputed);
                     return;
                 }
@@ -536,6 +545,8 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             {
                 ReportIsolationStatus(openTemplate
                     ? "Die AVA-Vorlage konnte nicht geöffnet werden: " + ex.Message
+                    : saveComputed != null
+                    ? "Der Berechnungsstatus konnte nicht bestätigt werden: " + ex.Message
                     : exportExcel != null
                     ? "Der Excel-Export ist fehlgeschlagen: " + ex.Message
                     : recalculate
@@ -548,11 +559,13 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             }
         }
 
-        private void SaveComputedElementIds(UIApplication app, Document document, IReadOnlySet<long> additions)
+        private void SaveComputedElementIds(UIApplication app, Document document, ComputedStatusRequest request)
         {
             if (document.IsReadOnly) throw new InvalidOperationException("Das aktive Revit-Projekt ist schreibgeschützt.");
-            var combined = AvaComputedElementStorage.Load(document).Concat(additions).ToHashSet();
-            var transaction = new Transaction(document, "AVA – berechnete ElementIDs speichern");
+            var combined = AvaComputedElementStorage.Load(document).ToHashSet();
+            if (request.IsComputed) combined.UnionWith(request.Ids);
+            else combined.ExceptWith(request.Ids);
+            var transaction = new Transaction(document, "AVA – Berechnungsstatus speichern");
             var retained = false;
             var subscribed = false;
             var committed = false;
@@ -581,7 +594,8 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 if (!readback.SetEquals(combined))
                     throw new InvalidOperationException("Die Rückleseprüfung der gespeicherten ElementIDs ist fehlgeschlagen.");
                 RunWindow?.SetComputedElementIds(readback);
-                ReportIsolationStatus($"{additions.Count} ElementID(s) dieses Tabellensatzes wurden im aktiven Revit-Projekt gespeichert; insgesamt {readback.Count} ElementID(s) sind als berechnet markiert.");
+                var state = request.IsComputed ? "als berechnet markiert" : "nicht mehr als berechnet markiert";
+                ReportIsolationStatus($"{request.Ids.Count} ElementID(s) {state}; insgesamt {readback.Count} ElementID(s) im Projekt als berechnet markiert.");
             }
             catch (Exception ex)
             {

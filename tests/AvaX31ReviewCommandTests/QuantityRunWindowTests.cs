@@ -206,7 +206,10 @@ internal static class QuantityRunWindowTests
             var grid = Grid(window);
             var result = grid.Columns.Single(column => column.SortMemberPath == "Result");
             var id = grid.Columns.Single(column => column.SortMemberPath == "RevitElementIdNumber");
-            Check(result.DisplayIndex == 0 && result.Width.Value == 177 && id.Visibility == Visibility.Collapsed,
+            var formulaValues = grid.Columns.Single(column => column.SortMemberPath == "FormulaWithValues");
+            var unit = grid.Columns.Single(column => column.SortMemberPath == "Unit");
+            Check(formulaValues.DisplayIndex == 0 && result.DisplayIndex == 1 && unit.DisplayIndex == 2
+                && result.Width.Value == 177 && id.Visibility == Visibility.Collapsed,
                 $"Restore must apply stable column keys, visibility, display order, and widths ({result.DisplayIndex}, {result.Width.Value}, {id.Visibility}).");
             captured = Capture(window);
             Check(captured.Sorts.SequenceEqual(custom.Sorts) && captured.Grouping == custom.Grouping && captured.VisibleOnly,
@@ -317,9 +320,11 @@ internal static class QuantityRunWindowTests
             Check(toolbars[0].Children.OfType<Button>().Take(3).Select(button => button.Content?.ToString())
                 .SequenceEqual(["Neu berechnen", "Selektieren", "Isolieren"]),
                 "The calculation/model row must start with recalculation, selection and isolation.");
-            Check(toolbars[1].Children.OfType<Button>().Select(button => button.Content?.ToString())
-                .SequenceEqual(["Filter zurücksetzen", "X31 exportieren", "X82 exportieren", "Excel exportieren", "X31 Viewer", "X82 Viewer"]),
-                "Row two must put the table filter next to the file exports and independent viewers.");
+            Check(toolbars[0].Children.OfType<Button>().Last().Content?.ToString() == "Filter zurücksetzen"
+                && toolbars[1].Children.OfType<Button>().Select(button => button.Content?.ToString())
+                    .SequenceEqual(["Alle Datensätze als berechnet markieren", "Alle Datensätze als berechnet demarkieren",
+                        "X31 exportieren", "X82 exportieren", "Excel exportieren", "X31 Viewer", "X82 Viewer"]),
+                "Model and filter actions stay in the first row; bulk status, exports and viewers are grouped in the second.");
             Check(missing == null, "Initialization must not post missing actions.");
             Button(window, "Fehlende selektieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Check(missing == false, "Missing select must post false without any row selection.");
@@ -366,8 +371,9 @@ internal static class QuantityRunWindowTests
             var groupingValue = grid.Columns.Single(column => column.SortMemberPath == "GroupingValue");
             result.Visibility = id.Visibility = groupingValue.Visibility = Visibility.Visible;
             groupingValue.DisplayIndex = 0;
-            result.DisplayIndex = 1;
-            id.DisplayIndex = 2;
+            grid.Columns.Single(column => column.SortMemberPath == "FormulaWithValues").DisplayIndex = 1;
+            window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            id.DisplayIndex = 4;
             result.Width = 185;
             Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Check(exported != null && exported.Columns.Select(column => column.Key).SequenceEqual(

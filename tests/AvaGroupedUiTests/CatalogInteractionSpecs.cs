@@ -18,7 +18,9 @@ internal static class CatalogInteractionSpecs
         NewBgkIsCommittedAndRevealedThroughActiveFilter();
         CatalogTypesAreSortedAfterAdding();
         LvActionsUsePlainNames();
-        TemplateToolbarCaptionsAndRedButtons();
+        TemplateButtonStylesReserveRedForDestructiveActions();
+        MappingMoveButtonsUseAccessibleArrows();
+        OnlyBgkCatalogSourceRowIsRemoved();
         LvPriceLabelsDistinguishMissingFromZero();
         DuplicateMappingIsRevealed();
         SavedScrollSnapshotRestoresBothOffsets();
@@ -127,8 +129,12 @@ internal static class CatalogInteractionSpecs
         finally { w.Close(); }
     }
 
-    private static void TemplateToolbarCaptionsAndRedButtons()
+    private static void TemplateButtonStylesReserveRedForDestructiveActions()
     {
+        var remainingDangerActions = new HashSet<string>
+        {
+            "BGK / Typ entfernen…", "BGK-Daten löschen", "Titel löschen…", "Position löschen…", "Ausgewählte entfernen"
+        };
         var w = Window(Fixture());
         try
         {
@@ -138,10 +144,90 @@ internal static class CatalogInteractionSpecs
                 && buttons.Any(b => Equals(b.Content, "AVA-Vorlage exportieren…"))
                 && !buttons.Any(b => b.Content?.ToString()?.StartsWith("JSON ") == true),
                 "Portable template controls must use AVA labels rather than the internal JSON format.");
-            Check(buttons.Length >= 6 && buttons.All(b => Equals(b.BorderBrush, w.FindResource("Brush.Error"))),
-                "All AVA-template action buttons must have a red outline in the active theme: "
-                + string.Join("; ", buttons.Where(b => !Equals(b.BorderBrush, w.FindResource("Brush.Error")))
-                    .Select(b => $"{b.Content}: {b.BorderBrush}")));
+            var primaryStyle = w.FindResource("PrimaryButton");
+            var dangerStyle = w.FindResource("DangerButton");
+            var accent = w.FindResource("Brush.Accent");
+            var error = w.FindResource("Brush.Error");
+            var seen = new HashSet<Button>();
+            var tabs = Tabs(w);
+            for (int i = 0; i < tabs.Items.Count; i++)
+            {
+                tabs.SelectedIndex = i; Pump(w);
+                foreach (var button in Visual<Button>(w).Where(b => b.Content is string && seen.Add(b)))
+                {
+                    var caption = (string)button.Content;
+                    bool destructive = remainingDangerActions.Remove(caption);
+                    var expectedBorder = destructive ? error
+                        : button.IsEnabled ? accent : w.FindResource("Brush.Border");
+                    Check(ReferenceEquals(button.Style, destructive ? dangerStyle : primaryStyle)
+                        && Equals(button.BorderBrush, expectedBorder),
+                        $"'{caption}' must use the {(destructive ? "danger" : "primary")} style and palette.");
+                    Check(destructive ? button.ReadLocalValue(FrameworkElement.StyleProperty) != DependencyProperty.UnsetValue
+                        : button.ReadLocalValue(FrameworkElement.StyleProperty) == DependencyProperty.UnsetValue,
+                        $"'{caption}' must use {(destructive ? "an explicit" : "the implicit")} button style.");
+                }
+            }
+            Check(remainingDangerActions.Count == 0, "Destructive actions missing: " + string.Join(", ", remainingDangerActions));
+        }
+        finally { w.Close(); }
+    }
+
+    private static void MappingMoveButtonsUseAccessibleArrows()
+    {
+        var w = Window(Fixture());
+        try
+        {
+            w.Show(); Tabs(w).SelectedIndex = 4; Pump(w);
+            foreach (var (name, glyph, actionName) in new[]
+            {
+                ("MoveMappingUp", "↑", "Zuordnung nach oben"),
+                ("MoveMappingDown", "↓", "Zuordnung nach unten")
+            })
+            {
+                var button = (Button)w.FindName(name);
+                Check(button.IsVisible && Equals(button.Content, glyph), $"{name} must show the '{glyph}' arrow.");
+                var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(button);
+                Check(peer.GetName() == actionName && Equals(button.ToolTip, actionName),
+                    $"{name} must expose '{actionName}' as its accessible name and tooltip.");
+            }
+        }
+        finally { w.Close(); }
+    }
+
+    private static void OnlyBgkCatalogSourceRowIsRemoved()
+    {
+        var fixture = Fixture();
+        var bgkStamp = new SourceStamp("bgk-fixture.xml", "BGK XML", new string('A', 64));
+        fixture.BgkCatalog = fixture.BgkCatalog with { Source = bgkStamp };
+        fixture.LvCatalog = fixture.LvCatalog with { Source = new("lv-fixture.x82", "GAEB", new string('B', 64)) };
+        fixture.ParameterCatalog = fixture.ParameterCatalog with { Source = new("parameter-fixture.txt", "Revit TXT", new string('C', 64)) };
+        var w = Window(fixture);
+        try
+        {
+            w.Width = w.MinWidth; w.Height = w.MinHeight;
+            w.Show(); Pump(w);
+            var tabs = Tabs(w);
+            Check(Visual<TextBlock>(w).Any(text => text.Text.StartsWith("Profil-ID: ", StringComparison.Ordinal))
+                && Visual<Button>(w).Any(button => Equals(button.Content, "BGK-Identifikationsquelle bearbeiten…"))
+                && Visual<Button>(w).Any(button => Equals(button.Content, "Typnummer-Identifikationsquelle bearbeiten…")),
+                "Profile identity and identification sources must stay visible.");
+
+            tabs.SelectedIndex = 1; Pump(w);
+            Check(!Visual<TextBlock>(w).Any(text => text.Text.Contains("BGK-Quelle", StringComparison.Ordinal)
+                || text.Text.Contains(bgkStamp.FileName, StringComparison.Ordinal)), "The BGK catalog source row must not be visible.");
+            Check(w.FindName("CatalogTree") is TreeView { ActualHeight: > 100 }, "BGK catalog must retain a usable minimum-size viewport.");
+            Check(Field<TemplateEditor>(w, "editor").Document.BgkCatalog.Source == bgkStamp,
+                "Removing the display row must not remove the persisted source stamp.");
+
+            foreach (var (index, label, fileName) in new[]
+            {
+                (2, "LV-Quelle:", "lv-fixture.x82"), (3, "Parameter-Quelle:", "parameter-fixture.txt")
+            })
+            {
+                tabs.SelectedIndex = index; Pump(w);
+                Check(Visual<TextBlock>(w).Any(text => text.Text.StartsWith(label, StringComparison.Ordinal)
+                    && text.Text.Contains(fileName, StringComparison.Ordinal)), $"The {label} source row must stay visible.");
+            }
         }
         finally { w.Close(); }
     }

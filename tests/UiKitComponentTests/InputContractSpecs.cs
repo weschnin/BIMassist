@@ -193,9 +193,13 @@ public static class InputContractSpecs
             }
             button.IsEnabled = false;
             Flush(window);
-            Check(ColorOf(button.Foreground) == ResourceColor(window, "Brush.TextDisabled"), $"{theme}/{key}: disabled control foreground");
-            Check(ColorOf(RenderedText(button).Foreground) == ResourceColor(window, "Brush.TextDisabled"), $"{theme}/{key}: actual disabled label foreground");
+            var disabledForeground = ResourceColor(window, key == "PrimaryButton" ? "Brush.TextPrimary" : "Brush.TextDisabled");
+            Check(ColorOf(button.Foreground) == disabledForeground, $"{theme}/{key}: disabled control foreground");
+            Check(ColorOf(RenderedText(button).Foreground) == disabledForeground, $"{theme}/{key}: actual disabled label uses accessible disabled foreground");
             Check(Opaque(EffectiveOpacity(RenderedText(button))), $"{theme}/{key}: disabled label is not opacity-attenuated again");
+            if (key == "PrimaryButton")
+                Check(Contrast(ColorOf(RenderedText(button).Foreground), ColorOf(chrome.Background)) >= 4.5,
+                    $"{theme}: disabled blue action text must retain readable contrast on its actual rendered background.");
             if (key == "DangerButton") SetHover(button, false);
         }
     }

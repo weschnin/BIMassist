@@ -25,7 +25,6 @@ public sealed class AvaTemplateWindow : Window
     private readonly W.TextBlock identity = EditorUi.Text("");
     private readonly W.TextBlock bgkSource = EditorUi.Text("");
     private readonly W.TextBlock typeSource = EditorUi.Text("");
-    private readonly W.TextBlock bgkSourceInfo = EditorUi.Text("");
     private readonly W.TextBlock lvSourceInfo = EditorUi.Text("");
     private readonly W.TextBlock parameterSourceInfo = EditorUi.Text("");
     private readonly W.TextBlock activeTemplatePath = EditorUi.Text("");
@@ -111,7 +110,7 @@ public sealed class AvaTemplateWindow : Window
     public AvaTemplateWindow(AvaWorkspace workspace, IReadOnlyList<string> manualUnitChoices)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
-        Resources[typeof(W.Button)] = FindResource("DangerButton");
+        Resources[typeof(W.Button)] = FindResource("PrimaryButton");
         this.workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         this.manualUnitChoices = manualUnitChoices ?? throw new ArgumentNullException(nameof(manualUnitChoices));
         childEditors = new(this);
@@ -264,13 +263,25 @@ public sealed class AvaTemplateWindow : Window
             return button;
         }
     }
+    private static W.Button TemplateButton(string caption, Action action, bool destructive)
+    {
+        var button = EditorUi.Button(caption, action);
+        if (destructive) button.SetResourceReference(StyleProperty, "DangerButton");
+        return button;
+    }
+
+    private static void SetGlyphActionName(W.Button button, string actionName)
+    {
+        button.ToolTip = actionName;
+        System.Windows.Automation.AutomationProperties.SetName(button, actionName);
+    }
+
     private UIElement CatalogTab(string kind)
     {
         var panel = new W.DockPanel { Margin = new Thickness(12) };
         var buttons = new W.WrapPanel(); W.DockPanel.SetDock(buttons, W.Dock.Top); panel.Children.Add(buttons);
         var search = kind switch { "bgk" => bgkCatalogSearch, "lv" => lvCatalogSearch, _ => parameterCatalogSearch };
-        var sourceInfo = kind switch { "bgk" => bgkSourceInfo, "lv" => lvSourceInfo, _ => parameterSourceInfo };
-        var sourceLabel = kind switch { "bgk" => "BGK-Quelle", "lv" => "LV-Quelle", _ => "Parameter-Quelle" };
+
         W.WrapPanel? lvFiles = null;
         W.DockPanel Group(string name, string label, W.WrapPanel content)
         {
@@ -293,7 +304,7 @@ public sealed class AvaTemplateWindow : Window
         {
             buttons.Children.Add(EditorUi.Button("BGK hinzufügen…", AddBgkEntry));
             buttons.Children.Add(EditorUi.Button("BGK bearbeiten…", EditSelectedBgk));
-            buttons.Children.Add(EditorUi.Button("BGK / Typ entfernen…", RemoveSelectedBgk));
+            buttons.Children.Add(TemplateButton("BGK / Typ entfernen…", RemoveSelectedBgk, destructive: true));
             bgkMappingButton = EditorUi.Button("Zuordnung erstellen/bearbeiten…", EditMappingForSelectedBgkType);
             bgkMappingButton.Name = "BgkCatalogMappingButton";
             RegisterName(bgkMappingButton.Name, bgkMappingButton);
@@ -301,16 +312,16 @@ public sealed class AvaTemplateWindow : Window
             buttons.Children.Add(bgkMappingButton);
             bgkCatalogTree.SelectedItemChanged += (_, _) => UpdateBgkMappingButton();
             var modelActions = new W.WrapPanel(); W.DockPanel.SetDock(modelActions, W.Dock.Top); panel.Children.Add(modelActions);
-            void AddModelAction(string name, string label, string tip, Action run)
+            void AddModelAction(string name, string label, string tip, Action run, bool destructive = false)
             {
-                var button = EditorUi.Button(label, run);
+                var button = TemplateButton(label, run, destructive);
                 button.Name = name; button.ToolTip = tip; button.IsEnabled = false;
                 RegisterName(name, button); bgkRevitButtons.Add(button); modelActions.Children.Add(button);
             }
             AddModelAction("ApplyBgkToSelection", "BGK zuweisen", "Weist den ausgewählten BGK-Typ am Revit-Elementtyp zu. Die Änderung wirkt auf alle Instanzen des Typs.",
                 () => PostSelectedBgk(type => new BgkRevitRequest.Assign(type)));
             AddModelAction("ClearBgkFromSelection", "BGK-Daten löschen", "Leert nach Bestätigung die BGK-Typwerte der Revit-Auswahl; der Katalog bleibt unverändert.",
-                () => PostBgk(new BgkRevitRequest.Clear()));
+                () => PostBgk(new BgkRevitRequest.Clear()), destructive: true);
             AddModelAction("ImportBgkFromReference", "BGK aus Referenzprojekt übernehmen", "Gleicht Revit-Typwerte ab; der Katalog bleibt unverändert.",
                 () => PostBgk(new BgkRevitRequest.ChooseReference()));
             AddModelAction("SelectInvalidBgk", "Elemente ohne gültige BGK auswählen", "Wählt sichtbare Modellelemente ohne gültige BGK-/Typdaten aus; ändert weder Modell noch Sichtbarkeit.",
@@ -330,24 +341,20 @@ public sealed class AvaTemplateWindow : Window
             var positionActions = new W.WrapPanel();
             actions.Children.Add(Group("LvActionsTitles", "LV-Titel", titleActions));
             actions.Children.Add(Group("LvActionsPositions", "LV-Positionen", positionActions));
-            void AddAction(W.WrapPanel group, string name, string label, Action action, string? actionName = null)
+            void AddAction(W.WrapPanel group, string name, string label, Action action, string? actionName = null, bool destructive = false)
             {
-                var button = EditorUi.Button(label, action); button.Name = name; button.IsEnabled = false;
-                if (actionName != null)
-                {
-                    button.ToolTip = actionName;
-                    System.Windows.Automation.AutomationProperties.SetName(button, actionName);
-                }
+                var button = TemplateButton(label, action, destructive); button.Name = name; button.IsEnabled = false;
+                if (actionName != null) SetGlyphActionName(button, actionName);
                 RegisterName(name, button); group.Children.Add(button);
             }
             AddAction(titleActions, "LvTitleAdd", "Titel hinzufügen…", AddLvProjectTitle);
             AddAction(titleActions, "LvTitleEdit", "Titel bearbeiten…", EditLvProjectTitle);
-            AddAction(titleActions, "LvTitleRemove", "Titel löschen…", RemoveLvProjectTitle);
+            AddAction(titleActions, "LvTitleRemove", "Titel löschen…", RemoveLvProjectTitle, destructive: true);
             AddAction(positionActions, "LvSupplementAdd", "Position hinzufügen…", AddLvSupplement);
             AddAction(positionActions, "LvSupplementEdit", "Position bearbeiten…", EditSelectedLvPosition);
             AddAction(positionActions, "LvSupplementUp", "↑", () => MoveLvSupplement(-1), "LV-Position nach oben");
             AddAction(positionActions, "LvSupplementDown", "↓", () => MoveLvSupplement(1), "LV-Position nach unten");
-            AddAction(positionActions, "LvSupplementRemove", "Position löschen…", RemoveLvSupplement);
+            AddAction(positionActions, "LvSupplementRemove", "Position löschen…", RemoveLvSupplement, destructive: true);
             void AddExport(string name, string label, bool supplementsOnly)
             {
                 var button = EditorUi.Button(label, () => ExportLvCatalog(supplementsOnly));
@@ -356,21 +363,27 @@ public sealed class AvaTemplateWindow : Window
                 RegisterName(name, button);
                 lvFiles!.Children.Add(button);
             }
-            AddExport("LvExportSupplements", "Nur LV-Ergänzungen als X82…", true);
-            AddExport("LvExportComplete", "Vollständigen LV-Katalog als X82…", false);
+            AddExport("LvExportSupplements", "LV Ergänzungen exportieren", true);
+            AddExport("LvExportComplete", "Komplettes LV-Katalog exportieren", false);
             lvCatalogTree.SelectedItemChanged += (_, _) => { if (!refreshingLvCatalogTree) UpdateLvSupplementActions(); };
         }
-        sourceInfo.Margin = new Thickness(4);
-        W.DockPanel.SetDock(sourceInfo, W.Dock.Top); panel.Children.Add(sourceInfo);
-        var divider = new W.Separator { Margin = new Thickness(0, 2, 0, 2) };
-        W.DockPanel.SetDock(divider, W.Dock.Top); panel.Children.Add(divider);
-        var searchLabel = EditorUi.Text(sourceLabel + " durchsuchen");
+        if (kind != "bgk")
+        {
+            var sourceInfo = kind == "lv" ? lvSourceInfo : parameterSourceInfo;
+            sourceInfo.Margin = new Thickness(4);
+            W.DockPanel.SetDock(sourceInfo, W.Dock.Top); panel.Children.Add(sourceInfo);
+            var divider = new W.Separator { Margin = new Thickness(0, 2, 0, 2) };
+            W.DockPanel.SetDock(divider, W.Dock.Top); panel.Children.Add(divider);
+        }
+        var searchLabel = EditorUi.Text(kind switch
+        {
+            "bgk" => "BGK durchsuchen", "lv" => "LV durchsuchen", _ => "Parameter-Quelle durchsuchen"
+        });
         // Keep hierarchical catalog search and expansion controls together to preserve
         // usable tree height when the BGK model-action toolbar wraps at minimum width.
         var catalogSearchRow = kind is "lv" or "bgk" ? new W.DockPanel { Margin = new Thickness(0, 0, 0, 5) } : null;
         if (catalogSearchRow != null)
         {
-            searchLabel.Text = kind == "lv" ? "LV durchsuchen" : "BGK durchsuchen";
             searchLabel.Margin = new Thickness(0, 0, 8, 0);
             searchLabel.VerticalAlignment = VerticalAlignment.Center;
             W.DockPanel.SetDock(catalogSearchRow, W.Dock.Top); panel.Children.Add(catalogSearchRow);
@@ -697,11 +710,15 @@ public sealed class AvaTemplateWindow : Window
         buttons.Children.Add(EditorUi.Button("Ausgewählte bearbeiten…", () => EditMapping(true)));
         buttons.Children.Add(EditorUi.Button("Leistungsposition hinzufügen…", () => EditPosition(false)));
         buttons.Children.Add(EditorUi.Button("Zuordnung duplizieren", () => EditorUi.Guard(this, DuplicateSelectedMapping)));
-        buttons.Children.Add(EditorUi.Button("Ausgewählte entfernen", () => EditorUi.Guard(this, RemoveSelectedMapping)));
-        var moveUp = EditorUi.Button("Nach oben", () => MoveSelectedMapping(-1));
-        moveUp.Name = "MoveMappingUp"; RegisterName(moveUp.Name, moveUp); buttons.Children.Add(moveUp);
-        var moveDown = EditorUi.Button("Nach unten", () => MoveSelectedMapping(1));
-        moveDown.Name = "MoveMappingDown"; RegisterName(moveDown.Name, moveDown); buttons.Children.Add(moveDown);
+        buttons.Children.Add(TemplateButton("Ausgewählte entfernen", () => EditorUi.Guard(this, RemoveSelectedMapping), destructive: true));
+        void AddMove(string name, string glyph, string actionName, int offset)
+        {
+            var button = EditorUi.Button(glyph, () => MoveSelectedMapping(offset));
+            SetGlyphActionName(button, actionName);
+            button.Name = name; RegisterName(name, button); buttons.Children.Add(button);
+        }
+        AddMove("MoveMappingUp", "↑", "Zuordnung nach oben", -1);
+        AddMove("MoveMappingDown", "↓", "Zuordnung nach unten", 1);
 
         var mappingExpandButtons = new W.WrapPanel();
         W.DockPanel.SetDock(mappingExpandButtons, W.Dock.Top); panel.Children.Add(mappingExpandButtons);
@@ -1269,7 +1286,6 @@ public sealed class AvaTemplateWindow : Window
             string Describe<T>(string label, Catalog<T> c) => c.Source.Format == "BIMassist manuell bearbeitet"
                 ? $"{label}: {c.Entries.Count} Einträge | manuell bearbeitet aus {c.Source.FileName} | kein gültiger Hash für die ursprüngliche Quelldatei"
                 : $"{label}: {c.Entries.Count} Einträge | {c.Source.FileName} | {c.Source.Format}\nSHA-256: {c.Source.Sha256}";
-            bgkSourceInfo.Text = Describe("BGK-Quelle", editor.Document.BgkCatalog);
             lvSourceInfo.Text = Describe("LV-Quelle", editor.Document.LvCatalog);
             parameterSourceInfo.Text = Describe("Parameter-Quelle", editor.Document.ParameterCatalog);
             activeTemplatePath.Text = "Aktive AVA-Vorlage: " + (editor.FilePath ?? "noch nicht gespeichert");

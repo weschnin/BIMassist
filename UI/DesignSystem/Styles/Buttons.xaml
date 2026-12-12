@@ -45,8 +45,19 @@
     <Setter Property="Foreground" Value="{DynamicResource Brush.TextOnAccent}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
     <Style.Triggers>
-      <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource Brush.AccentHover}"/></Trigger>
-      <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="{DynamicResource Brush.AccentPressed}"/></Trigger>
+      <MultiTrigger>
+        <MultiTrigger.Conditions><Condition Property="IsEnabled" Value="True"/><Condition Property="IsMouseOver" Value="True"/></MultiTrigger.Conditions>
+        <Setter Property="Background" Value="{DynamicResource Brush.AccentHover}"/>
+      </MultiTrigger>
+      <MultiTrigger>
+        <MultiTrigger.Conditions><Condition Property="IsEnabled" Value="True"/><Condition Property="IsPressed" Value="True"/></MultiTrigger.Conditions>
+        <Setter Property="Background" Value="{DynamicResource Brush.AccentPressed}"/>
+      </MultiTrigger>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Background" Value="{DynamicResource Brush.SurfaceElevated}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+      </Trigger>
     </Style.Triggers>
   </Style>
   <Style x:Key="SecondaryButton" TargetType="Button" BasedOn="{StaticResource Ui.Button}">

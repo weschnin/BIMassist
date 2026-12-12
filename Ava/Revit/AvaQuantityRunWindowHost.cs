@@ -30,7 +30,9 @@ internal static class AvaQuantityRunWindowHost
         if (IsShuttingDown) return;
         if (currentWindow != null && currentHandler?.IsForDocument(document) == true)
         {
+            var computedIds = AvaComputedElementStorage.Load(document);
             currentHandler.UpdateRun(run);
+            currentWindow.SetComputedElementIds(computedIds);
             currentWindow.SetRun(run);
             currentWindow.Activate();
             return;
@@ -75,7 +77,7 @@ internal static class AvaQuantityRunWindowHost
                 openX31Viewer: () => fileViewers?.OpenX31(),
                 openX82Viewer: () => fileViewers?.OpenX82(),
                 openTemplate: () => Post(handler.SetTemplateRequest),
-                postMarkComputed: ids => Post(() => handler.SetComputedRequest(ids)),
+                postSetComputed: (ids, isComputed) => Post(() => handler.SetComputedRequest(ids, isComputed)),
                 initiallyComputedElementIds: computedIds,
                 postUncomputedIsolation: () => Post(handler.SetUncomputedIsolationRequest));
             fileViewers = new AvaFileViewerSession(window, window.ShowStatus,

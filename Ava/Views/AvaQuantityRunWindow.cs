@@ -3,9 +3,11 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Brushes = System.Windows.Media.Brushes;
@@ -24,6 +26,8 @@ internal sealed class AvaQuantityRunWindow : Window
 
 
     private const string ResultFormat = "0.###";
+    private const string ComputedHelp = "Der Status wird pro Revit-ElementID gespeichert. Alle Zeilen mit derselben ElementID teilen diesen Status. "
+        + "Bei einer ausgewählten Zeile gilt die Änderung für alle ausgewählten Zeilen, sonst nur für die angeklickte Zeile.";
     private readonly ObservableCollection<RunRow> rows = [];
     private readonly ICollectionView rowsView;
     private readonly Action<IReadOnlyList<string>, bool> postSelection;
@@ -31,6 +35,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly Action postX82;
     private readonly Action<GroupingParameterOption?> postGrouping;
     private readonly Action<bool> postRecalculate;
+    private readonly Action<IReadOnlyList<string>, bool>? postSetComputed;
     private readonly TextBlock status;
     private readonly TextBlock financialTotals;
     private readonly TextBlock financialWarning;
@@ -40,6 +45,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly TextBox vatPercent;
     private readonly QuantityGrid grid;
     private readonly DataGridTextColumn descriptionColumn;
+    private readonly DataGridColumn[] quantityColumns;
     private readonly ContextMenu cellMenu = new();
     private readonly Dictionary<DataGridColumn, HashSet<object>> columnFilters = [];
     private readonly Style filteredHeaderStyle;
@@ -58,6 +64,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private AvaTemplate? currentTemplate;
     private HashSet<long> computedElementIds = [];
     private DispatcherOperation? repairColumnOrder;
+    private DataGridColumn? quantityDragAnchor;
     private readonly List<(DependencyPropertyDescriptor Descriptor, DataGridColumn Column, EventHandler Handler)> columnObservers = [];
     private readonly HashSet<DataGridColumn> manuallySizedColumns = [];
 
@@ -68,13 +75,14 @@ internal sealed class AvaQuantityRunWindow : Window
         AvaQuantityViewSettings? settings = null, Action<AvaQuantityViewSettings>? postSettings = null,
         Action<bool>? postMissing = null, Action<AvaQuantityTable>? postExcel = null,
         Action? openX31Viewer = null, Action? openX82Viewer = null, Action? openTemplate = null,
-        Action? postReadSelection = null, Action<IReadOnlyList<string>>? postMarkComputed = null,
+        Action? postReadSelection = null, Action<IReadOnlyList<string>, bool>? postSetComputed = null,
         IReadOnlySet<long>? initiallyComputedElementIds = null, Action? postUncomputedIsolation = null)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
-        Resources[typeof(Button)] = FindResource("DangerButton");
+        Resources[typeof(Button)] = FindResource("PrimaryButton");
         this.actionsEnabled = actionsEnabled;
         this.postSettings = postSettings;
+        this.postSetComputed = selectionActionsEnabled ? postSetComputed : null;
         if (initiallyComputedElementIds != null) computedElementIds = initiallyComputedElementIds.ToHashSet();
         initialGrouping = settings?.Grouping;
         this.groupingOptions = groupingOptions;
@@ -136,50 +144,47 @@ internal sealed class AvaQuantityRunWindow : Window
         runOptions.Children.Add(visibleOnly);
         heading.Children.Add(runOptions);
 
-        var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true), 100);
-        var selectButton = Button("Selektieren", () => ApplySelection(false), 80);
-        var isolateButton = Button("Isolieren", () => ApplySelection(true), 70);
-        var markSelectionButton = Button("Revit-Auswahl markieren", () => postReadSelection?.Invoke(), 150);
+        var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true));
+        var selectButton = Button("Selektieren", () => ApplySelection(false));
+        var isolateButton = Button("Isolieren", () => ApplySelection(true));
+        var markSelectionButton = Button("Revit-Auswahl markieren", () => postReadSelection?.Invoke());
         markSelectionButton.IsEnabled = selectionActionsEnabled && postReadSelection != null;
         markSelectionButton.ToolTip = "Markiert alle passenden, nicht ausgefilterten Zeilen. Die Revit-Auswahl und -Ansicht bleiben unverändert.";
-        var x31Button = Button("X31 exportieren", this.postX31, 120);
+        var x31Button = Button("X31 exportieren", this.postX31);
         x31Button.ToolTip = "Die X31-Bemerkung enthält die unveränderte Revit-ElementID (maximal neun Ziffern).";
-        var x82Button = Button("X82 exportieren", this.postX82, 120);
+        var x82Button = Button("X82 exportieren", this.postX82);
         x82Button.ToolTip = "Ermittelte LV-Positionen und Mengen als X82 ohne eingebettetes Aufmaß exportieren.";
-        var selectMissing = Button("Fehlende selektieren", () => postMissing?.Invoke(false), 120);
-        var isolateMissing = Button("Fehlende isolieren", () => postMissing?.Invoke(true), 110);
+        var selectMissing = Button("Fehlende selektieren", () => postMissing?.Invoke(false));
+        var isolateMissing = Button("Fehlende isolieren", () => postMissing?.Invoke(true));
         selectMissing.ToolTip = missingExplanation;
         isolateMissing.ToolTip = missingExplanation;
         selectMissing.IsEnabled = selectionActionsEnabled && postMissing != null;
         isolateMissing.IsEnabled = selectionActionsEnabled && postMissing != null;
-        var markComputedButton = Button("Datensätze sind berechnet", () =>
-        {
-            if (postMarkComputed == null) return;
-            var ids = rows.Select(row => row.RevitElementId).Where(id => long.TryParse(id,
-                    NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
-                .Distinct(StringComparer.Ordinal).ToArray();
-            if (ids.Length == 0) { ShowStatus("Der Mengenermittlungslauf enthält keine gültigen Revit-ElementIDs."); return; }
-            postMarkComputed(ids);
-        }, 170);
-        markComputedButton.IsEnabled = selectionActionsEnabled && postMarkComputed != null;
-        markComputedButton.ToolTip = "Markiert alle ElementIDs dieses Mengenermittlungslaufs im aktiven Revit-Projekt. Einzelne Tabellenzeilen werden nicht separat markiert.";
-        var isolateUncomputedButton = Button("Noch nicht berechnete Elemente isolieren", () => postUncomputedIsolation?.Invoke(), 220);
-        isolateUncomputedButton.Padding = new Thickness(5, 2, 5, 2);
+        var markComputedButton = Button("Alle Datensätze als berechnet markieren", () => ApplyComputed(rows, true));
+        var unmarkComputedButton = Button("Alle Datensätze als berechnet demarkieren", () => ApplyComputed(rows, false));
+        markComputedButton.IsEnabled = unmarkComputedButton.IsEnabled = this.postSetComputed != null;
+        markComputedButton.ToolTip = unmarkComputedButton.ToolTip =
+            "Gilt für alle ElementIDs des aktuellen Mengenermittlungslaufs, auch für ausgefilterte Zeilen.";
+        var isolateUncomputedButton = Button("Noch nicht berechnete Elemente isolieren", () => postUncomputedIsolation?.Invoke());
         isolateUncomputedButton.IsEnabled = selectionActionsEnabled && postUncomputedIsolation != null;
         isolateUncomputedButton.ToolTip = "Isoliert physische Modellkandidaten im aktiven Ansichtsbereich, deren ElementID im Projekt noch nicht als berechnet markiert ist.";
         toolbar.Children.Add(recalculateButton);
+        toolbar.Children.Add(ToolbarDivider());
         toolbar.Children.Add(selectButton);
         toolbar.Children.Add(isolateButton);
         toolbar.Children.Add(markSelectionButton);
+        toolbar.Children.Add(ToolbarDivider());
         toolbar.Children.Add(selectMissing);
         toolbar.Children.Add(isolateMissing);
-        toolbar.Children.Add(markComputedButton);
         toolbar.Children.Add(isolateUncomputedButton);
-        clearFiltersButton = Button("Filter zurücksetzen", ClearFilters, 120);
+        clearFiltersButton = Button("Filter zurücksetzen", ClearFilters);
         clearFiltersButton.IsEnabled = false;
+        toolbar.Children.Add(ToolbarDivider());
+        toolbar.Children.Add(clearFiltersButton);
         var files = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-        files.Children.Add(clearFiltersButton);
-        files.Children.Add(ToolbarLabel("Exportieren:"));
+        files.Children.Add(markComputedButton);
+        files.Children.Add(unmarkComputedButton);
+        files.Children.Add(ToolbarDivider());
         files.Children.Add(x31Button);
         files.Children.Add(x82Button);
         var excelButton = Button("Excel exportieren", () =>
@@ -188,7 +193,7 @@ internal sealed class AvaQuantityRunWindow : Window
             if (table.Columns.Count == 0) { ShowStatus("Keine sichtbaren Spalten für den Excel-Export. Spaltenauswahl per Rechtsklick in die Tabelle öffnen."); return; }
             if (table.Rows.Count == 0) { ShowStatus("Keine Datensätze für den Excel-Export vorhanden."); return; }
             postExcel?.Invoke(table);
-        }, 120);
+        });
         excelButton.IsEnabled = postExcel != null;
         files.Children.Add(excelButton);
         if (!actionsEnabled)
@@ -206,9 +211,9 @@ internal sealed class AvaQuantityRunWindow : Window
         }
         Grid.SetRow(toolbar, 1);
         layout.Children.Add(toolbar);
-        files.Children.Add(ToolbarLabel("Öffnen:"));
-        var x31Viewer = Button("X31 Viewer", () => openX31Viewer?.Invoke(), 90);
-        var x82Viewer = Button("X82 Viewer", () => openX82Viewer?.Invoke(), 90);
+        files.Children.Add(ToolbarDivider());
+        var x31Viewer = Button("X31 Viewer", () => openX31Viewer?.Invoke());
+        var x82Viewer = Button("X82 Viewer", () => openX82Viewer?.Invoke());
         x31Viewer.IsEnabled = openX31Viewer != null;
         x82Viewer.IsEnabled = openX82Viewer != null;
         x31Viewer.ToolTip = "X31-Datei ohne Modellprüfung öffnen; keine Zeilenauswahl erforderlich.";
@@ -216,7 +221,7 @@ internal sealed class AvaQuantityRunWindow : Window
         files.Children.Add(x31Viewer);
         files.Children.Add(x82Viewer);
         if (openTemplate != null)
-            files.Children.Add(Button("AVA-Vorlage öffnen", openTemplate, 125));
+            files.Children.Add(Button("AVA-Vorlage öffnen", openTemplate));
         Grid.SetRow(files, 2);
         layout.Children.Add(files);
 
@@ -238,12 +243,11 @@ internal sealed class AvaQuantityRunWindow : Window
         };
         AddColumn("OZ", nameof(RunRow.Ordinal), 100);
         AddColumn("Kurztext", nameof(RunRow.Kurztext), 220);
-        AddColumn("Einheit", nameof(RunRow.Unit), 75);
         AddColumn("Revit-ElementID", nameof(RunRow.RevitElementId), 130);
         AddColumn("Formel mit Parametern", nameof(RunRow.FormulaWithParameters), 260);
-        AddColumn("Formel mit Werten", nameof(RunRow.FormulaWithValues), 280);
-        AddColumn("Ergebnis", nameof(RunRow.Result), 100);
-        grid.Columns.Add(new DataGridCheckBoxColumn
+        quantityColumns = [AddColumn("Formel mit Werten", nameof(RunRow.FormulaWithValues), 280),
+            AddColumn("Ergebnis", nameof(RunRow.Result), 100), AddColumn("Einheit", nameof(RunRow.Unit), 75)];
+        grid.Columns.Add(new ComputedColumn(SnapshotComputedTargets, ApplyComputed, this.postSetComputed != null)
         {
             Header = "Berechnet", SortMemberPath = nameof(RunRow.IsComputed),
             Binding = new Binding(nameof(RunRow.IsComputed)) { Mode = BindingMode.OneWay },
@@ -346,6 +350,12 @@ internal sealed class AvaQuantityRunWindow : Window
             }
         }
         grid.ColumnDisplayIndexChanged += (_, _) => OnColumnOrderChanged();
+        grid.ColumnReordered += (_, args) =>
+        {
+            if (!quantityColumns.Contains(args.Column)) return;
+            quantityDragAnchor = args.Column;
+            OnColumnOrderChanged();
+        };
         ((INotifyCollectionChanged)rowsView.SortDescriptions).CollectionChanged += (_, _) => SettingsChanged();
         visibleOnly.Checked += (_, _) => SettingsChanged();
         visibleOnly.Unchecked += (_, _) => SettingsChanged();
@@ -520,24 +530,42 @@ internal sealed class AvaQuantityRunWindow : Window
     private static double DisplayWidth(DataGridColumn column) => column.Width.IsAbsolute ? column.Width.Value
         : double.IsFinite(column.ActualWidth) && column.ActualWidth > 0 ? column.ActualWidth : 100;
 
-    private IEnumerable<DataGridColumn> ColumnsInPresentationOrder() => grid.Columns
-        .Where(column => column is not MandatoryColumn).OrderBy(column => column.DisplayIndex)
-        .Concat(grid.Columns.OfType<MandatoryColumn>());
+    private IEnumerable<DataGridColumn> ColumnsInPresentationOrder() =>
+        NormalizeColumnOrder(grid.Columns.OrderBy(column => column.DisplayIndex), quantityDragAnchor);
+
+    private IEnumerable<DataGridColumn> NormalizeColumnOrder(IEnumerable<DataGridColumn> order, DataGridColumn? quantityAnchor = null)
+    {
+        // Keep the relative order of unrelated columns; move only the quantities and mandatory tail.
+        quantityAnchor ??= quantityColumns[0];
+        foreach (var column in order)
+        {
+            if (column == quantityAnchor)
+            {
+                foreach (var quantityColumn in quantityColumns) yield return quantityColumn;
+            }
+            else if (column is not MandatoryColumn && !quantityColumns.Contains(column)) yield return column;
+        }
+        foreach (var column in grid.Columns.OfType<MandatoryColumn>()) yield return column;
+    }
+
+    private static void ApplyColumnOrder(DataGridColumn[] order)
+    {
+        for (var index = 0; index < order.Length; index++)
+            if (order[index].DisplayIndex != index) order[index].DisplayIndex = index;
+    }
 
     private void OnColumnOrderChanged()
     {
         if (suppressSettings || repairColumnOrder != null) return;
-        // A movable column can be dragged past a non-draggable column. WPF is still
-        // updating display indices inside this event; repair and capture once it returns.
+        // A drag can split the quantities or pass the mandatory tail. WPF is still updating
+        // display indices inside this event; repair and capture once it returns.
         repairColumnOrder = Dispatcher.InvokeAsync(() =>
         {
             try
             {
-                if (ColumnsInPresentationOrder().Where((column, index) => column.DisplayIndex != index).Any())
-                    foreach (var column in grid.Columns.OfType<MandatoryColumn>())
-                        column.DisplayIndex = grid.Columns.Count - 1;
+                ApplyColumnOrder(ColumnsInPresentationOrder().ToArray());
             }
-            finally { repairColumnOrder = null; }
+            finally { quantityDragAnchor = null; repairColumnOrder = null; }
             SettingsChanged();
         }, DispatcherPriority.Render);
     }
@@ -692,9 +720,11 @@ internal sealed class AvaQuantityRunWindow : Window
             if (setting.ManuallySized) manuallySizedColumns.Add(column);
             if (column is not MandatoryColumn) order.Add(column);
         }
+        // Older/partial layouts may have saved only Result or Unit. Keep that saved position
+        // as the anchor if the formula column did not have a saved position of its own.
+        var quantityAnchor = order.Contains(quantityColumns[0]) ? quantityColumns[0] : order.FirstOrDefault(quantityColumns.Contains);
         order.AddRange(grid.Columns.Where(column => column is not MandatoryColumn && !restored.Contains(ColumnKey(column.SortMemberPath))));
-        order.AddRange(grid.Columns.OfType<MandatoryColumn>());
-        for (var index = 0; index < order.Count; index++) order[index].DisplayIndex = index;
+        ApplyColumnOrder(NormalizeColumnOrder(order, quantityAnchor).ToArray());
         rowsView.SortDescriptions.Clear();
         foreach (var sort in settings.Sorts)
         {
@@ -767,9 +797,39 @@ internal sealed class AvaQuantityRunWindow : Window
     internal void SetComputedElementIds(IReadOnlyCollection<long> elementIds)
     {
         computedElementIds = elementIds.ToHashSet();
+        var changed = false;
         foreach (var row in rows)
-            row.SetComputed(row.RevitElementIdNumber is { } id && computedElementIds.Contains(id));
+        {
+            var value = row.RevitElementIdNumber is { } id && computedElementIds.Contains(id);
+            changed |= row.IsComputed != value;
+            row.SetComputed(value);
+        }
+        if (!changed) return;
+        var filtered = columnFilters.Keys.Any(column => column.SortMemberPath == nameof(RunRow.IsComputed));
+        if (filtered || rowsView.SortDescriptions.Any(sort => sort.PropertyName == nameof(RunRow.IsComputed)))
+        {
+            var selection = grid.SelectedItems.OfType<RunRow>().ToHashSet();
+            rowsView.Refresh();
+            grid.ReplaceSelectedRows(rowsView.Cast<RunRow>().Where(selection.Contains));
+            if (filtered) UpdateFilterStatus();
+        }
     }
+
+    private RunRow[] SnapshotComputedTargets(RunRow clicked) => grid.SelectedItems.Contains(clicked)
+        ? grid.SelectedItems.OfType<RunRow>().ToArray() : [clicked];
+
+    private void ApplyComputed(IEnumerable<RunRow> targets, bool computed)
+    {
+        if (postSetComputed == null) return;
+        var ids = targets.Select(row => (Id: row.RevitElementIdNumber, Text: row.RevitElementId))
+            .Where(item => item.Id.HasValue && item.Id.Value > 0 && IsCanonicalPositiveElementId(item.Text))
+            .DistinctBy(item => item.Id).Select(item => item.Text).ToArray();
+        if (ids.Length == 0) { ShowStatus("Die Datensätze enthalten keine gültigen Revit-ElementIDs."); return; }
+        postSetComputed(ids, computed);
+    }
+
+    private static bool IsCanonicalPositiveElementId(string text) =>
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0;
 
     // Display and snapshot the original ID text; sort and match using the full 64-bit value.
     private static string ColumnKey(string sortProperty) => sortProperty == nameof(RunRow.RevitElementIdNumber)
@@ -796,6 +856,20 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private sealed class QuantityGrid : DataGrid
     {
+        protected override void OnPreviewKeyDown(KeyEventArgs e)
+        {
+            // Arrow-key navigation focuses the cell, not its checkbox. A focused checkbox
+            // already handles Space through ButtonBase; leave that path untouched.
+            if (e.Key == Key.Space && Keyboard.Modifiers == ModifierKeys.None
+                && e.OriginalSource is DataGridCell { Content: ComputedCheckBox { IsEnabled: true } check })
+            {
+                e.Handled = true;
+                if (!e.IsRepeat) check.ToggleFromCell();
+                return;
+            }
+            base.OnPreviewKeyDown(e);
+        }
+
         internal void ReplaceSelectedRows(IEnumerable<RunRow> selected)
         {
             BeginUpdateSelectedItems();
@@ -808,17 +882,83 @@ internal sealed class AvaQuantityRunWindow : Window
         }
     }
 
-    private static Button Button(string text, Action click, double width)
+    private sealed class ComputedColumn(Func<RunRow, RunRow[]> snapshot, Action<IEnumerable<RunRow>, bool> request,
+        bool canEdit) : DataGridCheckBoxColumn
     {
-        var button = new Button { Content = text, MinWidth = width, MinHeight = 30, Margin = new Thickness(0, 0, 6, 0), Padding = new Thickness(8, 2, 8, 2) };
+        protected override FrameworkElement GenerateElement(DataGridCell cell, object dataItem)
+        {
+            var check = new ComputedCheckBox(snapshot, request)
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = ComputedHelp
+            };
+            check.SetResourceReference(StyleProperty, "Ui.CheckBox");
+            AutomationProperties.SetName(check, "Berechnet");
+            AutomationProperties.SetHelpText(check, ComputedHelp);
+            ToolTipService.SetShowOnDisabled(check, true);
+            check.SetBinding(ToggleButton.IsCheckedProperty, Binding);
+            if (canEdit) check.SetBinding(IsEnabledProperty, new Binding(nameof(RunRow.HasValidElementId)) { Mode = BindingMode.OneWay });
+            else check.IsEnabled = false;
+            return check;
+        }
+
+        protected override FrameworkElement GenerateEditingElement(DataGridCell cell, object dataItem) => GenerateElement(cell, dataItem);
+    }
+
+    private sealed class ComputedCheckBox(Func<RunRow, RunRow[]> snapshot, Action<IEnumerable<RunRow>, bool> request) : CheckBox
+    {
+        private (RunRow Row, RunRow[] Targets)? mouseDown;
+        private bool releasingMouse;
+
+        protected override void OnPreviewMouseLeftButtonDown(MouseButtonEventArgs e)
+        {
+            // Snapshot before ButtonBase moves focus and before the DataGrid changes selection.
+            mouseDown = DataContext is RunRow row ? (row, snapshot(row)) : null;
+            base.OnPreviewMouseLeftButtonDown(e);
+        }
+
+        protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+        {
+            releasingMouse = true;
+            try { base.OnMouseLeftButtonUp(e); }
+            finally { releasingMouse = false; mouseDown = null; }
+        }
+
+        protected override void OnLostMouseCapture(MouseEventArgs e)
+        {
+            base.OnLostMouseCapture(e);
+            if (!releasingMouse) mouseDown = null;
+        }
+
+        internal void ToggleFromCell() => OnToggle();
+
+        protected override void OnToggle()
+        {
+            if (!IsEnabled || !IsLoaded || DataContext is not RunRow row) return;
+            // Mouse release from a recycled row must never act on the replacement row.
+            if (releasingMouse)
+            {
+                if (mouseDown is { } down && ReferenceEquals(down.Row, row)) request(down.Targets, !row.IsComputed);
+            }
+            else request(snapshot(row), !row.IsComputed);
+            // Do not call base: only host readback changes IsChecked, even on rejected writes.
+        }
+    }
+
+    private static Button Button(string text, Action click)
+    {
+        var button = new Button { Content = text, MinHeight = 30, Margin = new Thickness(0, 0, 4, 0), Padding = new Thickness(5, 2, 5, 2) };
         button.Click += (_, _) => click();
         return button;
     }
 
-    private static TextBlock ToolbarLabel(string text) => new()
+    private static Border ToolbarDivider()
     {
-        Text = text, Margin = new Thickness(8, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center
-    };
+        var divider = new Border { Width = 1, Margin = new Thickness(3, 5, 7, 5), Focusable = false };
+        divider.SetResourceReference(Border.BackgroundProperty, "Brush.Border");
+        return divider;
+    }
 
     private sealed record GroupingChoice(string DisplayName, GroupingParameterOption? Option, string GroupingProperty);
 
@@ -847,6 +987,7 @@ internal sealed class AvaQuantityRunWindow : Window
         public string RevitElementId => record.RevitElementId;
         public long? RevitElementIdNumber => long.TryParse(record.RevitElementId, NumberStyles.AllowLeadingSign,
             CultureInfo.InvariantCulture, out var id) ? id : null;
+        public bool HasValidElementId => IsCanonicalPositiveElementId(RevitElementId);
         public string FormulaWithParameters => AvaQuantityDisplay.FormulaWithParameters(record.FormulaWithParameters);
         public string FormulaWithValues => AvaQuantityDisplay.FormulaWithValues(record.FormulaWithValues);
 
