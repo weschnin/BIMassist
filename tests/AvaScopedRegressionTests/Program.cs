@@ -24,6 +24,7 @@ internal static class OverlapDiagnosticsTests
         Console.WriteLine("PASS overlap identifies both rules without blocking multiple services");
         TestDiscreteContradictions();
         TestDuplicateClassification();
+        TestDuplicateDiagnosticExplainsConditions();
     }
 
     private static void TestDuplicateClassification()
@@ -49,6 +50,36 @@ internal static class OverlapDiagnosticsTests
         Check(Overlaps(t).Single().Message.Contains("Mögliche Überlappung", StringComparison.Ordinal),
             "Only potentially overlapping conditions must not be called identical");
         Console.WriteLine("PASS duplicate classification ignores row IDs/order, preserves data and quantities, reports OZ");
+    }
+
+    private static void TestDuplicateDiagnosticExplainsConditions()
+    {
+        var t = Fixture();
+        var a = Rule("one",
+            new RuleCondition { Source = new() { Kind = ParameterKind.ByName, Name = "AVA_EinhaeuptigeSchalung", Spec = "YESNO", Scope = ParameterScope.Instance },
+                Operator = ConditionOperator.Equal, Operand = OperandKind.Boolean, Boolean = true },
+            new RuleCondition { Source = new() { Kind = ParameterKind.ByName, Name = "Breite", Spec = "LENGTH", Scope = ParameterScope.Type },
+                Operator = ConditionOperator.Greater, Operand = OperandKind.Numeric, Number = 0.4m, Unit = "m" },
+            new RuleCondition { Source = new() { Kind = ParameterKind.ByName, Name = "Breite", Spec = "LENGTH", Scope = ParameterScope.Type },
+                Operator = ConditionOperator.LessOrEqual, Operand = OperandKind.Numeric, Number = 0.6m, Unit = "m" },
+            new RuleCondition { Source = new() { Kind = ParameterKind.ByName, Name = "AVA_Bauteilhoehe", Spec = "LENGTH", Scope = ParameterScope.Instance },
+                Operator = ConditionOperator.LessOrEqual, Operand = OperandKind.Numeric, Number = 3m, Unit = "m" });
+        var b = TemplateJson.Copy(a); b.Id = Guid.NewGuid(); b.Positions[0].Id = Guid.NewGuid();
+        foreach (var condition in b.Conditions) condition.Id = Guid.NewGuid();
+        t.Mappings = [a, b];
+
+        string message = Overlaps(t).Single().Message;
+        Check(message.Contains("Bedingungen (beide Regeln):", StringComparison.Ordinal),
+            "Duplicate diagnostics must expose a readable summary of the actual conditions");
+        foreach (var condition in new[]
+        {
+            "AVA_EinhaeuptigeSchalung (Instanz) = Ja",
+            "Breite (Typ) > 0,4 m",
+            "Breite (Typ) ≤ 0,6 m",
+            "AVA_Bauteilhoehe (Instanz) ≤ 3 m"
+        })
+            Check(message.Contains(condition, StringComparison.Ordinal), "Missing condition explanation: " + condition);
+        Console.WriteLine("PASS duplicate-rule warnings explain the exact human-readable condition set");
     }
 
     private static RuleCondition Discrete(string spec, ConditionOperator op, string value,

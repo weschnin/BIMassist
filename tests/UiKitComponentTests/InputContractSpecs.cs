@@ -181,6 +181,14 @@ public static class InputContractSpecs
             window.Content = button;
             Flush(window);
             var chrome = Part<Border>(button, "Chrome");
+            if (key == "OutlineButton")
+            {
+                Check(Equals(button.Background, Brushes.Transparent), $"{theme}: blue outline action is not accent-filled");
+                Check(ColorOf(button.BorderBrush) == ResourceColor(window, "Brush.Accent"), $"{theme}: blue outline action uses accent border");
+                Check(ColorOf(RenderedText(button).Foreground) == ResourceColor(window, "Brush.TextAccent"), $"{theme}: blue outline action uses accent text");
+                Check(Contrast(ColorOf(RenderedText(button).Foreground), ResourceColor(window, "Brush.Surface")) >= 4.5,
+                    $"{theme}: blue outline action text is readable on its actual surface");
+            }
             if (key == "DangerButton")
             {
                 Check(ColorOf(RenderedText(button).Foreground) == ResourceColor(window, "Brush.Error"), $"{theme}: actual danger label uses error color at rest");
@@ -193,13 +201,18 @@ public static class InputContractSpecs
             }
             button.IsEnabled = false;
             Flush(window);
-            var disabledForeground = ResourceColor(window, key == "PrimaryButton" ? "Brush.TextPrimary" : "Brush.TextDisabled");
+            bool accentAction = key is "PrimaryButton" or "OutlineButton";
+            var disabledForeground = ResourceColor(window, accentAction ? "Brush.TextPrimary" : "Brush.TextDisabled");
             Check(ColorOf(button.Foreground) == disabledForeground, $"{theme}/{key}: disabled control foreground");
             Check(ColorOf(RenderedText(button).Foreground) == disabledForeground, $"{theme}/{key}: actual disabled label uses accessible disabled foreground");
             Check(Opaque(EffectiveOpacity(RenderedText(button))), $"{theme}/{key}: disabled label is not opacity-attenuated again");
-            if (key == "PrimaryButton")
+            if (accentAction)
+            {
+                Check(ColorOf(chrome.Background) == ResourceColor(window, "Brush.SurfaceElevated"), $"{theme}/{key}: disabled action has neutral rendered surface");
+                Check(ColorOf(chrome.BorderBrush) == ResourceColor(window, "Brush.Border"), $"{theme}/{key}: disabled action has neutral border");
                 Check(Contrast(ColorOf(RenderedText(button).Foreground), ColorOf(chrome.Background)) >= 4.5,
-                    $"{theme}: disabled blue action text must retain readable contrast on its actual rendered background.");
+                    $"{theme}: disabled action text must retain readable contrast on its actual rendered background.");
+            }
             if (key == "DangerButton") SetHover(button, false);
         }
     }

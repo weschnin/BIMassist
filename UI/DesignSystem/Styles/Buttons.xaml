@@ -69,6 +69,13 @@
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="Foreground" Value="{DynamicResource Brush.TextAccent}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+    <Style.Triggers>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Background" Value="{DynamicResource Brush.SurfaceElevated}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+      </Trigger>
+    </Style.Triggers>
   </Style>
   <Style x:Key="GhostButton" TargetType="Button" BasedOn="{StaticResource Ui.Button}">
     <Setter Property="Background" Value="Transparent"/>

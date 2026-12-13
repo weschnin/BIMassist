@@ -38,6 +38,14 @@ if (preflight < 0 || deferred < 0 || preflight >= deferred)
     throw new Exception("Slab shape boundary preflight must run before the deferred floor creation callback.");
 Console.WriteLine("PASS: slab shape preflight is wired before the floor creation callback");
 
+var separationSource = File.ReadAllText(Path.Combine(root.FullName, "Core", "CompoundLayerSeparation.cs"));
+int floorEndCap = separationSource.IndexOf("if (sourceType is FloorType)", StringComparison.Ordinal);
+int noEndCap = separationSource.IndexOf("single.EndCap = EndCapCondition.NoEndCap", StringComparison.Ordinal);
+int setStructure = separationSource.IndexOf("type.SetCompoundStructure(single)", StringComparison.Ordinal);
+if (floorEndCap < 0 || noEndCap < floorEndCap || setStructure < noEndCap)
+    throw new Exception("Single-layer floor types must set the required NoEndCap condition before SetCompoundStructure.");
+Console.WriteLine("PASS: single-layer floor types use the required NoEndCap condition");
+
 // Outer loop and hole deliberately have the same winding. Classification uses only XY.
 const double tolerance = 1e-6;
 Edge[] profile = [.. Loop(new(0, 0), new(12, 0), new(12, 12), new(0, 12)),

@@ -19,6 +19,7 @@ internal static class CatalogInteractionSpecs
         CatalogTypesAreSortedAfterAdding();
         LvActionsUsePlainNames();
         TemplateButtonStylesReserveRedForDestructiveActions();
+        ValidationMessageColumnHasFullTextTooltip();
         MappingMoveButtonsUseAccessibleArrows();
         OnlyBgkCatalogSourceRowIsRemoved();
         LvPriceLabelsDistinguishMissingFromZero();
@@ -144,7 +145,7 @@ internal static class CatalogInteractionSpecs
                 && buttons.Any(b => Equals(b.Content, "AVA-Vorlage exportieren…"))
                 && !buttons.Any(b => b.Content?.ToString()?.StartsWith("JSON ") == true),
                 "Portable template controls must use AVA labels rather than the internal JSON format.");
-            var primaryStyle = w.FindResource("PrimaryButton");
+            var outlineStyle = w.FindResource("OutlineButton");
             var dangerStyle = w.FindResource("DangerButton");
             var accent = w.FindResource("Brush.Accent");
             var error = w.FindResource("Brush.Error");
@@ -159,15 +160,31 @@ internal static class CatalogInteractionSpecs
                     bool destructive = remainingDangerActions.Remove(caption);
                     var expectedBorder = destructive ? error
                         : button.IsEnabled ? accent : w.FindResource("Brush.Border");
-                    Check(ReferenceEquals(button.Style, destructive ? dangerStyle : primaryStyle)
+                    Check(ReferenceEquals(button.Style, destructive ? dangerStyle : outlineStyle)
                         && Equals(button.BorderBrush, expectedBorder),
-                        $"'{caption}' must use the {(destructive ? "danger" : "primary")} style and palette.");
+                        $"'{caption}' must use the {(destructive ? "danger" : "blue outline")} style and palette.");
                     Check(destructive ? button.ReadLocalValue(FrameworkElement.StyleProperty) != DependencyProperty.UnsetValue
                         : button.ReadLocalValue(FrameworkElement.StyleProperty) == DependencyProperty.UnsetValue,
                         $"'{caption}' must use {(destructive ? "an explicit" : "the implicit")} button style.");
                 }
             }
             Check(remainingDangerActions.Count == 0, "Destructive actions missing: " + string.Join(", ", remainingDangerActions));
+        }
+        finally { w.Close(); }
+    }
+
+    private static void ValidationMessageColumnHasFullTextTooltip()
+    {
+        var w = Window(Fixture());
+        try
+        {
+            w.Show(); Tabs(w).SelectedIndex = 6; Pump(w);
+            var column = Visual<DataGrid>(w).SelectMany(grid => grid.Columns.OfType<DataGridTextColumn>())
+                .SingleOrDefault(candidate => Equals(candidate.Header, "Diagnose"));
+            var tooltip = column?.ElementStyle?.Setters.OfType<Setter>()
+                .SingleOrDefault(setter => setter.Property == ToolTipService.ToolTipProperty);
+            Check(tooltip?.Value is System.Windows.Data.Binding binding && binding.Path?.Path == "Message",
+                "Validation diagnosis cells must expose the complete message in a tooltip when the grid clips it.");
         }
         finally { w.Close(); }
     }

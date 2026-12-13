@@ -79,7 +79,7 @@ internal sealed class AvaQuantityRunWindow : Window
         IReadOnlySet<long>? initiallyComputedElementIds = null, Action? postUncomputedIsolation = null)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
-        Resources[typeof(Button)] = FindResource("PrimaryButton");
+        Resources[typeof(Button)] = FindResource("OutlineButton");
         this.actionsEnabled = actionsEnabled;
         this.postSettings = postSettings;
         this.postSetComputed = selectionActionsEnabled ? postSetComputed : null;

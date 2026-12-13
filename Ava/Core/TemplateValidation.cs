@@ -239,10 +239,14 @@ public static class TemplateValidator
                             : PositionSignature(leftRule) == PositionSignature(rightRule)
                                 ? "Identische Bedingungen und Positionen (einschließlich Mengenvorschriften)"
                                 : "Identische Bedingungen; unterschiedliche Positionen oder Mengenvorschriften";
+                        string conditionDetails = sameConditions
+                            ? $"Bedingungen (beide Regeln): {DescribeConditions(leftRule.Conditions)}"
+                            : $"Bedingungen der ersten Regel: {DescribeConditions(leftRule.Conditions)}; der zweiten: {DescribeConditions(rightRule.Conditions)}";
                         string Positions(MappingRule rule) => string.Join(", ", rule.Positions.Select(p =>
                             lvById[p.LvItemId].FirstOrDefault() is { } lv ? $"OZ {lv.Ordinal} [LV-ID {p.LvItemId}]" : $"LV-ID {p.LvItemId}"));
                         Warn("MULTIPLE_RULES", group.Key.ToString(),
                             $"Regeln {leftRule.Id} und {rightRule.Id}: {relationship}. " +
+                            conditionDetails + ". " +
                             $"Positionen der ersten Regel: {Positions(leftRule)}; der zweiten: {Positions(rightRule)}. " +
                             "Alle passenden Leistungspositionen werden addiert; es gibt keine Priorität oder Else-Regel. " +
                             "Gewünschte Mehrfachleistungen sind zulässig; Bedingungen und Positionen prüfen.");
@@ -250,6 +254,39 @@ public static class TemplateValidator
         }
         if (template.Mappings.Count == 0) Warn("NO_MAPPINGS", "Profil", "Noch keine Zuordnungen.");
         return result;
+    }
+
+    private static string DescribeConditions(IReadOnlyList<RuleCondition> conditions)
+    {
+        if (conditions.Count == 0) return "keine Bedingungen (Regel gilt immer)";
+        string Operator(ConditionOperator op) => op switch
+        {
+            ConditionOperator.Equal => "=", ConditionOperator.NotEqual => "≠",
+            ConditionOperator.Greater => ">", ConditionOperator.GreaterOrEqual => "≥",
+            ConditionOperator.Less => "<", ConditionOperator.LessOrEqual => "≤",
+            _ => op.ToString()
+        };
+        string Identity(ParameterSource source) => source.Kind switch
+        {
+            ParameterKind.SharedGuid => $"gemeinsam genutzt, GUID {source.SharedGuid:D}",
+            ParameterKind.LocalFamily => "Familie/Systemfamilie",
+            ParameterKind.BuiltIn => $"BuiltIn {source.BuiltInId}",
+            ParameterKind.ByName => "Parametername",
+            _ => source.Kind.ToString()
+        };
+        string Value(RuleCondition condition) => condition.Operand switch
+        {
+            OperandKind.Boolean => condition.Boolean ? "Ja" : "Nein",
+            OperandKind.Numeric => condition.Number.ToString("0.############################", System.Globalization.CultureInfo.GetCultureInfo("de-DE")) +
+                (string.IsNullOrWhiteSpace(condition.Unit) ? "" : " " + condition.Unit) +
+                (condition.AllowCustomUnit ? " (manuelle Einheit)" : ""),
+            OperandKind.Text => $"‚{condition.Text}‘",
+            _ => condition.Operand.ToString()
+        };
+        return string.Join(" ", conditions.Select((condition, index) =>
+            $"{(index == 0 ? "" : condition.JoinWithPrevious == ConditionJoin.Or ? "ODER " : "UND ")}" +
+            $"{condition.Source.Name} ({(condition.Source.Scope == ParameterScope.Instance ? "Instanz" : "Typ")}) " +
+            $"{Operator(condition.Operator)} {Value(condition)} [{condition.Source.Spec}; {Identity(condition.Source)}]"));
     }
 
     // Compare authored conditions without editor row IDs. Only reorder within AND branches

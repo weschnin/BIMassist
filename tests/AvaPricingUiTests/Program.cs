@@ -55,10 +55,12 @@ internal static class Program
             {
                 BIMassist.UI.Services.ThemeService.SetTheme(theme);
                 Pump();
-                var primary = window.FindResource("PrimaryButton");
-                Check(toolbarButtons.All(button => Equals(button.Style, primary)
+                var outline = window.FindResource("OutlineButton");
+                Check(toolbarButtons.All(button => Equals(button.Style, outline)
                     && Equals(button.BorderBrush, window.FindResource(button.IsEnabled ? "Brush.Accent" : "Brush.Border"))),
-                    $"All Mengenermittlung actions must have the scoped blue PrimaryButton style and accessible disabled state in {theme}.");
+                    $"All Mengenermittlung actions must use the scoped blue-outline style and accessible disabled state in {theme}.");
+                Check(toolbarButtons.Where(button => button.IsEnabled).All(button =>
+                    Equals(button.Background, Brushes.Transparent)), "Enabled quantity actions must not use a filled accent background.");
                 Check(toolbarButtons.Where(button => !button.IsEnabled).All(button =>
                     Equals(button.Foreground, window.FindResource("Brush.TextPrimary"))), "Disabled actions must retain readable foreground on the neutral disabled surface.");
                 Check(toolbarButtons.Select(button => button.TranslatePoint(new Point(), layout).Y).Distinct().Count() == 2,

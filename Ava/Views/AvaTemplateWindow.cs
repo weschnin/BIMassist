@@ -110,7 +110,7 @@ public sealed class AvaTemplateWindow : Window
     public AvaTemplateWindow(AvaWorkspace workspace, IReadOnlyList<string> manualUnitChoices)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
-        Resources[typeof(W.Button)] = FindResource("PrimaryButton");
+        Resources[typeof(W.Button)] = FindResource("OutlineButton");
         this.workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         this.manualUnitChoices = manualUnitChoices ?? throw new ArgumentNullException(nameof(manualUnitChoices));
         childEditors = new(this);
@@ -1374,6 +1374,7 @@ public sealed class AvaTemplateWindow : Window
     private void AddColumn(W.DataGrid grid, string header, string path, double width, bool star = false)
     {
         var style = new Style(typeof(W.TextBlock), (Style)FindResource("Ui.TextBlock")); style.Setters.Add(new Setter(W.TextBlock.TextWrappingProperty, TextWrapping.Wrap)); style.Setters.Add(new Setter(W.TextBlock.MarginProperty, new Thickness(4)));
+        if (path == "Message") style.Setters.Add(new Setter(W.ToolTipService.ToolTipProperty, new Binding(path)));
         grid.Columns.Add(new W.DataGridTextColumn { Header = header, Binding = new Binding(path), Width = new W.DataGridLength(width, star ? W.DataGridLengthUnitType.Star : W.DataGridLengthUnitType.Pixel), MinWidth = 50, ElementStyle = style });
     }
 

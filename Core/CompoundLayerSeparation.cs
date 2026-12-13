@@ -177,6 +177,7 @@ internal static partial class CompoundLayerSeparation
         Require(NamingUtils.IsValidName(name), $"Der vorgeschlagene Typname für Schicht {layer.Number} ist unzulässig.");
         var type = (HostObjAttributes)sourceType.Duplicate(name);
         using var single = CompoundStructure.CreateSingleLayerCompoundStructure(layer.Function, layer.Band.Width, layer.Material.Id);
+        if (sourceType is FloorType) single.EndCap = EndCapCondition.NoEndCap;
         if (layer.Band.Shape == LayerShape.Variable) single.VariableLayerIndex = 0;
         Require(single.IsValid(sourceType.Document, out _, out _), $"Schicht {layer.Number} ist kein gültiger Revit-Einzelschichttyp.");
         type.SetCompoundStructure(single);
@@ -189,7 +190,8 @@ internal static partial class CompoundLayerSeparation
         using var actual = type.GetCompoundStructure();
         Require(actual != null && actual.LayerCount == 1 && actual.GetMaterialId(0) == layer.Material.Id &&
             actual.GetLayerFunction(0) == layer.Function && Nearly(actual.GetLayerWidth(0), layer.Band.Width) &&
-            actual.VariableLayerIndex == (layer.Band.Shape == LayerShape.Variable ? 0 : -1),
+            actual.VariableLayerIndex == (layer.Band.Shape == LayerShape.Variable ? 0 : -1) &&
+            (type is not FloorType || actual.EndCap == EndCapCondition.NoEndCap),
             $"Schicht {layer.Number}: Material, Funktion oder Dicke wurde nicht exakt übernommen.");
     }
 
