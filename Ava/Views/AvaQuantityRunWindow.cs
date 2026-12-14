@@ -47,7 +47,6 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly TextBox vatPercent;
     private readonly QuantityGrid grid;
     private readonly DataGridTextColumn descriptionColumn;
-    private readonly DataGridColumn[] quantityColumns;
     private readonly ContextMenu cellMenu = new();
     private readonly Dictionary<DataGridColumn, HashSet<object>> columnFilters = [];
     private readonly Style filteredHeaderStyle;
@@ -65,8 +64,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private bool hasRun;
     private AvaTemplate? currentTemplate;
     private HashSet<long> computedElementIds = [];
-    private DispatcherOperation? repairColumnOrder;
-    private DataGridColumn? quantityDragAnchor;
+    private DispatcherOperation? columnOrderCapture;
     private readonly List<(DependencyPropertyDescriptor Descriptor, DataGridColumn Column, EventHandler Handler)> columnObservers = [];
     private readonly HashSet<DataGridColumn> manuallySizedColumns = [];
 
@@ -243,22 +241,24 @@ internal sealed class AvaQuantityRunWindow : Window
             AlternationCount = 2,
             Margin = new Thickness(0, 0, 0, 8)
         };
+        AddColumn("Revit-ElementID", nameof(RunRow.RevitElementId), 130);
         AddColumn("OZ", nameof(RunRow.Ordinal), 100);
         AddColumn("Kurztext", nameof(RunRow.Kurztext), 220);
-        AddColumn("Revit-ElementID", nameof(RunRow.RevitElementId), 130);
         AddColumn("Formel mit Parametern", nameof(RunRow.FormulaWithParameters), 260);
-        quantityColumns = [AddColumn("Formel mit Werten", nameof(RunRow.FormulaWithValues), 280),
-            AddColumn("Ergebnis", nameof(RunRow.Result), 100), AddColumn("EP", nameof(RunRow.UnitPrice), 90),
-            AddColumn("GP", nameof(RunRow.LinePrice), 90), AddColumn("Einheit", nameof(RunRow.Unit), 75)];
+        AddColumn("Formel mit Werten", nameof(RunRow.FormulaWithValues), 280);
+        AddColumn("Ergebnis", nameof(RunRow.Result), 100);
+        AddColumn("Einheit", nameof(RunRow.Unit), 75);
+        AddColumn("EP", nameof(RunRow.UnitPrice), 90);
+        AddColumn("GP", nameof(RunRow.LinePrice), 90);
         grid.Columns.Add(new ComputedColumn(SnapshotComputedTargets, ApplyComputed, this.postSetComputed != null)
         {
             Header = "geprüft", SortMemberPath = nameof(RunRow.IsComputed),
             Binding = new Binding(nameof(RunRow.IsComputed)) { Mode = BindingMode.OneWay },
             Width = new DataGridLength(100), IsReadOnly = true
         });
-        AddColumn("Gruppierungswert", nameof(RunRow.GroupingValue), 140);
+        AddColumn("Gruppenwert", nameof(RunRow.GroupingValue), 140);
         AddColumn("Familie", nameof(RunRow.FamilyName), 160);
-        AddColumn("Revit-Typ", nameof(RunRow.TypeName), 160);
+        AddColumn("Familien-Typ", nameof(RunRow.TypeName), 160);
         AddColumn("BGK", nameof(RunRow.Bgk), 100, mandatory: true);
         AddColumn("Typ", nameof(RunRow.BgkTypeNumber), 85, mandatory: true);
         descriptionColumn = AddColumn("Beschreibung", nameof(RunRow.BgkTypeDescription), 120, mandatory: true);
@@ -353,19 +353,14 @@ internal sealed class AvaQuantityRunWindow : Window
             }
         }
         grid.ColumnDisplayIndexChanged += (_, _) => OnColumnOrderChanged();
-        grid.ColumnReordered += (_, args) =>
-        {
-            if (!quantityColumns.Contains(args.Column)) return;
-            quantityDragAnchor = args.Column;
-            OnColumnOrderChanged();
-        };
+        grid.ColumnReordered += (_, _) => OnColumnOrderChanged();
         ((INotifyCollectionChanged)rowsView.SortDescriptions).CollectionChanged += (_, _) => SettingsChanged();
         visibleOnly.Checked += (_, _) => SettingsChanged();
         visibleOnly.Unchecked += (_, _) => SettingsChanged();
         Closed += (_, _) =>
         {
             cellMenu.IsOpen = false;
-            repairColumnOrder?.Abort();
+            columnOrderCapture?.Abort();
             SettingsChanged();
             foreach (var observer in columnObservers)
                 observer.Descriptor.RemoveValueChanged(observer.Column, observer.Handler);
@@ -538,23 +533,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private static double DisplayWidth(DataGridColumn column) => column.Width.IsAbsolute ? column.Width.Value
         : double.IsFinite(column.ActualWidth) && column.ActualWidth > 0 ? column.ActualWidth : 100;
 
-    private IEnumerable<DataGridColumn> ColumnsInPresentationOrder() =>
-        NormalizeColumnOrder(grid.Columns.OrderBy(column => column.DisplayIndex), quantityDragAnchor);
-
-    private IEnumerable<DataGridColumn> NormalizeColumnOrder(IEnumerable<DataGridColumn> order, DataGridColumn? quantityAnchor = null)
-    {
-        // Keep the relative order of unrelated columns; move only the quantities and mandatory tail.
-        quantityAnchor ??= quantityColumns[0];
-        foreach (var column in order)
-        {
-            if (column == quantityAnchor)
-            {
-                foreach (var quantityColumn in quantityColumns) yield return quantityColumn;
-            }
-            else if (column is not MandatoryColumn && !quantityColumns.Contains(column)) yield return column;
-        }
-        foreach (var column in grid.Columns.OfType<MandatoryColumn>()) yield return column;
-    }
+    private IEnumerable<DataGridColumn> ColumnsInPresentationOrder() => grid.Columns.OrderBy(column => column.DisplayIndex);
 
     private static void ApplyColumnOrder(DataGridColumn[] order)
     {
@@ -564,16 +543,12 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private void OnColumnOrderChanged()
     {
-        if (suppressSettings || repairColumnOrder != null) return;
-        // A drag can split the quantities or pass the mandatory tail. WPF is still updating
-        // display indices inside this event; repair and capture once it returns.
-        repairColumnOrder = Dispatcher.InvokeAsync(() =>
+        if (suppressSettings || columnOrderCapture != null) return;
+        // WPF raises display-index changes while applying one drag. Capture after the routed
+        // reorder completes; every column is independently movable, including price and BGK columns.
+        columnOrderCapture = Dispatcher.InvokeAsync(() =>
         {
-            try
-            {
-                ApplyColumnOrder(ColumnsInPresentationOrder().ToArray());
-            }
-            finally { quantityDragAnchor = null; repairColumnOrder = null; }
+            columnOrderCapture = null;
             SettingsChanged();
         }, DispatcherPriority.Render);
     }
@@ -727,13 +702,10 @@ internal sealed class AvaQuantityRunWindow : Window
             if (column is not MandatoryColumn) column.Visibility = setting.Visible ? Visibility.Visible : Visibility.Collapsed;
             if (column != descriptionColumn && double.IsFinite(setting.Width) && setting.Width > 0) column.Width = new DataGridLength(setting.Width);
             if (setting.ManuallySized) manuallySizedColumns.Add(column);
-            if (column is not MandatoryColumn) order.Add(column);
+            order.Add(column);
         }
-        // Older/partial layouts may have saved only Result or Unit. Keep that saved position
-        // as the anchor if the formula column did not have a saved position of its own.
-        var quantityAnchor = order.Contains(quantityColumns[0]) ? quantityColumns[0] : order.FirstOrDefault(quantityColumns.Contains);
-        order.AddRange(grid.Columns.Where(column => column is not MandatoryColumn && !restored.Contains(ColumnKey(column.SortMemberPath))));
-        ApplyColumnOrder(NormalizeColumnOrder(order, quantityAnchor).ToArray());
+        order.AddRange(grid.Columns.Where(column => !restored.Contains(ColumnKey(column.SortMemberPath))));
+        ApplyColumnOrder(order.ToArray());
         rowsView.SortDescriptions.Clear();
         foreach (var sort in settings.Sorts)
         {
@@ -864,7 +836,7 @@ internal sealed class AvaQuantityRunWindow : Window
         };
         column.Width = new DataGridLength(width);
         if (mandatory) column.MinWidth = Math.Min(width, 100);
-        column.CanUserReorder = !mandatory;
+        column.CanUserReorder = true;
         grid.Columns.Add(column);
         return column;
     }

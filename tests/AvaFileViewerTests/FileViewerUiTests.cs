@@ -34,6 +34,31 @@ internal static class FileViewerUiTests
         finally { window.Close(); File.Delete(path); }
         Console.WriteLine("PASS STA actual X31 Viewer table, read-only bindings, raw comments/continuations and disclosed metadata");
     }
+    internal static void X82ViewerIncludesUnitPrice()
+    {
+        var path = Environment.GetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS")! + ".viewer-prices.x82";
+        File.WriteAllText(path, "<GAEB xmlns='http://www.gaeb.de/GAEB_DA_XML/DA82/3.3'><BoQ ID='lv'><BoQInfo><Name>LV</Name></BoQInfo><BoQBody><Itemlist>"
+            + "<Item ID='priced' RNoPart='0010'><Qty>2</Qty><QU>m</QU><UP>12.50</UP></Item>"
+            + "<Item ID='missing' RNoPart='0020'><Qty>1</Qty><QU>St</QU></Item>"
+            + "</Itemlist></BoQBody></BoQ></GAEB>");
+        var window = LvX82ViewerWindow.Create(path);
+        try
+        {
+            window.Show();
+            var layout = (Grid)window.Content;
+            var header = layout.Children.OfType<Grid>().Single(grid => Grid.GetRow(grid) == 1);
+            string Header(int column) => header.Children.OfType<TextBlock>().Single(cell => Grid.GetColumn(cell) == column).Text;
+            Program.Check(Header(3) == "Einheit" && Header(4) == "EP", "X82 viewer must put EP immediately to the right of Einheit.");
+            var root = window.PositionTree.Items.Cast<TreeViewItem>().Single();
+            var positions = root.Items.Cast<TreeViewItem>().ToArray();
+            string Cell(TreeViewItem item, int column) => ((Grid)item.Header).Children.OfType<TextBlock>()
+                .Single(cell => Grid.GetColumn(cell) == column).Text;
+            Program.Check(Cell(positions[0], 4) == "12,50" && Cell(positions[1], 4) == "",
+                "X82 viewer must render a two-decimal EP and leave a missing EP blank.");
+        }
+        finally { window.Close(); File.Delete(path); }
+        Console.WriteLine("PASS STA X82 viewer shows per-position EP beside Einheit and leaves missing prices blank");
+    }
     internal static void ViewerButtonsShareFileToolbar()
     {
         var constructor = typeof(AvaQuantityRunWindow).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();

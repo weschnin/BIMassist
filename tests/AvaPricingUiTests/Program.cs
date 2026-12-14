@@ -109,8 +109,9 @@ internal static class Program
             DataGridColumn Column(string caption) => grid.Columns.SingleOrDefault(column => Equals(column.Header, caption))
                 ?? throw new Exception($"Missing money column: {caption}");
             var ep = Column("EP"); var gp = Column("GP");
-            Check(ep.DisplayIndex == Column("Ergebnis").DisplayIndex + 1 && gp.DisplayIndex == ep.DisplayIndex + 1,
-                "EP and GP must immediately follow Ergebnis.");
+            Check(Column("Einheit").DisplayIndex == Column("Ergebnis").DisplayIndex + 1
+                && ep.DisplayIndex == Column("Einheit").DisplayIndex + 1 && gp.DisplayIndex == ep.DisplayIndex + 1,
+                "Einheit follows Ergebnis, with EP and GP immediately after it.");
             var first = grid.Items[0];
             grid.ScrollIntoView(first, gp); Pump();
             Check((ep.GetCellContent(first) as TextBlock)?.Text == "10,01"
@@ -352,6 +353,14 @@ internal static class Program
         try
         {
             window.Show(); Pump(); var grid = Descendants(window).OfType<DataGrid>().Single();
+            var defaultHeaders = grid.Columns.OrderBy(column => column.DisplayIndex)
+                .Select(column => column.Header?.ToString()).ToArray();
+            Check(defaultHeaders.SequenceEqual(new[] { "Revit-ElementID", "OZ", "Kurztext", "Formel mit Parametern",
+                "Formel mit Werten", "Ergebnis", "Einheit", "EP", "GP", "geprüft", "Gruppenwert", "Familie",
+                "Familien-Typ", "BGK", "Typ", "Beschreibung" }),
+                "The default column order and labels must match the requested Mengenermittlung layout.");
+            Check(grid.CanUserReorderColumns && grid.Columns.All(column => column.CanUserReorder),
+                "Every Mengenermittlung column, including required BGK columns, must be user-reorderable.");
             foreach (var column in grid.Columns.OfType<DataGridTextColumn>())
             {
                 var property = ((System.Windows.Data.Binding)column.Binding).Path.Path;
@@ -364,11 +373,14 @@ internal static class Program
             var values = grid.Columns.Single(c => c.Header.ToString() == "Formel mit Werten");
             var result = grid.Columns.Single(c => c.Header.ToString() == "Ergebnis");
             var unit = grid.Columns.Single(c => c.Header.ToString() == "Einheit");
-            Check(result.DisplayIndex == values.DisplayIndex + 1 && unit.DisplayIndex == result.DisplayIndex + 3,
-                "Formel mit Werten, Ergebnis, EP, GP and Einheit must stay together.");
+            var ep = grid.Columns.Single(c => c.Header.ToString() == "EP");
+            var gp = grid.Columns.Single(c => c.Header.ToString() == "GP");
+            Check(result.DisplayIndex == values.DisplayIndex + 1 && unit.DisplayIndex == result.DisplayIndex + 1
+                && ep.DisplayIndex == unit.DisplayIndex + 1 && gp.DisplayIndex == ep.DisplayIndex + 1,
+                "The default quantity order must place Ergebnis, Einheit, EP and GP consecutively.");
             var calculated = grid.Columns.Single(c => c.Header.ToString() == "geprüft");
-            Check(calculated.DisplayIndex == unit.DisplayIndex + 1 && calculated is DataGridCheckBoxColumn,
-                "Default view must show one status checkbox after the quantities.");
+            Check(calculated.DisplayIndex == gp.DisplayIndex + 1 && calculated is DataGridCheckBoxColumn,
+                "Default view must place the status checkbox after the quantity and price columns.");
             result.Width = new DataGridLength(222);
             var firstWidth = values.ActualWidth;
             var narrowRun = run with { Records = [run.Records[0] with { FormulaWithValues = "2" }] };
@@ -396,35 +408,44 @@ internal static class Program
             {
                 restored.Show(); Pump();
                 var rg = Descendants(restored).OfType<DataGrid>().Single();
-                var expected = new[] { "Ordinal", "FamilyName", "FormulaWithValues", "Result", "UnitPrice", "LinePrice", "Unit", "Kurztext" };
-                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(8).Select(column => column.SortMemberPath).SequenceEqual(expected),
-                    "Restoring a legacy order must rejoin quantity columns without rearranging unrelated columns.");
+                var expected = new[] { "Ordinal", "Unit", "FamilyName", "FormulaWithValues", "Kurztext", "Result" };
+                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(expected.Length).Select(column => column.SortMemberPath).SequenceEqual(expected),
+                    "Restoring a saved order must retain every independently positioned column.");
                 Check(rg.Columns.Single(column => column.SortMemberPath == "FamilyName") is { Visibility: Visibility.Collapsed, Width.Value: 155 }
                     && rg.Columns.Single(column => column.SortMemberPath == "Kurztext").Width.Value == 305,
-                    "Repairing order must not reset unrelated width or visibility settings.");
-                Check(restored.CaptureTable().Columns.Take(7).Select(column => column.Key).SequenceEqual(expected.Where(key => key != "FamilyName")),
-                    "Excel snapshot must use the visible repaired order.");
-                var formula = rg.Columns.Single(column => column.SortMemberPath == "FormulaWithValues");
-                var moved = rg.Columns.Single(column => column.SortMemberPath == "Kurztext");
-                moved.DisplayIndex = formula.DisplayIndex + 1; // WPF drag places a column between two members.
+                    "Restoring order must not reset unrelated width or visibility settings.");
+                Check(restored.CaptureTable().Columns.Take(5).Select(column => column.Key).SequenceEqual(expected.Where(key => key != "FamilyName")),
+                    "Excel snapshot must use the visible saved order.");
+                var moved = rg.Columns.Single(column => column.SortMemberPath == "Bgk");
+                moved.DisplayIndex = 0;
                 Pump();
-                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(8).Select(column => column.SortMemberPath).SequenceEqual(expected)
-                    && posts[^1].Columns.Take(8).Select(column => column.Key).SequenceEqual(expected),
-                    "Splitting the trio with a dragged column must repair the actual display and persisted order.");
-                formula.DisplayIndex = 0;
+                Check(rg.Columns.OrderBy(column => column.DisplayIndex).First().SortMemberPath == "Bgk"
+                    && posts[^1].Columns[0].Key == "Bgk",
+                    "Dragging a mandatory BGK column must change and persist its actual display position.");
+                var epColumn = rg.Columns.Single(column => column.SortMemberPath == "UnitPrice");
+                epColumn.DisplayIndex = rg.Columns.Count - 1;
                 Pump();
-                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(8).Select(column => column.SortMemberPath)
-                    .SequenceEqual(new[] { "FormulaWithValues", "Result", "UnitPrice", "LinePrice", "Unit", "Ordinal", "FamilyName", "Kurztext" }),
-                    "Moving the formula column must keep result and unit with it.");
+                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Last().SortMemberPath == "UnitPrice"
+                    && posts[^1].Columns[^1].Key == "UnitPrice",
+                    "Dragging EP independently must not rejoin it to another quantity column.");
+                var custom = AvaQuantityViewSettingsCodec.Deserialize(AvaQuantityViewSettingsCodec.Serialize(restored.CaptureSettings()));
+                var customOrderWindow = new AvaQuantityRunWindow(narrowRun, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { }, settings: custom);
+                try
+                {
+                    customOrderWindow.Show(); Pump();
+                    var reopenedOrder = Descendants(customOrderWindow).OfType<DataGrid>().Single().Columns.OrderBy(column => column.DisplayIndex)
+                        .Select(column => column.SortMemberPath).ToArray();
+                    Check(reopenedOrder[0] == "Bgk" && reopenedOrder[^1] == "UnitPrice",
+                        "Independently moved columns must retain their order after reopening.");
+                }
+                finally { customOrderWindow.Close(); Pump(); }
                 var rgUnit = rg.Columns.Single(column => column.SortMemberPath == "Unit");
                 rgUnit.DisplayIndex = 7;
-                // WPF's header presenter updates DisplayIndex and then raises the completed reorder.
                 typeof(DataGrid).GetMethod("OnColumnReordered", BindingFlags.NonPublic | BindingFlags.Instance)!
                     .Invoke(rg, [new DataGridColumnEventArgs(rgUnit)]);
                 Pump();
-                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(8).Select(column => column.SortMemberPath)
-                    .SequenceEqual(new[] { "Ordinal", "FamilyName", "Kurztext", "FormulaWithValues", "Result", "UnitPrice", "LinePrice", "Unit" }),
-                    "Dragging Einheit must be able to move the trio as a block.");
+                Check(rgUnit.DisplayIndex == 7 && posts[^1].Columns.Single(column => column.Key == "Unit").DisplayIndex == 7,
+                    "Dragging Einheit must retain its independent user-selected position.");
             }
             finally { restored.Close(); Pump(); }
         }

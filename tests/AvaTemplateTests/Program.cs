@@ -578,19 +578,19 @@ internal static class Program
                 }
                 finally { window.Close(); }
             });
-            Test("X82 LV viewer displays OZ, short text, quantity and unit and updates the selected long text", () =>
+            Test("X82 LV viewer displays OZ, short text, quantity, unit and EP and updates the selected long text", () =>
             {
                 var path = Path.Combine(AppContext.BaseDirectory, "bimassist-viewer-" + Guid.NewGuid().ToString("N") + ".x82");
-                File.WriteAllText(path, "<GAEB xmlns=\"http://www.gaeb.de/GAEB_DA_XML/DA82/3.3\"><Award><BoQ ID=\"B\"><BoQInfo><Name>Test-LV</Name></BoQInfo><BoQBody><Itemlist><Remark ID=\"R1\"><Description><OutlineText><p><span>Relevanter Hinweistext</span></p></OutlineText></Description></Remark><Item ID=\"I\" RNoPart=\"0010\"><OutlineText><p><span>Kurztext</span></p></OutlineText><Qty>2.5</Qty><QtyDeterm><Qty>9.75</Qty></QtyDeterm><QU>m2</QU><DetailTxt><p><span>Langtext-Inhalt</span></p></DetailTxt></Item></Itemlist></BoQBody></BoQ></Award></GAEB>");
+                File.WriteAllText(path, "<GAEB xmlns=\"http://www.gaeb.de/GAEB_DA_XML/DA82/3.3\"><Award><BoQ ID=\"B\"><BoQInfo><Name>Test-LV</Name></BoQInfo><BoQBody><Itemlist><Remark ID=\"R1\"><Description><OutlineText><p><span>Relevanter Hinweistext</span></p></OutlineText></Description></Remark><Item ID=\"I\" RNoPart=\"0010\"><OutlineText><p><span>Kurztext</span></p></OutlineText><Qty>2.5</Qty><QtyDeterm><Qty>9.75</Qty></QtyDeterm><QU>m2</QU><UP>12.50</UP><DetailTxt><p><span>Langtext-Inhalt</span></p></DetailTxt></Item></Itemlist></BoQBody></BoQ></Award></GAEB>");
                 var window = LvX82ViewerWindow.Create(path);
                 try
                 {
                     var boq = (System.Windows.Controls.TreeViewItem)window.PositionTree.Items[0];
                     var position = boq.Items.Cast<System.Windows.Controls.TreeViewItem>().Single(item => item.Header is System.Windows.Controls.Grid);
                     var cells = ((System.Windows.Controls.Grid)position.Header).Children.OfType<System.Windows.Controls.TextBlock>().Select(cell => cell.Text).ToArray();
-                    Check(cells.Length == 4 && cells[0] == "0010" && cells[1] == "Kurztext"
+                    Check(cells.Length == 5 && cells[0] == "0010" && cells[1] == "Kurztext"
                         && decimal.TryParse(cells[2], System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.CurrentCulture, out var quantity) && quantity == 9.75m
-                        && cells[3] == "m2", "LV tree position cells were not populated from the X82 file: " + string.Join("|", cells));
+                        && cells[3] == "m2" && cells[4] == "12,50", "LV tree position cells were not populated from the X82 file: " + string.Join("|", cells));
                     position.IsSelected = true;
                     Check(window.LongTextView.Text.Contains("Langtext-Inhalt", StringComparison.Ordinal), "Selecting an LV position did not display its long text below the tree.");
                     var note = boq.Items.Cast<System.Windows.Controls.TreeViewItem>().Single(item => item.Header?.ToString()?.Contains("Relevanter Hinweistext", StringComparison.Ordinal) == true);

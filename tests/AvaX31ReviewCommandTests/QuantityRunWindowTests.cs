@@ -62,32 +62,40 @@ internal static class QuantityRunWindowTests
         try
         {
             var grid = Grid(window);
-            void CheckTail()
+            void CheckMandatoryColumns()
             {
                 var table = window.CaptureTable();
                 Check(!grid.Columns.Any(col => col.SortMemberPath == "BimassistId")
                     && !table.Columns.Any(col => col.Key == "BimassistId"), "Legacy BIMassistID must never be shown or exported.");
-                Check(grid.Columns.OrderBy(col => col.DisplayIndex).TakeLast(3).All(col => col.Visibility == Visibility.Visible && !col.CanUserReorder)
-                    && table.Columns.TakeLast(3).Select(col => col.Header).SequenceEqual(["BGK", "Typ", "Beschreibung"]),
-                    "Saved hide/reorder choices and interactive changes must not displace the mandatory rightmost columns.");
-                Check(table.Rows[0].TakeLast(3).All(cell => cell is null or "")
-                    && table.Rows[1].TakeLast(3).SequenceEqual(["001", "007", "  Original _ α  "]),
+                var required = new[] { (Key: "Bgk", Header: "BGK"), (Key: "BgkTypeNumber", Header: "Typ"),
+                    (Key: "BgkTypeDescription", Header: "Beschreibung") };
+                Check(required.All(item => grid.Columns.Single(col => col.SortMemberPath == item.Key) is
+                    { Visibility: Visibility.Visible, CanUserReorder: true })
+                    && required.All(item => table.Columns.Any(col => col.Key == item.Key && col.Header == item.Header)),
+                    "Required BGK columns must remain visible and user-reorderable regardless of their position.");
+                Check(required.Select(item => table.Columns.ToList().IndexOf(table.Columns.Single(col => col.Key == item.Key)))
+                    .All(index => table.Rows[0][index] is null or "")
+                    && required.Select((item, index) => (item, index: table.Columns.ToList().IndexOf(table.Columns.Single(col => col.Key == item.Key))))
+                        .All(value => Equals(table.Rows[1][value.index], value.item.Key switch
+                        { "Bgk" => "001", "BgkTypeNumber" => "007", _ => "  Original _ α  " })),
                     "New runs must show exact catalog text; old runs must not guess it.");
             }
-            CheckTail();
+            CheckMandatoryColumns();
             Check(Capture(window).Sorts.SequenceEqual([new AvaQuantitySortSetting("Ordinal", false)])
                 && grid.ContextMenu.Items.OfType<MenuItem>().All(item => item.Tag is DataGridColumn col && col.CanUserReorder),
                 "Ignore retired sorts and do not offer hiding the mandatory columns.");
             grid.Columns.Single(col => col.SortMemberPath == "Ordinal").DisplayIndex = grid.Columns.Count - 1;
             grid.Columns.Single(col => col.SortMemberPath == "Bgk").Visibility = Visibility.Collapsed;
             window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            CheckTail();
+            CheckMandatoryColumns();
+            Check(grid.Columns.OrderBy(col => col.DisplayIndex).Last().SortMemberPath == "Ordinal",
+                "A required BGK column must not prevent another column from being moved to the end.");
             var reopened = WithSettings(run, Capture(window), _ => { });
-            try { Check(reopened.CaptureTable().Columns.SequenceEqual(window.CaptureTable().Columns), "Forced tail and movable layout must round-trip."); }
+            try { Check(reopened.CaptureTable().Columns.SequenceEqual(window.CaptureTable().Columns), "Custom movable layout must round-trip."); }
             finally { reopened.Close(); }
         }
         finally { window.Close(); }
-        Console.WriteLine("PASS: mandatory rightmost BGK metadata, exact values, retired column and reordering (real WPF).");
+        Console.WriteLine("PASS: required movable BGK metadata, exact values and retired column (real WPF).");
     }
 
     internal static void DescriptionFitsAllRecords()
@@ -191,7 +199,7 @@ internal static class QuantityRunWindowTests
     {
         var custom = new AvaQuantityViewSettings
         {
-            // Legacy layouts placed Unit immediately after Result; retain the new EP/GP block.
+            // Partial saved layouts retain their exact columns; all new columns append independently.
             Columns = [new("Result", 0, true, 177), new("RevitElementId", 1, false, 123), new("Unit", 2, true, 75)],
             Sorts = [new("Result", true), new("Ordinal", false)],
             Grouping = "Gewerk (Typ)", VisibleOnly = true
@@ -211,10 +219,10 @@ internal static class QuantityRunWindowTests
             var ep = grid.Columns.Single(column => Equals(column.Header, "EP"));
             var gp = grid.Columns.Single(column => Equals(column.Header, "GP"));
             var unit = grid.Columns.Single(column => column.SortMemberPath == "Unit");
-            Check(formulaValues.DisplayIndex == 0 && result.DisplayIndex == 1
-                && ep.DisplayIndex == 2 && gp.DisplayIndex == 3 && unit.DisplayIndex == 4
+            Check(result.DisplayIndex == 0 && id.DisplayIndex == 1 && unit.DisplayIndex == 2
+                && formulaValues.DisplayIndex == 6 && ep.DisplayIndex == 7 && gp.DisplayIndex == 8
                 && result.Width.Value == 177 && id.Visibility == Visibility.Collapsed,
-                $"Restore must apply stable column keys, visibility, display order, and widths ({result.DisplayIndex}, {result.Width.Value}, {id.Visibility}).");
+                $"Restore must apply stable column keys, visibility, display order, and widths (result={result.DisplayIndex}/{result.Width.Value}, id={id.DisplayIndex}/{id.Visibility}, unit={unit.DisplayIndex}, ep={ep.DisplayIndex}, gp={gp.DisplayIndex}, formula={formulaValues.DisplayIndex}).");
             captured = Capture(window);
             Check(captured.Sorts.SequenceEqual(custom.Sorts) && captured.Grouping == custom.Grouping && captured.VisibleOnly,
                 "Capture must retain all sort keys/directions, grouping and view scope.");
@@ -380,26 +388,31 @@ internal static class QuantityRunWindowTests
             id.DisplayIndex = 4;
             result.Width = 185;
             Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Check(exported != null && exported.Columns.Select(column => column.Key).SequenceEqual(
-                ["GroupingValue", "Result", "RevitElementId", "Bgk", "BgkTypeNumber", "BgkTypeDescription"]),
-                "Excel must contain only currently visible columns in display order, followed by the mandatory catalog columns.");
-            Check(exported!.Columns[1].Header == "Ergebnis" && exported.Columns[1].Width == 185,
+            var expectedColumns = grid.Columns.OrderBy(column => column.DisplayIndex).Where(column => column.Visibility == Visibility.Visible)
+                .Select(column => column.SortMemberPath == "RevitElementIdNumber" ? "RevitElementId" : column.SortMemberPath).ToArray();
+            Check(exported != null && exported.Columns.Select(column => column.Key).SequenceEqual(expectedColumns)
+                && new[] { "Bgk", "BgkTypeNumber", "BgkTypeDescription" }.All(key => expectedColumns.Contains(key)),
+                "Excel must follow the actual visible column order and retain required catalog columns.");
+            var resultIndex = exported!.Columns.ToList().FindIndex(column => column.Key == "Result");
+            var idIndex = exported.Columns.ToList().FindIndex(column => column.Key == "RevitElementId");
+            Check(resultIndex >= 0 && exported.Columns[resultIndex].Header == "Ergebnis" && exported.Columns[resultIndex].Width == 185,
                 "Excel must keep current headers and display widths.");
             var groupedIds = grid.Items.Groups!.Cast<System.Windows.Data.CollectionViewGroup>().SelectMany(group => group.Items)
                 .Select(row => Value(row, "RevitElementId")).ToArray();
-            Check(exported.Rows.Select(row => row[2]).SequenceEqual(groupedIds)
-                && exported.Rows.Select(row => row[2]).SequenceEqual(["00012", "00014", "00013"]),
+            Check(exported.Rows.Select(row => row[idIndex]).SequenceEqual(groupedIds)
+                && exported.Rows.Select(row => row[idIndex]).SequenceEqual(["00012", "00014", "00013"]),
                 "Excel must use the actual sorted/grouped leaf-row order, not the original records.");
-            Check(exported.Rows.Select(row => row[1]).SequenceEqual([3.123m, 2m, 2.988m]),
+            Check(exported.Rows.Select(row => row[resultIndex]).SequenceEqual([3.123m, 2m, 2.988m]),
                 "Excel results must be rounded numeric decimals with no more than three places.");
-            Check(exported.Rows.All(row => row[2] is string) && records[0].Result == 3.123456m,
+            Check(exported.Rows.All(row => row[idIndex] is string) && records[0].Result == 3.123456m,
                 "The table must pass exact source ID text to the XLSX writer and not mutate the full stored result.");
             Choose(window, "Keine Gruppierung");
             grid.Items.SortDescriptions.Clear();
             grid.Items.SortDescriptions.Add(new("Result", System.ComponentModel.ListSortDirection.Ascending));
             Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Check(exported.Rows.Select(row => row[2]).SequenceEqual(["00014", "00013", "00012"])
-                && exported.Rows.All(row => Equals(row[0], "")), "Each export must recapture current sorting and grouping, not reuse a stale table.");
+            Check(exported.Rows.Select(row => row[idIndex]).SequenceEqual(["00014", "00013", "00012"])
+                && exported.Rows.All(row => Equals(row[exported.Columns.ToList().FindIndex(column => column.Key == "GroupingValue")], "")),
+                "Each export must recapture current sorting and grouping, not reuse a stale table.");
         }
         finally { window.Close(); }
         Console.WriteLine("PASS: Excel visible columns/order/widths, live sorted/grouped rows, numeric quantities, and exact ID payloads (real WPF).");
@@ -633,11 +646,11 @@ internal static class QuantityRunWindowTests
         {
             var grid = Grid(window);
             Check(!grid.Columns.Any(column => Equals(column.Header, "Gruppierungsparameter")),
-                "Only Gruppierungswert, not a redundant parameter column, belongs in the grid.");
+                "Only Gruppenwert, not a redundant parameter column, belongs in the grid.");
             Choose(window, "Keine Gruppierung");
             Check(Equals(Value(grid.Items[0], "GroupingValue"), ""), "No grouping must show an empty grouping value, not the initial parameter value.");
             Choose(window, "OZ");
-            Check(Equals(Value(grid.Items[0], "GroupingValue"), "0010"), "OZ grouping must show the ordinal in Gruppierungswert.");
+            Check(Equals(Value(grid.Items[0], "GroupingValue"), "0010"), "OZ grouping must show the ordinal in Gruppenwert.");
             Choose(window, "Familie und Typ");
             Check(Equals(Value(grid.Items[0], "GroupingValue"), "Familie — Typ"), "Family grouping must show family/type.");
             Choose(window, "Gewerk (Typ)");

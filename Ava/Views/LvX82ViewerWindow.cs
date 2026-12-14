@@ -47,16 +47,18 @@ internal sealed class LvX82ViewerWindow : Window
         header.Children.Add(ThemedText(new TextBlock { Text = path, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = path }, "Brush.TextSecondary"));
         Grid.SetRow(header, 0); layout.Children.Add(header);
 
-        var columnHeader = new Grid { MinWidth = 900 };
+        var columnHeader = new Grid { MinWidth = 1000 };
         columnHeader.SetResourceReference(Panel.BackgroundProperty, "Brush.SurfaceElevated");
         columnHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
         columnHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         columnHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
         columnHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(75) });
+        columnHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(90) });
         AddCell(columnHeader, "OZ", 0, FontWeights.SemiBold);
         AddCell(columnHeader, "Kurztext", 1, FontWeights.SemiBold);
         AddCell(columnHeader, "Menge", 2, FontWeights.SemiBold);
         AddCell(columnHeader, "Einheit", 3, FontWeights.SemiBold);
+        AddCell(columnHeader, "EP", 4, FontWeights.SemiBold);
         Grid.SetRow(columnHeader, 1); layout.Children.Add(columnHeader);
 
         PositionTree = new TreeView { BorderThickness = new Thickness(1) };
@@ -159,7 +161,8 @@ internal sealed class LvX82ViewerWindow : Window
                     var quantity = decimal.TryParse(quantityText, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value)
                         ? value.ToString("0.###", CultureInfo.CurrentCulture) : quantityText;
                     var unit = item.Element(Ns + "QU")?.Value ?? "";
-                    target.Add(new ViewerNode(new ViewerPosition(ordinal, shortText, quantity, unit, description)));
+                    var unitPrice = CatalogReaders.ReadPrice(item.Element(Ns + "UP"))?.ToString("0.00", CultureInfo.GetCultureInfo("de-DE")) ?? "";
+                    target.Add(new ViewerNode(new ViewerPosition(ordinal, shortText, quantity, unit, unitPrice, description)));
                 }
             }
         }
@@ -186,15 +189,17 @@ internal sealed class LvX82ViewerWindow : Window
         if (node.Position is { } position)
         {
             item.Tag = position;
-            var row = new Grid { MinWidth = 900 };
+            var row = new Grid { MinWidth = 1000 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(75) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(90) });
             AddCell(row, position.Ordinal, 0, FontWeights.SemiBold);
             AddCell(row, position.ShortText, 1, FontWeights.Normal);
             AddCell(row, position.Quantity, 2, FontWeights.Normal);
             AddCell(row, position.Unit, 3, FontWeights.Normal);
+            AddCell(row, position.UnitPrice, 4, FontWeights.Normal);
             item.Header = row;
         }
         else item.Header = node.Label;
@@ -232,6 +237,6 @@ internal sealed class LvX82ViewerWindow : Window
         public ViewerNarrative? Narrative { get; }
         public List<ViewerNode> Children { get; } = [];
     }
-    private sealed record ViewerPosition(string Ordinal, string ShortText, string Quantity, string Unit, string Description);
+    private sealed record ViewerPosition(string Ordinal, string ShortText, string Quantity, string Unit, string UnitPrice, string Description);
     private sealed record ViewerNarrative(string Label, string Text);
 }
