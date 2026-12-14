@@ -466,7 +466,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                                 if (transaction.RollBack() != TransactionStatus.RolledBack
                                     || transaction.GetStatus() != TransactionStatus.RolledBack)
                                     throw new InvalidOperationException("Die Rücknahme der temporären Ansicht ist nicht bestätigt.");
-                                ReportIsolationStatus("Keine noch nicht berechneten Modellkandidaten im Ansichts- und Zuschneidebereich gefunden. Die Ansicht bleibt unverändert.");
+                                ReportIsolationStatus("Keine noch nicht geprüften Modellkandidaten im Ansichts- und Zuschneidebereich gefunden. Die Ansicht bleibt unverändert.");
                                 return;
                             }
                             uncomputedViewId = view.Id;
@@ -584,18 +584,18 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     pendingComputedOperation = true;
                     RetainPendingIsolation(app, transaction, combined.Count, null);
                     retained = true;
-                    ReportIsolationStatus("Revit verarbeitet das Speichern der berechneten ElementIDs noch; der Tabellenstatus wird erst nach Rückleseprüfung aktualisiert.");
+                    ReportIsolationStatus("Revit speichert den Prüfstatus noch; die Tabelle wird erst nach Rückleseprüfung aktualisiert.");
                     return;
                 }
                 if (result != TransactionStatus.Committed)
-                    throw new InvalidOperationException("Revit hat das Speichern der berechneten ElementIDs nicht bestätigt.");
+                    throw new InvalidOperationException("Revit hat das Speichern des Prüfstatus nicht bestätigt.");
                 committed = true;
                 var readback = AvaComputedElementStorage.Load(document);
                 if (!readback.SetEquals(combined))
                     throw new InvalidOperationException("Die Rückleseprüfung der gespeicherten ElementIDs ist fehlgeschlagen.");
                 RunWindow?.SetComputedElementIds(readback);
-                var state = request.IsComputed ? "als berechnet markiert" : "nicht mehr als berechnet markiert";
-                ReportIsolationStatus($"{request.Ids.Count} ElementID(s) {state}; insgesamt {readback.Count} ElementID(s) im Projekt als berechnet markiert.");
+                var state = request.IsComputed ? "als geprüft markiert" : "nicht mehr als geprüft markiert";
+                ReportIsolationStatus($"{request.Ids.Count} ElementID(s) {state}; insgesamt {readback.Count} ElementID(s) im Projekt als geprüft markiert.");
             }
             catch (Exception ex)
             {
@@ -674,8 +674,9 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 ReportIsolationStatus("X82-Export abgebrochen. Die vorhandene Datei bleibt unverändert.");
                 return;
             }
-            AvaQuantityRunExport.SaveX82(outputPath, quantityRun, destination);
-            ReportIsolationStatus("X82-Datei mit den ermittelten LV-Positionen und kumulierten Mengen gespeichert und geprüft. Die LV-Einheiten bleiben unverändert.\n" + outputPath);
+            AvaQuantityRunExport.SaveX82(outputPath, quantityRun, destination, out var vatNotice);
+            ReportIsolationStatus("X82-Datei mit den ermittelten LV-Positionen und kumulierten Mengen gespeichert und geprüft. Die LV-Einheiten bleiben unverändert.\n"
+                + outputPath + (vatNotice == null ? "" : "\n" + vatNotice));
         }
 
         private void ExportConfiguredExcel(Document document, AvaQuantityTable table)
@@ -891,16 +892,16 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             if (wasComputed)
             {
                 if (failure != null || status != TransactionStatus.Committed)
-                    ReportIsolationStatus("Berechnete ElementIDs wurden nicht bestätigt; " + (failure ?? "Revit hat die Transaktion nicht übernommen."));
+                    ReportIsolationStatus("Der Prüfstatus wurde nicht bestätigt; " + (failure ?? "Revit hat die Transaktion nicht übernommen."));
                 else try
                 {
                     var readback = AvaComputedElementStorage.Load(sourceDocument);
                     if (savedComputedIds == null || !readback.SetEquals(savedComputedIds))
-                        throw new InvalidOperationException("Die Rückleseprüfung der berechneten ElementIDs ist fehlgeschlagen.");
+                        throw new InvalidOperationException("Die Rückleseprüfung des Prüfstatus ist fehlgeschlagen.");
                     RunWindow?.SetComputedElementIds(readback);
-                    ReportIsolationStatus($"Berechnete ElementIDs im Projekt gespeichert und rückgelesen ({readback.Count} insgesamt).");
+                    ReportIsolationStatus($"Prüfstatus im Projekt gespeichert und rückgelesen ({readback.Count} als geprüft markiert).");
                 }
-                catch (Exception ex) { ReportIsolationStatus("Speicherung berechneter ElementIDs nicht bestätigt: " + ex.Message); }
+                catch (Exception ex) { ReportIsolationStatus("Speicherung des Prüfstatus nicht bestätigt: " + ex.Message); }
                 return;
             }
             if (wasReset)

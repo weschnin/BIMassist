@@ -32,10 +32,11 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
             yield return (BgkTypeField.TypeDescription, Description);
         }
     }
-    private sealed record Plan(Selected[] Selection, Target[] Targets)
+    private sealed record UnmarkedType(ElementId Id, string UniqueId);
+    private sealed record Plan(Selected[] Selection, Target[] Targets, UnmarkedType[] UnmarkedTypes)
     {
         internal bool Matches(Plan other) => Selection.SequenceEqual(other.Selection)
-            && Targets.SequenceEqual(other.Targets);
+            && Targets.SequenceEqual(other.Targets) && UnmarkedTypes.SequenceEqual(other.UnmarkedTypes);
     }
 
     internal bool IsBusy => executing || pending != null || transaction != null;
@@ -102,7 +103,7 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
         {
             var document = ValidateContext(app, request);
             var plan = ReadPlan(document, request.Ids);
-            if (!Confirm(document.Title, plan.Targets))
+            if (!Confirm(document.Title, plan))
             {
                 Notify("BGK-Löschung abgebrochen. Keine Daten geändert.");
                 return;
@@ -144,28 +145,43 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
             return new Selected(id, element.UniqueId, typeId);
         }).ToArray();
 
-        var targets = selected.GroupBy(entry => entry.TypeId).OrderBy(group => group.Key.Value).Select(group =>
+        var marked = new List<Target>();
+        var unmarked = new List<UnmarkedType>();
+        foreach (var group in selected.GroupBy(entry => entry.TypeId).OrderBy(group => group.Key.Value))
         {
             var id = group.Key;
             if (document.GetElement(id) is not ElementType { IsValidObject: true } type)
                 throw new InvalidOperationException($"Der Typ {id.Value} konnte nicht ermittelt werden.");
             var (familyName, typeName) = BgkReferenceImportWriter.Key(type);
             var label = $"{familyName} / {typeName} (Typ-ID {id.Value})";
-            var code = ReadWritable(BgkTypeField.Code);
+            var codeParameter = GetText(type, BgkTypeField.Code);
+            var code = codeParameter.AsString();
             if (string.IsNullOrWhiteSpace(code))
-                throw new InvalidOperationException($"{label} hat keinen Baugruppencode. Ohne BGK-Zuordnung bleiben Typkommentare und Beschreibung erhalten.");
-            return new Target(id, type.UniqueId, label, group.Count(), 0, code,
-                ReadWritable(BgkTypeField.TypeNumber), ReadWritable(BgkTypeField.TypeDescription));
+            {
+                unmarked.Add(new(id, type.UniqueId));
+                continue;
+            }
+            RequireWritable(BgkTypeField.Code, codeParameter, code);
+            marked.Add(new Target(id, type.UniqueId, label, group.Count(), 0, code,
+                ReadWritable(BgkTypeField.TypeNumber), ReadWritable(BgkTypeField.TypeDescription)));
 
             string? ReadWritable(BgkTypeField field)
             {
                 var parameter = GetText(type, field);
                 var oldValue = parameter.AsString();
-                if (!string.IsNullOrEmpty(oldValue) && parameter.IsReadOnly)
-                    throw new InvalidOperationException($"{BgkReferenceImportWriter.FieldName(field)} ist schreibgeschützt: {label}.");
+                RequireWritable(field, parameter, oldValue);
                 return oldValue;
             }
-        }).ToArray();
+
+            void RequireWritable(BgkTypeField field, Parameter parameter, string? oldValue)
+            {
+                if (!string.IsNullOrEmpty(oldValue) && parameter.IsReadOnly)
+                    throw new InvalidOperationException($"{BgkReferenceImportWriter.FieldName(field)} ist schreibgeschützt: {label}.");
+            }
+        }
+        if (marked.Count == 0)
+            throw new InvalidOperationException("Kein ausgewählter Typ hat einen Baugruppencode. Typkommentare und Beschreibungen bleiben erhalten.");
+        var targets = marked.ToArray();
         var counts = targets.ToDictionary(target => target.Id, _ => 0);
         // Count across the project, including instances not selected, visible, or in this view.
         using (var collector = new FilteredElementCollector(document).WhereElementIsNotElementType())
@@ -184,13 +200,16 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
                 throw new InvalidOperationException($"Die Instanzen konnten nicht eindeutig ermittelt werden: {target.Label}.");
             targets[i] = target with { TotalCount = count };
         }
-        return new Plan(selected, targets);
+        return new Plan(selected, targets, unmarked.ToArray());
     }
 
-    private static bool Confirm(string project, Target[] targets)
+    private static bool Confirm(string project, Plan plan)
     {
-        var details = string.Join("\n", targets.Select(target =>
+        var details = string.Join("\n", plan.Targets.Select(target =>
             $"• {target.Label}: {InstanceCount(target.TotalCount)} ({target.SelectedCount} ausgewählt)"));
+        int skipped = plan.UnmarkedTypes.Length;
+        if (skipped > 0)
+            details += $"\n\nÜbersprungen: {skipped} {(skipped == 1 ? "Typ" : "Typen")} ohne Baugruppencode.";
         return new TaskDialog("BGK-Daten löschen")
         {
             MainInstruction = "BGK-Daten an den ausgewählten Revit-Typen löschen?",

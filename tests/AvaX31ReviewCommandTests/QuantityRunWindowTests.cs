@@ -36,7 +36,7 @@ internal static class QuantityRunWindowTests
         .Single(combo => combo.DisplayMemberPath == "DisplayName");
     internal static StackPanel RunOptions(AvaQuantityRunWindow window) =>
         (StackPanel)System.Windows.LogicalTreeHelper.GetParent(Grouping(window))!;
-    internal static Button Button(AvaQuantityRunWindow window, string label) => Toolbars(window).SelectMany(panel => panel.Children.OfType<Button>())
+    internal static Button Button(AvaQuantityRunWindow window, string label) => Descendants<Button>((Grid)window.Content)
         .Single(button => Equals(button.Content, label));
     internal static void Choose(AvaQuantityRunWindow window, string label)
     {
@@ -191,7 +191,8 @@ internal static class QuantityRunWindowTests
     {
         var custom = new AvaQuantityViewSettings
         {
-            Columns = [new("Result", 0, true, 177), new("RevitElementId", 1, false, 123)],
+            // Legacy layouts placed Unit immediately after Result; retain the new EP/GP block.
+            Columns = [new("Result", 0, true, 177), new("RevitElementId", 1, false, 123), new("Unit", 2, true, 75)],
             Sorts = [new("Result", true), new("Ordinal", false)],
             Grouping = "Gewerk (Typ)", VisibleOnly = true
         };
@@ -207,8 +208,11 @@ internal static class QuantityRunWindowTests
             var result = grid.Columns.Single(column => column.SortMemberPath == "Result");
             var id = grid.Columns.Single(column => column.SortMemberPath == "RevitElementIdNumber");
             var formulaValues = grid.Columns.Single(column => column.SortMemberPath == "FormulaWithValues");
+            var ep = grid.Columns.Single(column => Equals(column.Header, "EP"));
+            var gp = grid.Columns.Single(column => Equals(column.Header, "GP"));
             var unit = grid.Columns.Single(column => column.SortMemberPath == "Unit");
-            Check(formulaValues.DisplayIndex == 0 && result.DisplayIndex == 1 && unit.DisplayIndex == 2
+            Check(formulaValues.DisplayIndex == 0 && result.DisplayIndex == 1
+                && ep.DisplayIndex == 2 && gp.DisplayIndex == 3 && unit.DisplayIndex == 4
                 && result.Width.Value == 177 && id.Visibility == Visibility.Collapsed,
                 $"Restore must apply stable column keys, visibility, display order, and widths ({result.DisplayIndex}, {result.Width.Value}, {id.Visibility}).");
             captured = Capture(window);
@@ -322,7 +326,7 @@ internal static class QuantityRunWindowTests
                 "The calculation/model row must start with recalculation, selection and isolation.");
             Check(toolbars[0].Children.OfType<Button>().Last().Content?.ToString() == "Filter zurücksetzen"
                 && toolbars[1].Children.OfType<Button>().Select(button => button.Content?.ToString())
-                    .SequenceEqual(["Alle Datensätze als berechnet markieren", "Alle Datensätze als berechnet demarkieren",
+                    .SequenceEqual(["Alle Datensätze als geprüft markieren", "Alle Datensätze als geprüft demarkieren",
                         "X31 exportieren", "X82 exportieren", "Excel exportieren", "X31 Viewer", "X82 Viewer"]),
                 "Model and filter actions stay in the first row; bulk status, exports and viewers are grouped in the second.");
             Check(missing == null, "Initialization must not post missing actions.");

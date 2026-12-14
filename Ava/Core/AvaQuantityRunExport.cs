@@ -29,10 +29,15 @@ public static class AvaQuantityRunExport
     public static void SaveX82(string path, AvaQuantityRun run) => SaveX82(path, run, null);
 
     public static void SaveX82(string path, AvaQuantityRun run, AvaExportDestination? destination)
+        => SaveX82(path, run, destination, out _);
+
+    internal static void SaveX82(string path, AvaQuantityRun run, AvaExportDestination? destination, out string? vatNotice)
     {
         var template = Prepare(run);
+        string? notice = null;
         Save(path, run, template.LvCatalog.Source, destination,
-            () => X82QuantityWriter.Serialize(template, ToTakeoffRows(run), includeRebDetails: false));
+            () => X82QuantityWriter.Serialize(template, ToTakeoffRows(run), includeRebDetails: false, out notice));
+        vatNotice = notice;
     }
 
     private static void Save(string path, AvaQuantityRun run, SourceStamp source,

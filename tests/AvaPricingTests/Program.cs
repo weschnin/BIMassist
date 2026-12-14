@@ -16,7 +16,10 @@ internal static class Program
             OverlayRoundTrip(); Console.WriteLine("PASS portable effective price overlay leaves master and stamp immutable");
             InvalidOverlaysDoNotReplaceOpenTemplate(); Console.WriteLine("PASS malformed price overlays are rejected before replacing the template");
             PartialTotals(); Console.WriteLine("PASS partial totals use authenticated legacy prices and VAT without defaults");
-            ExportOverlay(); Console.WriteLine("PASS X82 overlay prices, zero and source identity; official XSD validated"); return 0; }
+            CatalogExportIntoBodylessTitle(); Console.WriteLine("PASS LV-Ergänzungen preserves category metadata in DA82 schema order");
+            ExportOverlay(); Console.WriteLine("PASS X82 overlay prices, zero and source identity; official XSD validated");
+            MeasuredVatLimitations(); Console.WriteLine("PASS measured X82 blocks mixed VAT and reports when a uniform rate cannot be carried");
+            MeasuredSubtotalRejectsBidAdjustments(); Console.WriteLine("PASS measured subtotal declines bid-up/down adjustment fields"); return 0; }
         catch (Exception ex) { Console.WriteLine("FAIL " + ex); return 1; }
     }
     private static void ComputedElementIds()
@@ -127,6 +130,50 @@ internal static class Program
             Equal(vat == "" ? null : vat == "0.00" ? 25m : 26.75m, summary.GetType().GetProperty("Gross")!.GetValue(summary));
         }
     }
+    private static void CatalogExportIntoBodylessTitle()
+    {
+        XNamespace ns = "http://www.gaeb.de/GAEB_DA_XML/DA82/3.3";
+        const string xml = """
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><GAEBInfo><Version>3.3</Version><VersDate>2021-05</VersDate><Date>2026-01-01</Date></GAEBInfo><Award><DP>82</DP><BoQ ID="b">
+            <BoQInfo><Name>Empty title</Name><LblBoQ>Source</LblBoQ><Date>2026-01-01</Date><OutlCompl>AllTxt</OutlCompl>
+            <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn><BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo>
+            <BoQBody><BoQCtgy ID="empty" RNoPart="01"><LblTx><p><span>Leer</span></p></LblTx><NotApplBoQ>No</NotApplBoQ>
+            <CtlgAssign><CtlgID>ab</CtlgID><CtlgCode>abs</CtlgCode></CtlgAssign><Totals><Total>0</Total></Totals><AlterBidStatus>New</AlterBidStatus></BoQCtgy></BoQBody>
+            </BoQ></Award></GAEB>
+            """;
+        ValidateDa82(XDocument.Parse(xml));
+        using var source = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var editor = new TemplateEditor();
+        editor.ImportJson(TemplateJson.Serialize(new AvaTemplate { LvCatalog = CatalogReaders.ReadX82(source, "source.x82") }));
+        editor.AddLvSupplement(new("s", new("b", "empty", ["01"]), "", "0010", "Supplement", "m²", ""));
+        var before = TemplateJson.Serialize(editor.Document);
+        foreach (var supplementsOnly in new[] { true, false })
+        {
+            var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".x82");
+            try
+            {
+                X82QuantityWriter.SaveCatalog(path, editor.Document, supplementsOnly);
+                var saved = XDocument.Load(path);
+                ValidateDa82(saved);
+                var title = saved.Descendants(ns + "BoQCtgy").Single();
+                Check(title.Elements().Select(e => e.Name.LocalName).SequenceEqual(["LblTx", "NotApplBoQ", "CtlgAssign", "BoQBody", "AlterBidStatus"]),
+                    "Adding BoQBody must preserve existing category metadata in phase order.");
+                Equal("No", (string?)title.Element(ns + "NotApplBoQ"));
+                Equal("m²", (string?)title.Descendants(ns + "QU").Single());
+                Check(!title.Descendants(ns + "Qty").Any(), "Catalog supplement must not have a measured quantity.");
+            }
+            finally { File.Delete(path); }
+        }
+        Equal(before, TemplateJson.Serialize(editor.Document));
+    }
+
+    private static void ValidateDa82(XDocument document)
+    {
+        var schemas = new XmlSchemaSet { XmlResolver = new XmlUrlResolver() };
+        schemas.Add("http://www.gaeb.de/GAEB_DA_XML/DA82/3.3", Path.Combine(AppContext.BaseDirectory, "Fixtures/Official/GAEB_DA_XML_82_3.3_2021-05.xsd"));
+        document.Validate(schemas, (_, args) => throw new Exception(args.Message));
+    }
+
     private static void ExportOverlay()
     {
         const string xml = """
@@ -148,8 +195,7 @@ internal static class Program
         Equal(20m, AvaPricing.EffectiveUnitPrice(editor.Document, "p"));
         editor.AddLvSupplement(new("s", new("b", "", []), "p", "0020", "Supplement", "m", "") { UnitPrice = 0m });
         foreach (var output in new[] { X82QuantityWriter.SerializeCatalog(editor.Document, false),
-            X82QuantityWriter.SerializeCatalog(editor.Document, true),
-            X82QuantityWriter.Serialize(editor.Document, [new("p", 2m, "m", "", "1"), new("s", 3m, "m", "", "2")], false) })
+            X82QuantityWriter.SerializeCatalog(editor.Document, true) })
         {
             var doc = XDocument.Parse(output);
             foreach (var item in doc.Descendants(ns + "Item"))
@@ -158,13 +204,108 @@ internal static class Program
                 Equal(7m, (decimal?)item.Element(ns + "VAT"));
             }
             Check(!doc.Descendants(ns + "Totals").Any() && !doc.Descendants(ns + "IT").Any(), "No invented financial totals");
-            var schemas = new XmlSchemaSet { XmlResolver = new XmlUrlResolver() };
-            schemas.Add(ns.NamespaceName, Path.Combine(AppContext.BaseDirectory, "Fixtures/Official/GAEB_DA_XML_82_3.3_2021-05.xsd"));
-            doc.Validate(schemas, (_, args) => throw new Exception(args.Message));
+            ValidateDa82(doc);
         }
+        var records = new[] {
+            new AvaQuantityRecord(Guid.NewGuid(), "B0000001", "p", "0010", "Position", "m", "1", "", "", "", "", "", "", 2m),
+            new AvaQuantityRecord(Guid.NewGuid(), "B0000002", "s", "0020", "Supplement", "m", "2", "", "", "", "", "", "", 3m),
+            new AvaQuantityRecord(Guid.NewGuid(), "B0000003", "p", "0010", "Position", "m", "3", "", "", "", "", "", "", .0005m)
+        };
+        var savedTemplate = TemplateJson.Serialize(editor.Document);
+        var run = new AvaQuantityRun(AvaQuantityRunCodec.CurrentSchemaVersion, Guid.NewGuid(), DateTimeOffset.UtcNow,
+            "Testprojekt", "", "alle Elemente", savedTemplate, records);
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".x82");
+        try
+        {
+            AvaQuantityRunExport.SaveX82(path, run);
+            var measured = XDocument.Load(path);
+            ValidateDa82(measured);
+            var items = measured.Descendants(ns + "Item").ToArray();
+            Check(!items.Elements(ns + "VAT").Any(), "California X rejects position-level VAT in measured DA82");
+            Check(!items.Elements(ns + "IT").Any(), "Measured DA82 must not copy extended amounts");
+            Check(items.Elements(ns + "UP").Select(e => (decimal)e).SequenceEqual([20m, 0m]), "Effective unit prices changed");
+            Check(items.Elements(ns + "Qty").Select(e => (decimal)e).SequenceEqual([2.001m, 3m]), "Measured quantities changed");
+            Check(items.Elements(ns + "QU").All(e => e.Value == "m"), "Units changed");
+            var totals = measured.Descendants(ns + "BoQInfo").Single().Element(ns + "Totals")!;
+            Equal(7m, (decimal?)totals.Element(ns + "VAT"));
+            Equal(40.02m, (decimal?)totals.Element(ns + "Total"));
+            Equal(2, totals.Elements().Count());
+        }
+        finally { File.Delete(path); }
+        Equal(savedTemplate, TemplateJson.Serialize(editor.Document));
         Equal(stamp, editor.Document.LvCatalog.Source);
         Equal(-1.25m, editor.Document.LvCatalog.Entries.Single().UnitPrice);
     }
-    internal static void Check(bool value, string message) { if (!value) throw new Exception(message); }
+    private static void MeasuredVatLimitations()
+    {
+        XNamespace ns = "http://www.gaeb.de/GAEB_DA_XML/DA82/3.3";
+        const string xml = """
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><GAEBInfo><Version>3.3</Version><VersDate>2021-05</VersDate><Date>2026-01-01</Date></GAEBInfo><Award><DP>82</DP><BoQ ID="b">
+            <BoQInfo><Name>Mixed</Name><LblBoQ>Source</LblBoQ><Date>2026-01-01</Date><OutlCompl>AllTxt</OutlCompl><BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn><Totals><Total>81</Total><VAT>19</VAT></Totals></BoQInfo>
+            <BoQBody><Itemlist><Item ID="p" RNoPart="0010"><QU>m</QU><UP>12</UP><VAT>0</VAT></Item>
+            <Item ID="q" RNoPart="0020"><QU>m</QU></Item></Itemlist></BoQBody></BoQ></Award></GAEB>
+            """;
+        const string sourceTotals = "<Totals><Total>81</Total><VAT>19</VAT></Totals>";
+        var records = new[] {
+            new AvaQuantityRecord(Guid.NewGuid(), "B0000001", "p", "0010", "Position", "m", "1", "", "", "", "", "", "", 2m),
+            new AvaQuantityRecord(Guid.NewGuid(), "B0000002", "q", "0020", "Position", "m", "2", "", "", "", "", "", "", 3m)
+        };
+        AvaQuantityRun Run(string input)
+        {
+            ValidateDa82(XDocument.Parse(input));
+            using var source = new MemoryStream(Encoding.UTF8.GetBytes(input));
+            var template = new AvaTemplate { LvCatalog = CatalogReaders.ReadX82(source, "source.x82") };
+            return new(AvaQuantityRunCodec.CurrentSchemaVersion, Guid.NewGuid(), DateTimeOffset.UtcNow,
+                "Testprojekt", "", "alle Elemente", TemplateJson.Serialize(template), records);
+        }
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".x82");
+        try
+        {
+            foreach (var run in new[] { Run(xml), Run(xml.Replace(sourceTotals, "", StringComparison.Ordinal)) })
+            {
+                try { AvaQuantityRunExport.SaveX82(path, run); throw new Exception("Mixed or partially unknown VAT was silently exported"); }
+                catch (InvalidDataException ex) { Check(ex.Message.Contains("MwSt-Sätze", StringComparison.Ordinal), ex.Message); }
+                Check(!File.Exists(path), "Mixed VAT left a published export");
+            }
+            var mixed = Run(xml);
+            AvaQuantityRunExport.SaveX82(path, mixed with { Records = [records[0]] }, null, out var notice);
+            var zero = XDocument.Load(path);
+            ValidateDa82(zero);
+            Equal(null, notice);
+            var totals = zero.Descendants(ns + "BoQInfo").Single().Element(ns + "Totals")!;
+            Equal(0m, (decimal)totals.Element(ns + "VAT")!);
+            Equal(24m, (decimal)totals.Element(ns + "Total")!);
+            File.Delete(path);
+
+            AvaQuantityRunExport.SaveX82(path, mixed with { Records = [records[1]] }, null, out notice);
+            var unpriced = XDocument.Load(path);
+            ValidateDa82(unpriced);
+            Check(!unpriced.Descendants(ns + "VAT").Any() && !unpriced.Descendants(ns + "Totals").Any(), "Unpriced quantities must not invent a subtotal or transfer item VAT");
+            Check(notice?.Contains("MwSt nicht übertragen", StringComparison.Ordinal) == true, "Missing VAT on export needs an explicit notice");
+
+
+        }
+        finally { File.Delete(path); }
+    }
+
+    private static void MeasuredSubtotalRejectsBidAdjustments()
+    {
+        XNamespace ns = "http://www.gaeb.de/GAEB_DA_XML/DA82/3.3";
+        var method = typeof(X82QuantityWriter).GetMethod("TryMeasuredSubtotal",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            ?? throw new Exception("Measured-subtotal guard was not found");
+        foreach (var adjustment in new[] { "BidUpDownReq", "BidUpDownPct" })
+        {
+            var boq = new XElement(ns + "BoQ", new XElement(ns + "BoQBody", new XElement(ns + "Item",
+                new XAttribute("ID", "adjusted"), new XElement(ns + "UP", "10"), new XElement(ns + "Qty", "2"),
+                new XElement(ns + adjustment, adjustment == "BidUpDownReq" ? "Yes" : "5"))));
+            var items = boq.Descendants(ns + "Item").ToArray();
+            var args = new object?[] { boq, items, 0m };
+            var safe = (bool)method.Invoke(null, args)!;
+            Check(!safe, adjustment + " makes the measured subtotal incomplete; do not rebuild LV VAT totals");
+        }
+    }
+
+    internal static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
     internal static void Equal(object? expected, object? actual) => Check(Equals(expected, actual), $"Expected {expected ?? "null"}, actual {actual ?? "null"}");
 }

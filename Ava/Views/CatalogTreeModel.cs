@@ -48,7 +48,7 @@ internal static class CatalogTreeModel
             else roots.Add(nodes[bgk.Key]);
         }
         roots = roots.OrderBy(node => node.Key, StringComparer.Ordinal).ToList();
-        return Filter(roots, filter);
+        return FilterHierarchy(roots, filter, node => node.Label, node => node.Children);
     }
 
     public static List<CatalogTreeNode> BuildLv(AvaTemplate template, string filter = "", bool includeUnresolved = false)
@@ -135,7 +135,7 @@ internal static class CatalogTreeModel
                 }
             }
         }
-        return Filter(roots, filter);
+        return FilterHierarchy(roots, filter, node => node.Label, node => node.Children);
     }
 
     private static CatalogTreeNode ProjectTitleNode(LvProjectTitle title) => new(
@@ -251,46 +251,26 @@ internal static class CatalogTreeModel
         return ids.Distinct(StringComparer.Ordinal).ToArray();
     }
 
-    private static List<CatalogTreeNode> Filter(IEnumerable<CatalogTreeNode> nodes, string filter)
+    // Builders pass newly constructed trees; pruning only these display nodes leaves the template untouched.
+    internal static List<T> FilterHierarchy<T>(List<T> roots, string filter, Func<T, string> label, Func<T, List<T>> children)
     {
-        if (string.IsNullOrWhiteSpace(filter)) return nodes.ToList();
+        if (string.IsNullOrWhiteSpace(filter)) return roots;
         var terms = filter.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        return Filter(nodes, terms, new HashSet<int>());
-    }
-
-    private static List<CatalogTreeNode> Filter(IEnumerable<CatalogTreeNode> nodes, string[] terms, HashSet<int> inheritedMatches)
-    {
-        var result = new List<CatalogTreeNode>();
-        foreach (var source in nodes)
+        bool Keep(T node, HashSet<int> inheritedMatches)
         {
             var matches = new HashSet<int>(inheritedMatches);
+            var text = label(node);
             for (var index = 0; index < terms.Length; index++)
-                if (source.Label.Contains(terms[index], StringComparison.OrdinalIgnoreCase)) matches.Add(index);
-            if (matches.Count == terms.Length)
-            {
-                result.Add(Clone(source));
-                continue;
-            }
-            var children = Filter(source.Children, terms, matches);
-            if (children.Count == 0) continue;
-            var copy = CopyWithoutChildren(source);
-            copy.Children.AddRange(children);
-            result.Add(copy);
+                if (text.Contains(terms[index], StringComparison.OrdinalIgnoreCase)) matches.Add(index);
+            if (matches.Count == terms.Length) return true;
+            var descendants = children(node);
+            descendants.RemoveAll(child => !Keep(child, matches));
+            return descendants.Count > 0;
         }
-        return result;
+        var empty = new HashSet<int>();
+        roots.RemoveAll(root => !Keep(root, empty));
+        return roots;
     }
-
-    private static CatalogTreeNode Clone(CatalogTreeNode node)
-    {
-        var copy = CopyWithoutChildren(node);
-        foreach (var child in node.Children) copy.Children.Add(Clone(child));
-        return copy;
-    }
-
-    private static CatalogTreeNode CopyWithoutChildren(CatalogTreeNode node) => new(node.Key, node.Label, node.SourceId)
-        { LvTitle = node.LvTitle, IsLvSupplement = node.IsLvSupplement, IsUnresolvedLvSupplement = node.IsUnresolvedLvSupplement,
-            CanAddLvSupplement = node.CanAddLvSupplement, IsLvProjectTitle = node.IsLvProjectTitle,
-            LvTitlePlacements = node.LvTitlePlacements, LvPositionPlacementHint = node.LvPositionPlacementHint };
 
     private static string ReadText(XElement? element)
     {

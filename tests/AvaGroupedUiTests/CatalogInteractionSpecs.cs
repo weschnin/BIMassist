@@ -21,6 +21,7 @@ internal static class CatalogInteractionSpecs
         TemplateButtonStylesReserveRedForDestructiveActions();
         ValidationMessageColumnHasFullTextTooltip();
         MappingMoveButtonsUseAccessibleArrows();
+        MappingSearchFiltersExactPaths();
         OnlyBgkCatalogSourceRowIsRemoved();
         LvPriceLabelsDistinguishMissingFromZero();
         DuplicateMappingIsRevealed();
@@ -102,6 +103,7 @@ internal static class CatalogInteractionSpecs
                 ("LvTitleAdd", "Titel hinzufügen…"), ("LvSupplementAdd", "Position hinzufügen…"),
                 ("LvTitleEdit", "Titel bearbeiten…"), ("LvTitleRemove", "Titel löschen…"),
                 ("LvSupplementEdit", "Position bearbeiten…"), ("LvSupplementRemove", "Position löschen…"),
+                ("LvSupplementDuplicate", "Position duplizieren…"),
                 ("LvSupplementUp", "↑"), ("LvSupplementDown", "↓")
             }) Check(w.FindName(name) is Button b && Equals(b.Content, label), "Wrong LV action caption: " + name);
             foreach (var (name, label) in new[]
@@ -122,9 +124,15 @@ internal static class CatalogInteractionSpecs
                 && groups["LvActionsPositions"].Children.OfType<TextBlock>().Any(label => label.Text == "LV-Positionen")
                 && Visual<Button>(groups["LvActionsFiles"]).Count() == 3
                 && Visual<Button>(groups["LvActionsTitles"]).Count() == 3
-                && Visual<Button>(groups["LvActionsPositions"]).Count() == 5,
+                && Visual<Button>(groups["LvActionsPositions"]).Count() == 6,
                 "LV title and position actions must be grouped with their related operations.");
             var tree = Field<TreeView>(w, "lvCatalogTree");
+            var editPosition = (Button)w.FindName("LvSupplementEdit");
+            var duplicatePosition = (Button)w.FindName("LvSupplementDuplicate");
+            var editLocation = editPosition.TranslatePoint(new Point(), groups["LvActionsPositions"]);
+            var duplicateLocation = duplicatePosition.TranslatePoint(new Point(), groups["LvActionsPositions"]);
+            Check(duplicateLocation.X >= editLocation.X + editPosition.ActualWidth && Math.Abs(duplicateLocation.Y - editLocation.Y) < 1,
+                "Position duplizieren must render directly right of Position bearbeiten at minimum window width.");
             Check(tree.ActualHeight > 100, $"Grouped toolbar must leave a usable LV tree at minimum window size: {tree.ActualWidth}x{tree.ActualHeight}.");
         }
         finally { w.Close(); }
@@ -207,6 +215,49 @@ internal static class CatalogInteractionSpecs
                 Check(peer.GetName() == actionName && Equals(button.ToolTip, actionName),
                     $"{name} must expose '{actionName}' as its accessible name and tooltip.");
             }
+        }
+        finally { w.Close(); }
+    }
+
+    private static void MappingSearchFiltersExactPaths()
+    {
+        var fixture = Fixture();
+        fixture.LvCatalog.Entries.AddRange([new("target", "b", ["01"], "01", "Dichtungsbahn", "", "m²"),
+            new("sibling", "b", ["02"], "02", "Verschraubung", "", "St")]);
+        fixture.Mappings.Add(new() { BgkKey = "03", TypeNumber = "110", Positions = [new() { LvItemId = "target" }, new() { LvItemId = "sibling" }] });
+        var rule = fixture.Mappings.Single();
+        string targetKey = "position:" + rule.Id + ":" + rule.Positions[0].Id;
+        string siblingKey = "position:" + rule.Id + ":" + rule.Positions[1].Id;
+        var w = Window(fixture);
+        try
+        {
+            w.Show(); Tabs(w).SelectedIndex = 4; Pump(w);
+            var search = w.FindName("MappingSearch") as TextBox;
+            Check(search?.Parent is DockPanel row && row.Children.OfType<TextBlock>().Any(label => label.Text == "Zuordnungen durchsuchen")
+                && System.Windows.Automation.AutomationProperties.GetName(search) == "Zuordnungen durchsuchen"
+                && w.FindName("MappingExpandAll") is Button expand && expand.Parent is WrapPanel controls && ReferenceEquals(controls.Parent, row),
+                "Zuordnungen must have an accessible search field beside the expand controls, like the catalogs");
+            var tree = (TreeView)w.FindName("MappingsTree");
+            var editor = Field<TemplateEditor>(w, "editor");
+            string before = TemplateJson.Serialize(editor.Document);
+            Check(!Find(tree, "bgk:03").IsExpanded, "Unfiltered mapping tree starts collapsed");
+            search!.Text = "  THIRD   110 dichtungsBAHN "; Pump(w);
+            var target = Find(tree, targetKey);
+            Check(target.IsVisible && Find(tree, "bgk:03/typ:110").IsExpanded && Rows(tree).Count() == 4,
+                "Search terms must match case-insensitively across ancestors and show only the exact path to the match");
+            search.Text = "third verschraubung"; Pump(w);
+            Check(Find(tree, siblingKey).IsVisible && !Rows(tree).Any(item => ((MappingTreeNode)item.Tag).Key == targetKey),
+                "Changing the search must filter from the complete mapping tree, not the previous results");
+            search.Text = "kein Treffer"; Pump(w);
+            Check(tree.Items.Count == 0, "An unmatched search must show no stale rows");
+            search.Clear(); Pump(w);
+            Check(!Find(tree, "bgk:03").IsExpanded && Rows(tree).Count() == 7,
+                "Clearing search must restore all rows and the prior unfiltered expansion state");
+            search.Text = "kein Treffer"; Pump(w);
+            w.RefreshMappings("rule:" + rule.Id, reveal: true); Pump(w);
+            Check(search.Text == "" && tree.SelectedItem is TreeViewItem { Tag: MappingTreeNode node } && node.Rule?.Id == rule.Id,
+                "Revealing a committed rule must not leave it hidden under an incompatible query");
+            Check(TemplateJson.Serialize(editor.Document) == before, "Filtering and revealing must not rewrite mappings or catalogs");
         }
         finally { w.Close(); }
     }

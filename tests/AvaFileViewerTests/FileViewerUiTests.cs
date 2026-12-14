@@ -70,11 +70,16 @@ internal static class FileViewerUiTests
             Program.Check(!ReferenceEquals(modelRow, fileRow)
                 && new[] { "Neu berechnen", "Selektieren", "Isolieren", "Fehlende selektieren", "Fehlende isolieren" }
                     .All(label => ReferenceEquals(buttons[label].Parent, modelRow))
-                && new[] { "X31 Viewer", "X82 Viewer", "X82 exportieren", "Excel exportieren", "AVA-Vorlage öffnen" }
+                && new[] { "X31 Viewer", "X82 Viewer", "X82 exportieren", "Excel exportieren" }
                     .All(label => ReferenceEquals(buttons[label].Parent, fileRow)),
                 "Model actions must live on the first toolbar row, with the file viewers by the exports on the second.");
-            Program.Check(buttons.Values.All(button => ReferenceEquals(button.Parent, modelRow) || ReferenceEquals(button.Parent, fileRow)),
-                "Every toolbar button must be in one of the two rows.");
+            var templateButton = buttons["AVA-Vorlage öffnen"];
+            Program.Check(templateButton.Parent is StackPanel options && options.Children.IndexOf(templateButton) > 0
+                && options.Children[options.Children.IndexOf(templateButton) - 1] is CheckBox scope
+                && Equals(scope.Content, "Nur sichtbare Elemente"), "Template navigation belongs beside the scope checkbox.");
+            Program.Check(buttons.Values.Where(button => button != templateButton)
+                .All(button => ReferenceEquals(button.Parent, modelRow) || ReferenceEquals(button.Parent, fileRow)),
+                "Every action other than heading navigation must be in one of the two toolbar rows.");
             foreach (var group in buttons.Values.GroupBy(button => button.Parent))
             {
                 Program.Check(group.Select(button => button.TranslatePoint(new Point(0, 0), layout).Y).Distinct().Count() == 1,

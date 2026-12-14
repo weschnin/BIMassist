@@ -189,11 +189,14 @@ public sealed class AvaExportDestination
     private static void CheckReplacementMetadata(SafeFileHandle original, FileState state, FileStream output)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        // Don't silently replace new-inherited permissions for the original's owner/group/DACL,
-        // or drop special attributes or named data streams that ReplaceFile could have preserved.
+        // Preserve the original's owner/group/DACL and reject special attributes or named streams.
+        // NTFS compression is safe only when the held sibling already has the same attribute.
         using var existing = BorrowReadStream(original);
         const AccessControlSections security = AccessControlSections.Access | AccessControlSections.Owner | AccessControlSections.Group;
-        if ((state.Attributes & ~(FileAttributes.Archive | FileAttributes.Normal)) != 0
+        const FileAttributes ordinary = FileAttributes.Archive | FileAttributes.Normal;
+        var attributes = state.Attributes & ~ordinary;
+        if ((attributes & ~FileAttributes.Compressed) != 0
+            || attributes != (GetAttributes(output.SafeFileHandle) & ~ordinary)
             || existing.GetAccessControl().GetSecurityDescriptorSddlForm(security) != output.GetAccessControl().GetSecurityDescriptorSddlForm(security)
             || HasNamedStream(original))
             throw new IOException("Die vorhandene Datei hat besondere Attribute, Zugriffsrechte oder Datenströme. Wählen Sie einen neuen Exportdateinamen.");

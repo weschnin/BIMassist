@@ -13,15 +13,20 @@ public static partial class X82QuantityWriter
 {
     private static readonly XNamespace Ns = "http://www.gaeb.de/GAEB_DA_XML/DA82/3.3";
 
-    public static string Serialize(AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows, bool includeRebDetails = true)
+    public static string Serialize(AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows, bool includeRebDetails = true) =>
+        Serialize(template, rows, includeRebDetails, out _);
+
+    internal static string Serialize(AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows, bool includeRebDetails,
+        out string? vatNotice)
     {
+        vatNotice = null;
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(rows);
         if (rows.Count == 0) throw new InvalidDataException("Keine Mengenzeilen für den X82-Export vorhanden.");
         var document = ReadVerifiedCatalog(template);
 
         var supplementEntries = X31Writer.PlaceMeasuredSupplements(document, template, rows);
-        ApplyEffectivePrices(document, template);
+        ApplyEffectivePrices(document, template, materializeItemVat: includeRebDetails);
         var catalog = template.LvCatalog.Entries.Concat(supplementEntries).ToDictionary(entry => entry.Id, StringComparer.Ordinal);
         var totals = new Dictionary<string, decimal>(StringComparer.Ordinal);
         foreach (var row in rows)
@@ -130,8 +135,11 @@ public static partial class X82QuantityWriter
         {
             // An LV exchange carries cumulative Item/Qty. Transfer detailed REB rows separately as X31.
             // The input LV's computed financial totals no longer describe the reduced LV and new quantities.
+            var staleTotals = document.Descendants(Ns + "Totals").ToArray();
+            vatNotice = MoveMeasuredVatToBoq(document, template, catalog);
+            staleTotals.Remove();
             document.Descendants().Where(element => element.Name.Namespace == Ns
-                && element.Name.LocalName is "QtyDetermInfo" or "QtyDeterm" or "Totals").Remove();
+                && element.Name.LocalName is "QtyDetermInfo" or "QtyDeterm").Remove();
             foreach (var markup in document.Descendants(Ns + "MarkupItem"))
             {
                 markup.Element(Ns + "ITMarkup")?.Remove();
@@ -225,7 +233,64 @@ public static partial class X82QuantityWriter
         SaveDocument(path, content, template.LvCatalog.Source, destination: null, protectedPaths);
     }
 
-    private static void ApplyEffectivePrices(XDocument document, AvaTemplate template)
+    private static string? MoveMeasuredVatToBoq(XDocument document, AvaTemplate template, IReadOnlyDictionary<string, LvEntry> catalog)
+    {
+        string? notice = null;
+        foreach (var boq in document.Descendants(Ns + "BoQ"))
+        {
+            var items = boq.Descendants(Ns + "Item").ToArray();
+            var rates = items.Select(item => AvaPricing.EffectiveVat(template, catalog[RequiredAttribute(item, "ID")]))
+                .Distinct().ToArray();
+            if (rates.Length > 1)
+                throw new InvalidDataException("X82-Export abgebrochen: Die ermittelten Positionen haben unterschiedliche oder teilweise unbekannte MwSt-Sätze. "
+                    + "Das X82-Aufmaß überträgt keine MwSt je Position. Mengen können separat als X31 exportiert werden.");
+            items.Elements(Ns + "VAT").Remove();
+            if (rates.SingleOrDefault() is not { } vat) continue;
+
+            // DA82 requires Total whenever BoQInfo/Totals carries VAT. Rebuild only a
+            // defensible subtotal of ordinary priced positions, never copy an old amount.
+            var info = boq.Element(Ns + "BoQInfo");
+            if (info == null || decimal.Round(vat, 2) != vat || !TryMeasuredSubtotal(boq, items, out var subtotal))
+            {
+                notice = "MwSt nicht übertragen: Für den LV-weiten Satz benötigt DA82 eine neue LV-Summe, die aus den ermittelten Positionen nicht eindeutig berechnet werden kann. Bitte MwSt im Zielprogramm prüfen.";
+                continue;
+            }
+            var totals = new XElement(Ns + "Totals", new XElement(Ns + "Total", subtotal), new XElement(Ns + "VAT", vat));
+            var successor = info.Elements().FirstOrDefault(element => element.Name == Ns + "Totals"
+                || element.Name == Ns + "Ctlg" || element.Name == Ns + "QtyDetermInfo");
+            if (successor != null) successor.AddBeforeSelf(totals);
+            else info.Add(totals);
+        }
+        return notice;
+    }
+
+    private static bool TryMeasuredSubtotal(XElement boq, IReadOnlyList<XElement> items, out decimal subtotal)
+    {
+        subtotal = 0;
+        if (boq.Descendants(Ns + "MarkupItem").Any()
+            || boq.Descendants(Ns + "Totals").Elements().Any(element => element.Name.Namespace == Ns
+                && element.Name.LocalName is "DiscountPcnt" or "DiscountAmt" or "TotalLSUM")
+            || boq.Descendants(Ns + "BoQCtgy").Elements().Any(element => element.Name.Namespace == Ns
+                && (element.Name.LocalName is "ALNBGroupNo" or "AlterBidStatus"
+                    || element.Name.LocalName == "NotApplBoQ" && element.Value.Trim() != "No")))
+            return false;
+        foreach (var item in items)
+        {
+            if (item.Elements().Any(element => element.Name.Namespace == Ns
+                && (element.Name.LocalName is "ALNGroupNo" or "Provis" or "HoldOutType" or "UseDur" or "QtyTBD"
+                    or "UP110" or "DiscountPcnt" or "BidUpDownReq" or "BidUpDownPct" or "TimeQu" or "SumDescr" or "AlterBidStatus"
+                    || (element.Name.LocalName is "LumpSumItem" or "NotAppl" or "MarkupIt") && element.Value.Trim() != "No"))
+                || item.Element(Ns + "UP") is not { } price || !CatalogReaders.TryReadXmlDecimal(price, out var unitPrice)
+                || !CatalogReaders.TryReadXmlDecimal(item.Element(Ns + "Qty")!, out var quantity))
+                return false;
+            try { subtotal += decimal.Round(quantity * unitPrice, 2, MidpointRounding.AwayFromZero); }
+            catch (OverflowException) { return false; }
+        }
+        // The DA82 Total type allows at most 13 digits, including up to two decimals.
+        return subtotal.ToString("0.##", CultureInfo.InvariantCulture).Count(char.IsAsciiDigit) <= 13;
+    }
+
+    private static void ApplyEffectivePrices(XDocument document, AvaTemplate template, bool materializeItemVat = true)
     {
         var entries = template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
         var overrides = AvaPricing.ActivePriceOverrides(template);
@@ -241,7 +306,7 @@ public static partial class X82QuantityWriter
                 SetOrdered("UP", priceOverride.UnitPrice);
             // Totals containers are removed below. Preserve their inherited rate explicitly,
             // not their stale amounts, so reopening the exchange does not lose actual VAT.
-            if (AvaPricing.EffectiveVat(template, entry) is { } vat) SetOrdered("VAT", vat);
+            if (materializeItemVat && AvaPricing.EffectiveVat(template, entry) is { } vat) SetOrdered("VAT", vat);
 
             void SetOrdered(string name, decimal value)
             {

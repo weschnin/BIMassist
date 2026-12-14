@@ -26,6 +26,8 @@ internal sealed class AvaQuantityRunWindow : Window
 
 
     private const string ResultFormat = "0.###";
+    private const string PriceFormat = "0.00";
+    private static readonly CultureInfo PriceCulture = CultureInfo.GetCultureInfo("de-DE");
     private const string ComputedHelp = "Der Status wird pro Revit-ElementID gespeichert. Alle Zeilen mit derselben ElementID teilen diesen Status. "
         + "Bei einer ausgewählten Zeile gilt die Änderung für alle ausgewählten Zeilen, sonst nur für die angeklickte Zeile.";
     private readonly ObservableCollection<RunRow> rows = [];
@@ -142,6 +144,8 @@ internal sealed class AvaQuantityRunWindow : Window
         runOptions.Children.Add(new TextBlock { Text = "Gruppierung:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
         runOptions.Children.Add(groupingSelector);
         runOptions.Children.Add(visibleOnly);
+        if (openTemplate != null)
+            runOptions.Children.Add(Button("AVA-Vorlage öffnen", openTemplate));
         heading.Children.Add(runOptions);
 
         var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true));
@@ -160,14 +164,14 @@ internal sealed class AvaQuantityRunWindow : Window
         isolateMissing.ToolTip = missingExplanation;
         selectMissing.IsEnabled = selectionActionsEnabled && postMissing != null;
         isolateMissing.IsEnabled = selectionActionsEnabled && postMissing != null;
-        var markComputedButton = Button("Alle Datensätze als berechnet markieren", () => ApplyComputed(rows, true));
-        var unmarkComputedButton = Button("Alle Datensätze als berechnet demarkieren", () => ApplyComputed(rows, false));
+        var markComputedButton = Button("Alle Datensätze als geprüft markieren", () => ApplyComputed(rows, true));
+        var unmarkComputedButton = Button("Alle Datensätze als geprüft demarkieren", () => ApplyComputed(rows, false));
         markComputedButton.IsEnabled = unmarkComputedButton.IsEnabled = this.postSetComputed != null;
         markComputedButton.ToolTip = unmarkComputedButton.ToolTip =
             "Gilt für alle ElementIDs des aktuellen Mengenermittlungslaufs, auch für ausgefilterte Zeilen.";
-        var isolateUncomputedButton = Button("Noch nicht berechnete Elemente isolieren", () => postUncomputedIsolation?.Invoke());
+        var isolateUncomputedButton = Button("Noch nicht geprüfte Elemente isolieren", () => postUncomputedIsolation?.Invoke());
         isolateUncomputedButton.IsEnabled = selectionActionsEnabled && postUncomputedIsolation != null;
-        isolateUncomputedButton.ToolTip = "Isoliert physische Modellkandidaten im aktiven Ansichtsbereich, deren ElementID im Projekt noch nicht als berechnet markiert ist.";
+        isolateUncomputedButton.ToolTip = "Isoliert physische Modellkandidaten im aktiven Ansichtsbereich, deren ElementID im Projekt noch nicht als geprüft markiert ist.";
         toolbar.Children.Add(recalculateButton);
         toolbar.Children.Add(ToolbarDivider());
         toolbar.Children.Add(selectButton);
@@ -220,8 +224,6 @@ internal sealed class AvaQuantityRunWindow : Window
         x82Viewer.ToolTip = "X82-Datei im bestehenden LV-Viewer öffnen; keine Zeilenauswahl erforderlich.";
         files.Children.Add(x31Viewer);
         files.Children.Add(x82Viewer);
-        if (openTemplate != null)
-            files.Children.Add(Button("AVA-Vorlage öffnen", openTemplate));
         Grid.SetRow(files, 2);
         layout.Children.Add(files);
 
@@ -246,10 +248,11 @@ internal sealed class AvaQuantityRunWindow : Window
         AddColumn("Revit-ElementID", nameof(RunRow.RevitElementId), 130);
         AddColumn("Formel mit Parametern", nameof(RunRow.FormulaWithParameters), 260);
         quantityColumns = [AddColumn("Formel mit Werten", nameof(RunRow.FormulaWithValues), 280),
-            AddColumn("Ergebnis", nameof(RunRow.Result), 100), AddColumn("Einheit", nameof(RunRow.Unit), 75)];
+            AddColumn("Ergebnis", nameof(RunRow.Result), 100), AddColumn("EP", nameof(RunRow.UnitPrice), 90),
+            AddColumn("GP", nameof(RunRow.LinePrice), 90), AddColumn("Einheit", nameof(RunRow.Unit), 75)];
         grid.Columns.Add(new ComputedColumn(SnapshotComputedTargets, ApplyComputed, this.postSetComputed != null)
         {
-            Header = "Berechnet", SortMemberPath = nameof(RunRow.IsComputed),
+            Header = "geprüft", SortMemberPath = nameof(RunRow.IsComputed),
             Binding = new Binding(nameof(RunRow.IsComputed)) { Mode = BindingMode.OneWay },
             Width = new DataGridLength(100), IsReadOnly = true
         });
@@ -419,7 +422,6 @@ internal sealed class AvaQuantityRunWindow : Window
                 rows.Add(new RunRow(record, pricedEntries.TryGetValue(record.LvItemId, out var entry) && entry.Unit == record.Unit ? entry.UnitPrice : null,
                     id.HasValue && computedElementIds.Contains(id.Value)));
             }
-            RefreshFinancialTotals();
             groupingSelector.SelectedItem = options.FirstOrDefault(choice => choice.DisplayName == selectedParameter) ?? options[0];
             ApplyGrouping(groupingSelector.SelectedItem as GroupingChoice);
             FitContentColumns(hasRun ? grid.Columns : grid.Columns.OfType<DataGridTextColumn>());
@@ -449,7 +451,7 @@ internal sealed class AvaQuantityRunWindow : Window
             double width = 60;
             var texts = (column is DataGridTextColumn
                     ? rows.Select(row => row.Cell(ColumnKey(column.SortMemberPath)) is { } value
-                        ? value is decimal number ? number.ToString(ResultFormat, culture) : value.ToString() ?? "" : "")
+                        ? value is decimal number ? FormatNumber(number, column.SortMemberPath, culture) : value.ToString() ?? "" : "")
                     : Enumerable.Empty<string>())
                 .Append(column.Header?.ToString() ?? "").Distinct(StringComparer.Ordinal);
             foreach (var text in texts)
@@ -473,7 +475,7 @@ internal sealed class AvaQuantityRunWindow : Window
             if (financialWarning.Text.Length == 0) financialWarning.Text = "Kostenberechnung nicht verfügbar.";
             return;
         }
-        var culture = CultureInfo.GetCultureInfo("de-DE");
+        var culture = PriceCulture;
         if (!decimal.TryParse(vatPercent.Text, NumberStyles.Number, culture, out var percent) || percent is < 0 or > 100)
         {
             netAmount.Text = vatAmount.Text = grossAmount.Text = "ungültig";
@@ -483,15 +485,21 @@ internal sealed class AvaQuantityRunWindow : Window
         }
         try
         {
-            var summary = AvaPricing.CalculateAtVatRate(currentTemplate,
-                CurrentRun.Records.Select(record => (record.LvItemId, record.Unit, record.Result)), percent);
-            var gross = summary.Gross!.Value;
-            netAmount.Text = summary.Net.ToString("N2", culture) + " €";
-            vatAmount.Text = (gross - summary.Net).ToString("N2", culture) + " €";
+            decimal net = 0;
+            var missingPrices = 0;
+            foreach (RunRow row in rowsView)
+            {
+                if (row.MissingPrice) missingPrices++;
+                else net += row.LinePrice ?? throw new OverflowException("Ein Gesamtpreis liegt außerhalb des Zahlenbereichs.");
+            }
+            var vat = RoundPrice(net * (percent / 100m));
+            var gross = net + vat;
+            netAmount.Text = net.ToString("N2", culture) + " €";
+            vatAmount.Text = vat.ToString("N2", culture) + " €";
             grossAmount.Text = gross.ToString("N2", culture) + " €";
-            SetAmountsError(summary.MissingPriceRows > 0);
-            financialWarning.Text = summary.MissingPriceRows > 0
-                ? $"{summary.MissingPriceRows} Zeile(n) ohne Einheitspreis; Beträge sind Teilsummen und rot markiert." : "";
+            SetAmountsError(missingPrices > 0);
+            financialWarning.Text = missingPrices > 0
+                ? $"{missingPrices} Zeile(n) ohne Einheitspreis; Beträge sind Teilsummen und rot markiert." : "";
         }
         catch (Exception ex) when (ex is ArgumentOutOfRangeException or OverflowException or ArgumentException)
         {
@@ -623,7 +631,7 @@ internal sealed class AvaQuantityRunWindow : Window
             var label = value switch
             {
                 "" => "(Leer)",
-                decimal number => number.ToString(ResultFormat, culture),
+                decimal number => FormatNumber(number, column.SortMemberPath, culture),
                 _ => value.ToString()
             };
             // TextBlock preserves underscores instead of interpreting them as access keys.
@@ -665,6 +673,7 @@ internal sealed class AvaQuantityRunWindow : Window
         var count = columnFilters.Count == 0 ? $"{rows.Count}" : $"{grid.Items.Count} von {rows.Count}";
         status.Text = $"{count} Mengenermittlungsdatensätze im letzten Lauf. Rechtsklick auf eine Zelle zum Filtern und Sortieren; Rechtsklick auf einen Spaltenkopf zur Spaltenauswahl."
             + (actionsEnabled ? "" : " Neuberechnung ist in dieser Ansicht noch nicht angeboten.");
+        RefreshFinancialTotals();
     }
 
     private void SortColumn(object? sender, DataGridSortingEventArgs args)
@@ -835,12 +844,24 @@ internal sealed class AvaQuantityRunWindow : Window
     private static string ColumnKey(string sortProperty) => sortProperty == nameof(RunRow.RevitElementIdNumber)
         ? nameof(RunRow.RevitElementId) : sortProperty;
 
+    private static bool IsPriceColumn(string property) => property is nameof(RunRow.UnitPrice) or nameof(RunRow.LinePrice);
+
+    private static decimal RoundPrice(decimal value) => decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+
+    private static string FormatNumber(decimal value, string property, CultureInfo culture) => IsPriceColumn(property)
+        ? value.ToString(PriceFormat, PriceCulture) : value.ToString(ResultFormat, culture);
+
     private DataGridTextColumn AddColumn(string header, string property, double width, bool mandatory = false)
     {
         DataGridTextColumn column = mandatory ? new MandatoryColumn() : new DataGridTextColumn();
         column.Header = header;
         column.SortMemberPath = property == nameof(RunRow.RevitElementId) ? nameof(RunRow.RevitElementIdNumber) : property;
-        column.Binding = new Binding(property) { Mode = BindingMode.OneWay, StringFormat = property == nameof(RunRow.Result) ? ResultFormat : null };
+        column.Binding = new Binding(property)
+        {
+            Mode = BindingMode.OneWay,
+            StringFormat = IsPriceColumn(property) ? PriceFormat : property == nameof(RunRow.Result) ? ResultFormat : null,
+            ConverterCulture = IsPriceColumn(property) ? PriceCulture : null
+        };
         column.Width = new DataGridLength(width);
         if (mandatory) column.MinWidth = Math.Min(width, 100);
         column.CanUserReorder = !mandatory;
@@ -894,7 +915,7 @@ internal sealed class AvaQuantityRunWindow : Window
                 ToolTip = ComputedHelp
             };
             check.SetResourceReference(StyleProperty, "Ui.CheckBox");
-            AutomationProperties.SetName(check, "Berechnet");
+            AutomationProperties.SetName(check, "geprüft");
             AutomationProperties.SetHelpText(check, ComputedHelp);
             ToolTipService.SetShowOnDisabled(check, true);
             check.SetBinding(ToggleButton.IsCheckedProperty, Binding);
@@ -966,6 +987,7 @@ internal sealed class AvaQuantityRunWindow : Window
     {
         private GroupingChoice? selectedGrouping;
         private bool computed = isComputed;
+        private readonly decimal? linePrice = GetLinePrice(record.Result, unitPrice);
         public event PropertyChangedEventHandler? PropertyChanged;
         public void SetGrouping(GroupingChoice? choice)
         {
@@ -981,6 +1003,8 @@ internal sealed class AvaQuantityRunWindow : Window
 
         public string Ordinal => record.Ordinal;
         public bool MissingPrice => !unitPrice.HasValue;
+        public decimal? UnitPrice => unitPrice is { } price ? RoundPrice(price) : null;
+        public decimal? LinePrice => linePrice;
         public bool IsComputed => computed;
         public string Kurztext => record.Kurztext;
         public string Unit => record.Unit;
@@ -1021,8 +1045,17 @@ internal sealed class AvaQuantityRunWindow : Window
             nameof(BgkTypeNumber) => BgkTypeNumber,
             nameof(BgkTypeDescription) => BgkTypeDescription,
             nameof(Result) => Result,
+            nameof(UnitPrice) => UnitPrice,
+            nameof(LinePrice) => LinePrice,
             nameof(IsComputed) => IsComputed,
             _ => throw new InvalidOperationException("Unbekannte Mengenermittlungsspalte: " + key)
         };
+
+        private static decimal? GetLinePrice(decimal quantity, decimal? price)
+        {
+            if (!price.HasValue) return null;
+            try { return RoundPrice(quantity * price.Value); }
+            catch (OverflowException) { return null; }
+        }
     }
 }

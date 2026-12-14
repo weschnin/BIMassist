@@ -23,6 +23,8 @@ internal static class Program
             Environment.SetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES", Path.Combine(scratch, "parameter-choices.json"));
             ManageProjectSupplementsThroughCatalog();
             Console.WriteLine("PASS catalog adds, edits, moves and explicitly removes only project supplements");
+            DuplicateLvPositionsThroughCatalog();
+            Console.WriteLine("PASS LV duplication: source/supplement fields, effective and zero prices, fresh IDs and OZ, no mapping copy, cancel and collision");
             ManageProjectTitleBranches();
             Console.WriteLine("PASS project title placement, renumbering and scoped deletion respect the original OZ hierarchy");
             ProjectTitlesInterleaveWithSourceTitles();
@@ -56,6 +58,78 @@ internal static class Program
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+
+    private static void DuplicateLvPositionsThroughCatalog()
+    {
+        var fixture = SnapshotFixture("<p>First line</p><p>Second &lt; 5</p>", forSupplements: true);
+        var window = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No, ShowInTaskbar = false, Left = -10000, Top = -10000 };
+        var editor = Field<TemplateEditor>(window, "editor");
+        editor.ImportJson(TemplateJson.Serialize(fixture));
+        editor.SetLvUnitPrice("second", 12.5m);
+        typeof(AvaTemplateWindow).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null);
+        window.Show();
+        try
+        {
+            var edit = (Button)window.FindName("LvSupplementEdit");
+            var duplicate = window.FindName("LvSupplementDuplicate") as Button;
+            Check(Equals(duplicate?.Content, "Position duplizieren…") && edit.Parent is WrapPanel group
+                && group.Children.IndexOf(duplicate) == group.Children.IndexOf(edit) + 1,
+                "Position duplizieren must be directly right of Position bearbeiten in the LV toolbar");
+            var tree = (TreeView)window.FindName("LvCatalogTree");
+            Row(tree, "boq:boq").IsSelected = true;
+            Check(!duplicate!.IsEnabled, "Titles are not positions and must not be duplicable here");
+            Row(tree, "item:second").IsSelected = true;
+            Check(duplicate.IsEnabled, "Placed source positions must be duplicable");
+            void Duplicate() => duplicate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            string serialized = TemplateJson.Serialize(editor.Document);
+            var expected = editor.Document.EffectiveLvEntries.Single();
+            void AssertDraft(LvSupplementEditorWindow child, string price)
+            {
+                string Text(string name) => ((TextBox)child.FindName(name)).Text;
+                Check(Text("LvSupplementNumber") == "" && Text("LvSupplementText") == expected.Text
+                    && Text("LvSupplementUnit") == expected.Unit && Text("LvSupplementPrice") == price
+                    && Text("LvSupplementDescription").ReplaceLineEndings("\n") == "First line\nSecond < 5",
+                    "Duplicate draft must copy displayable source fields and effective price, and require a new OZ");
+            }
+            DriveEditor(window, Duplicate, child => AssertDraft(child, "12,5"), cancel: true);
+            Check(TemplateJson.Serialize(editor.Document) == serialized, "Cancel must not commit an LV draft or any mapping");
+            DriveEditor(window, Duplicate, child =>
+            {
+                AssertDraft(child, "12,5");
+                var number = (TextBox)child.FindName("LvSupplementNumber");
+                number.Text = "0002"; // Numerically identical to the existing source OZ '02'.
+                Click(child, "Position übernehmen");
+                Check(child.IsVisible && TemplateJson.Serialize(editor.Document) == serialized,
+                    "A colliding normalized OZ must be rejected before the template changes");
+                number.Text = "0030";
+                ((TextBox)child.FindName("LvSupplementPrice")).Text = "0";
+            });
+            var first = editor.Document.LvSupplements!.Single();
+            Check(first.Id != "second" && first.Number == "0030" && first.AfterSourceItemId == "second" && first.UnitPrice == 0m,
+                "Accepted source duplicate must be an editable project supplement with a new stable ID and OZ");
+            var rule = TemplateJson.Copy(editor.Document.Mappings.Single());
+            rule.Positions.Add(new() { LvItemId = first.Id });
+            editor.UpsertMapping(rule);
+            var beforeMapping = System.Text.Json.JsonSerializer.Serialize(editor.Document.Mappings);
+            Row(tree, "item:" + first.Id).IsSelected = true;
+            Check(duplicate.IsEnabled, "Placed project supplements must also be duplicable");
+            DriveEditor(window, Duplicate, child =>
+            {
+                AssertDraft(child, "0");
+                ((TextBox)child.FindName("LvSupplementNumber")).Text = "0035";
+            });
+            var roundTrip = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
+            var second = roundTrip.LvSupplements!.Single(s => s.Id != first.Id);
+            Check(second.Id != "second" && second.Title.Key == first.Title.Key && second.AfterSourceItemId == first.AfterSourceItemId
+                && second.Number == "0035" && second.Text == first.Text && second.Unit == first.Unit && second.UnitPrice == first.UnitPrice
+                && second.Description == first.Description, "The project copy must retain only supported fields/placement under a fresh stable ID");
+            Check(System.Text.Json.JsonSerializer.Serialize(roundTrip.LvCatalog) == System.Text.Json.JsonSerializer.Serialize(fixture.LvCatalog)
+                && roundTrip.EffectiveLvEntries.Single(entry => entry.Id == "second").UnitPrice == 12.5m
+                && System.Text.Json.JsonSerializer.Serialize(roundTrip.Mappings) == beforeMapping && window.IsVisible,
+                "Duplicating must leave source data, existing mappings and the editor intact");
+        }
+        finally { window.Close(); }
     }
 
     private static void ProjectTitlesInterleaveWithSourceTitles()
@@ -486,7 +560,7 @@ internal static class Program
         finally { window.Close(); Directory.Delete(dir, true); }
     }
 
-    private static void DriveEditor(Window parent, Action open, Action<LvSupplementEditorWindow> prepare)
+    private static void DriveEditor(Window parent, Action open, Action<LvSupplementEditorWindow> prepare, bool cancel = false)
     {
         Exception? failure = null; bool opened = false;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
@@ -499,7 +573,7 @@ internal static class Program
             {
                 Check(child is LvSupplementEditorWindow, "Expected a separate modal supplement editor");
                 prepare((LvSupplementEditorWindow)child);
-                Click(child, "Position übernehmen");
+                Click(child, cancel ? "Abbrechen" : "Position übernehmen");
                 if (child.IsVisible)
                     throw new InvalidOperationException("Acceptance kept the supplement editor open");
             }

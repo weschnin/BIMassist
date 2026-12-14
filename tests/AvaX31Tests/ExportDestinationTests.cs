@@ -4,6 +4,115 @@ internal static class ExportDestinationTests
 {
     public static void Run(Action<string, Action> test)
     {
+        test("measured X31 replaces a prior export in a compressed NTFS folder without dropping compression", () => InDirectory(directory =>
+        {
+            SetCompression(directory, compressed: true);
+            var path = Path.Combine(directory, "Mengenermittlung.x31");
+            var run = MeasuredRun();
+            AvaQuantityRunExport.SaveX31(path, run);
+            var before = File.ReadAllBytes(path);
+            Equal(true, File.GetAttributes(path).HasFlag(FileAttributes.Compressed));
+            Equal("5", X31ReviewReader.ReadFileForViewer(path, evaluateReb91: X31Writer.EvaluateReb91).Rows.Single().Result);
+
+            var updated = run with { Records = [run.Records.Single() with { Result = 9m }] };
+            Equal<AvaExportDestination?>(null, AvaExportDestination.Choose(path, [], _ => false));
+            Equal(true, before.SequenceEqual(File.ReadAllBytes(path)));
+            var consent = AvaExportDestination.Choose(path, [], selected => { Equal(path, selected); return true; })!;
+            var other = Path.Combine(directory, "other.x31");
+            ExpectRejected(() => AvaQuantityRunExport.SaveX31(other, updated, consent));
+            Equal(false, File.Exists(other));
+
+            AvaQuantityRunExport.SaveX31(path, updated, consent);
+            Equal(false, before.SequenceEqual(File.ReadAllBytes(path)));
+            Equal(AvaQuantityRunExport.SerializeX31(updated), File.ReadAllText(path));
+            var row = X31ReviewReader.ReadFileForViewer(path, evaluateReb91: X31Writer.EvaluateReb91).Rows.Single();
+            Equal("9", row.Result);
+            Equal("42", row.Comment);
+            Equal(true, File.GetAttributes(path).HasFlag(FileAttributes.Compressed));
+            Equal(1, Directory.GetFiles(directory).Length);
+        }));
+        test("measured X31 refuses replacement that would lose file-specific compression", () => InDirectory(directory =>
+        {
+            SetCompression(directory, compressed: false);
+            var path = Path.Combine(directory, "compressed.x31");
+            var run = MeasuredRun();
+            AvaQuantityRunExport.SaveX31(path, run);
+            SetCompression(path, compressed: true);
+            var before = File.ReadAllBytes(path);
+            var choice = AvaExportDestination.Choose(path, [], _ => true)!;
+            ExpectIo(() => AvaQuantityRunExport.SaveX31(path, run, choice));
+            Equal(true, File.GetAttributes(path).HasFlag(FileAttributes.Compressed));
+            Equal(true, before.SequenceEqual(File.ReadAllBytes(path)));
+            Equal(1, Directory.GetFiles(directory).Length);
+        }));
+        test("measured X31 never clears read-only to replace an export", () => InDirectory(directory =>
+        {
+            var path = Path.Combine(directory, "read-only.x31");
+            var run = MeasuredRun();
+            AvaQuantityRunExport.SaveX31(path, run);
+            var before = File.ReadAllBytes(path);
+            var original = File.GetAttributes(path);
+            File.SetAttributes(path, original | FileAttributes.ReadOnly);
+            try
+            {
+                var choice = AvaExportDestination.Choose(path, [], _ => true)!;
+                ExpectIo(() => AvaQuantityRunExport.SaveX31(path, run, choice));
+                Equal(original | FileAttributes.ReadOnly, File.GetAttributes(path));
+                Equal(true, before.SequenceEqual(File.ReadAllBytes(path)));
+                Equal(1, Directory.GetFiles(directory).Length);
+            }
+            finally { File.SetAttributes(path, original); }
+        }));
+        test("a measured X31 still open without delete sharing survives approved replacement", () => InDirectory(directory =>
+        {
+            var path = Path.Combine(directory, "open.x31");
+            var run = MeasuredRun();
+            AvaQuantityRunExport.SaveX31(path, run);
+            var before = File.ReadAllBytes(path);
+            using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var choice = AvaExportDestination.Choose(path, [], _ => true)!;
+                ExpectIo(() => AvaQuantityRunExport.SaveX31(path, run, choice));
+            }
+            Equal(true, before.SequenceEqual(File.ReadAllBytes(path)));
+            Equal(1, Directory.GetFiles(directory).Length);
+        }));
+        test("measured X31 rechecks protected destinations even after consent in a compressed folder", () => InDirectory(directory =>
+        {
+            SetCompression(directory, compressed: true);
+            var run = MeasuredRun();
+            var path = Path.Combine(directory, "protected.x31");
+            AvaQuantityRunExport.SaveX31(path, run);
+            var before = File.ReadAllBytes(path);
+            var confirmations = 0;
+            ExpectRejected(() => AvaExportDestination.Choose(path, [path], _ =>
+                throw new Exception("A protected destination must not be offered for replacement.")));
+            string[] currentProtected = [];
+            var consent = AvaExportDestination.Choose(path, [], selected =>
+            {
+                Equal(path, selected);
+                confirmations++;
+                currentProtected = [path];
+                return true;
+            }, currentProtectedPaths: () => currentProtected)!;
+            ExpectRejected(() => AvaQuantityRunExport.SaveX31(path, run, consent));
+            Equal(1, confirmations);
+            Equal(true, before.SequenceEqual(File.ReadAllBytes(path)));
+            Equal(1, Directory.GetFiles(directory).Length);
+        }));
+        test("measured X31 cannot replace renamed source LV bytes even with consent", () => InDirectory(directory =>
+        {
+            var run = MeasuredRun();
+            var source = TemplateJson.Deserialize(run.TemplateJson).LvCatalog.Source;
+            var original = Convert.FromBase64String(source.X82SnapshotBase64!);
+            var path = Path.Combine(directory, "renamed-source.x31");
+            File.WriteAllBytes(path, original);
+            // Deliberately omit the host's stamp: the measured writer must also protect its own snapshot.
+            var consent = AvaExportDestination.Choose(path, [], _ => true)!;
+            ExpectRejected(() => AvaQuantityRunExport.SaveX31(path, run, consent));
+            Equal(true, original.SequenceEqual(File.ReadAllBytes(path)));
+            Equal(1, Directory.GetFiles(directory).Length);
+        }));
         test("checked picker protects portable source bytes and basenames before offering overwrite", () => InDirectory(directory =>
         {
             var original = System.Text.Encoding.UTF8.GetBytes("immutable source catalog snapshot");
@@ -343,6 +452,35 @@ internal static class ExportDestinationTests
             Equal("old", File.ReadAllText(path)); Equal("other", File.ReadAllText(other));
             Equal(2, Directory.GetFiles(directory).Length);
         }));
+    }
+
+    private static AvaQuantityRun MeasuredRun()
+    {
+        const string catalog = """
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><GAEBInfo><Version>3.3</Version><VersDate>2021-05</VersDate><Date>2026-01-01</Date></GAEBInfo>
+            <Award><DP>82</DP><BoQ ID="BoQ"><BoQInfo><Name>Test</Name><LblBoQ>Test</LblBoQ><Date>2026-01-01</Date><OutlCompl>AllTxt</OutlCompl>
+            <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn><BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo>
+            <BoQBody><BoQCtgy ID="Category" RNoPart="01"><BoQBody><Itemlist><Item ID="Position" RNoPart="0010"><QU>m2</QU></Item></Itemlist></BoQBody></BoQCtgy></BoQBody>
+            </BoQ></Award></GAEB>
+            """;
+        using var input = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(catalog));
+        var template = new AvaTemplate { LvCatalog = CatalogReaders.ReadX82(input, "source.x82") };
+        var record = new AvaQuantityRecord(Guid.NewGuid(), "B0000001", "Position", "01.0010",
+            "Position", "m2", "42", "", "", "", "", "", "", 5m);
+        return new AvaQuantityRun(1, Guid.NewGuid(), DateTimeOffset.UtcNow, "Project", "", "all",
+            TemplateJson.Serialize(template), [record]);
+    }
+
+    private static void SetCompression(string path, bool compressed)
+    {
+        var options = new System.Diagnostics.ProcessStartInfo("compact.exe") { UseShellExecute = false, CreateNoWindow = true };
+        options.ArgumentList.Add(compressed ? "/C" : "/U");
+        options.ArgumentList.Add("/Q");
+        options.ArgumentList.Add(path);
+        using var command = System.Diagnostics.Process.Start(options)!;
+        command.WaitForExit();
+        Equal(0, command.ExitCode);
+        Equal(compressed, File.GetAttributes(path).HasFlag(FileAttributes.Compressed));
     }
 
     private static void ExpectRejected(Action action)

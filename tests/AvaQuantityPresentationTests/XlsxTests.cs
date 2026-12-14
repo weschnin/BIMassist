@@ -21,6 +21,25 @@ internal static class XlsxTests
         Test("XLSX headers-only and beyond-Z cell coordinates remain valid", EmptyAndWide);
         Test("XLSX new package has ordered safe text, numeric results, styles freeze filter widths", ValidPackage);
         Test("XLSX Revit IDs are integer cells only when Excel can keep them exact", RevitIdPrecision);
+        Test("XLSX EP and GP are numeric amounts with two decimal places", PriceColumns);
+    }
+
+    private static void PriceColumns()
+    {
+        var path = Path.Combine(Output, "quantity-prices.xlsx");
+        AvaQuantityXlsxWriter.Save(path, new([new("UnitPrice", "EP", 90), new("LinePrice", "GP", 90)],
+            [new object?[] { 10.01m, 20m }, new object?[] { null, null }]));
+        using var zip = ZipFile.OpenRead(path);
+        var cells = Read(zip, "xl/worksheets/sheet1.xml").Descendants(Sheet + "c").ToDictionary(c => (string)c.Attribute("r")!);
+        var styles = Read(zip, "xl/styles.xml").Root!.Element(Sheet + "cellXfs")!.Elements().ToArray();
+        foreach (var (cell, value) in new[] { ("A2", "10.01"), ("B2", "20") })
+        {
+            Equal("n", (string?)cells[cell].Attribute("t"));
+            Equal(value, (string?)cells[cell].Element(Sheet + "v"));
+            Equal("2", (string?)styles[(int)cells[cell].Attribute("s")!].Attribute("numFmtId"));
+        }
+        Equal("", Text(cells["A3"]));
+        Equal("", Text(cells["B3"]));
     }
 
     private static AvaQuantityTable Sample() => new(

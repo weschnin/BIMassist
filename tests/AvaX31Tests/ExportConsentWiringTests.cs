@@ -29,7 +29,8 @@ internal static class ExportConsentWiringTests
                 Check(picker >= 0 && consent > picker && cancelled > consent && save > cancelled,
                     method + " must neither request consent on picker cancellation nor write after declined overwrite");
                 if (method != "ExportConfiguredExcel")
-                    Check(body[save..].Split(';')[0].Contains(", destination)"), method + " must publish with the checked consent");
+                    Check(System.Text.RegularExpressions.Regex.IsMatch(body[save..].Split(';')[0], @",\s*destination\s*[,)]"),
+                        method + " must publish with the checked consent");
             }
             Check(exports.Contains("sourceLv?.FileName", StringComparison.Ordinal)
                 && exports.Contains("source: sourceLv", StringComparison.Ordinal),

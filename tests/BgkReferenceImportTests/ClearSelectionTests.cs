@@ -14,6 +14,7 @@ internal static class ClearSelectionTests
         RetainsUnsettledTransaction();
         DiscardsRejectedOrClosedRequests();
         SharedEditorCallbackClearsWithNoAdditionalEvent();
+        SharedEditorBulkClearSkipsUnmarkedTypes();
     }
 
     private static void ClearsOnlyConfirmedTypes()
@@ -174,6 +175,34 @@ internal static class ClearSelectionTests
         f.App.Idle();
         Check(f.App.IdlingSubscribers == 1, "Direct clear teardown must unsubscribe in API context");
         Console.WriteLine("PASS AVA BGK clear: shared callback, checked model scope and guarded close");
+    }
+
+    private static void SharedEditorBulkClearSkipsUnmarkedTypes()
+    {
+        using var f = new Fixture();
+        f.Unrelated.Bgk!.Value = " ";
+        f.Unrelated.Other.Value = "unrelated type comments";
+        f.Unrelated.Description.Value = "unrelated description";
+        f.Select(11, 12, 21, 31);
+        var editorSession = new BgkClearSelectionSession(f.App, f.Messages.Add, ownExternalEvent: false);
+        try
+        {
+            TaskDialog.OnShow = dialog => f.Unrelated.Bgk.Value = "new assignment";
+            editorSession.RunInContext(f.App, f.Doc, f.UiDoc.Selection.GetElementIds());
+            Check(f.Doc.LastTransaction == null, "Changing an excluded type to an assigned type during confirmation must invalidate the plan");
+            f.Unrelated.Bgk.Value = " ";
+            TaskDialog.OnShow = dialog => Check(dialog.DefaultButton == TaskDialogResult.No
+                && dialog.MainContent.Contains("3 Instanzen") && dialog.MainContent.Contains("2 ausgewählt")
+                && dialog.MainContent.Contains("1 Typ ohne Baugruppencode"), "Bulk consent must describe shared scope and the skipped unmarked type");
+            editorSession.RunInContext(f.App, f.Doc, f.UiDoc.Selection.GetElementIds());
+            Check(f.Type.Bgk!.Value == "" && f.Type.Bgk.SetCount == 1 && f.Second.Bgk!.Value == ""
+                && f.Messages.Last().Contains("2 Revit-Typen") && f.Messages.Last().Contains("4 Instanzen"),
+                "The editor must clear all selected assigned types once in a mixed selection");
+            Check(f.Unrelated.Bgk.Value == " " && f.Unrelated.Other.Value == "unrelated type comments"
+                && f.Unrelated.Description.Value == "unrelated description", "Bulk clear must leave unmarked types untouched");
+            Console.WriteLine("PASS AVA BGK clear: mixed selection, shared type scope and consent revalidation");
+        }
+        finally { editorSession.Close(); }
     }
 
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }

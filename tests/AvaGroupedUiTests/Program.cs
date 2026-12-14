@@ -308,10 +308,11 @@ internal static class Program
                 var tree = (TreeView)main.FindName("MappingsTree"); var root = (TreeViewItem)tree.Items[0]; var type = (TreeViewItem)root.Items[0]; var row = (TreeViewItem)type.Items[0];
                 var mappingTab = editorTabs.Items.Cast<TabItem>().Single(item => item.Header!.ToString()!.Contains("Zuordnungen", StringComparison.Ordinal));
                 var mappingPanel = (DockPanel)mappingTab.Content;
-                var mappingToolbars = mappingPanel.Children.OfType<WrapPanel>().ToArray();
-                Check(mappingToolbars.Length == 2
-                    && mappingToolbars[1].Children.Cast<Button>().Select(button => button.Content?.ToString()).SequenceEqual(new[] { "Alle aufklappen", "Alle zuklappen" }),
-                    "mapping expand/collapse controls are not together on their own second toolbar row");
+                Check(main.FindName("MappingExpandAll") is Button { Content: "Alle aufklappen", Parent: WrapPanel mappingNav }
+                    && main.FindName("MappingCollapseAll") is Button { Content: "Alle zuklappen" } collapse
+                    && ReferenceEquals(collapse.Parent, mappingNav) && mappingNav.Parent is DockPanel searchRow
+                    && ReferenceEquals(searchRow.Parent, mappingPanel) && ReferenceEquals(((TextBox)main.FindName("MappingSearch")).Parent, searchRow),
+                    "mapping expansion controls and search must share one row separate from the editing actions");
                 Check(main.FindName("MoveMappingUp") is Button && main.FindName("MoveMappingDown") is Button,
                     "mapping tab lacks named up/down controls");
                 editorTabs.SelectedItem = mappingTab;
@@ -320,6 +321,17 @@ internal static class Program
                 Check(targetedBgkEdit != null, "mapping catalog double-click does not expose its selected BGK/type edit target");
                 if (targetedBgkEdit != null)
                 {
+                    void DoubleClickMappingHeader(string key)
+                    {
+                        Pump(main);
+                        var target = FindMappingTreeItem(tree, key);
+                        target.BringIntoView(); Pump(main);
+                        var header = (FrameworkElement)target.Header;
+                        Check(header.IsVisible && header.IsLoaded, "Mapping header must be realized before the double-click: " + key);
+                        var click = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.MouseDownEvent };
+                        typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(click, 2);
+                        header.RaiseEvent(click);
+                    }
                     string? editedTarget = "noch nicht bearbeitet";
                     targetedBgkEdit.SetValue(main, (Func<BgkEntry, string?, BgkEntry?>)((entry, target) =>
                     {
@@ -329,14 +341,9 @@ internal static class Program
                             : entry with { Types = entry.Types.Select(item => item.Number == target
                                 ? item with { Description = "Losflansch aktualisiert" } : item).ToList() };
                     }));
-                    var mappingBgk = FindMappingTreeItem(tree, "bgk:44-40");
-                    mappingBgk.IsSelected = true;
-                    tree.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent, Source = mappingBgk });
+                    DoubleClickMappingHeader("bgk:44-40");
                     Check(editedTarget == null, "double-clicking a BGK node was not targeted at the BGK entry");
-                    Layout(main);
-                    var mappingType = FindMappingTreeItem(tree, "bgk:44-40/typ:110");
-                    mappingType.IsSelected = true;
-                    tree.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent, Source = mappingType });
+                    DoubleClickMappingHeader("bgk:44-40/typ:110");
                     Check(editedTarget == "110" && Field<TemplateEditor>(main, "editor").Document.BgkCatalog.Entries.Single().Types.Single().Description == "Losflansch aktualisiert",
                         "double-clicking a mapping type did not edit that exact type through the catalog update path");
                 }

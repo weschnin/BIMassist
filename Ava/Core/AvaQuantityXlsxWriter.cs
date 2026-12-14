@@ -68,6 +68,8 @@ public static class AvaQuantityXlsxWriter
                 var value = row[index];
                 if (IsResult(columns[index]) && value != null && NumericText(value) == null)
                     throw new InvalidDataException("Ergebnis muss eine endliche Zahl oder leer sein.");
+                if (IsPrice(columns[index]) && value != null && NumericText(value) == null)
+                    throw new InvalidDataException("EP und GP müssen endliche Zahlen oder leer sein.");
                 ValidateText(ScalarText(value));
             }
             rows.Add(row);
@@ -76,6 +78,8 @@ public static class AvaQuantityXlsxWriter
     }
 
     private static bool IsResult(AvaQuantityTableColumn column) => column.Key is "Result" or "Ergebnis";
+
+    private static bool IsPrice(AvaQuantityTableColumn column) => column.Key is "UnitPrice" or "LinePrice";
 
     private static bool IsRevitId(AvaQuantityTableColumn column) => column.Key == "RevitElementId";
 
@@ -99,11 +103,11 @@ public static class AvaQuantityXlsxWriter
         return 0;
     }
 
-    private static string? NumericText(object value) => value switch
+    private static string? NumericText(object value, int decimals = 3) => value switch
     {
-        decimal number => AvaQuantityDisplay.Round(number).ToString("0.###", CultureInfo.InvariantCulture),
-        double number when double.IsFinite(number) => Math.Round(number, 3, MidpointRounding.AwayFromZero).ToString("0.###", CultureInfo.InvariantCulture),
-        float number when float.IsFinite(number) => Math.Round((double)number, 3, MidpointRounding.AwayFromZero).ToString("0.###", CultureInfo.InvariantCulture),
+        decimal number => decimal.Round(number, decimals, MidpointRounding.AwayFromZero).ToString("0.###", CultureInfo.InvariantCulture),
+        double number when double.IsFinite(number) => Math.Round(number, decimals, MidpointRounding.AwayFromZero).ToString("0.###", CultureInfo.InvariantCulture),
+        float number when float.IsFinite(number) => Math.Round((double)number, decimals, MidpointRounding.AwayFromZero).ToString("0.###", CultureInfo.InvariantCulture),
         byte or sbyte or short or ushort or int or uint or long or ulong => ((IFormattable)value).ToString(null, CultureInfo.InvariantCulture),
         double or float => throw new InvalidDataException("Nicht-endliche XLSX-Zahl."),
         _ => null
@@ -142,6 +146,7 @@ public static class AvaQuantityXlsxWriter
                 var column = table.Columns[columnIndex];
                 var text = ScalarText(value);
                 row.Add(IsResult(column) && value != null ? NumberCell(reference, NumericText(value)!, 2)
+                    : IsPrice(column) && value != null ? NumberCell(reference, NumericText(value, 2)!, 4)
                     : IsRevitId(column) && CanWriteNumericRevitId(text) ? NumberCell(reference, text, 3)
                     : TextCell(reference, text, 0));
             }
@@ -189,7 +194,7 @@ public static class AvaQuantityXlsxWriter
             new XElement(S + "fill", new XElement(S + "patternFill", new XAttribute("patternType", "solid"), new XElement(S + "fgColor", new XAttribute("rgb", "FFD9EAF7")), new XElement(S + "bgColor", new XAttribute("indexed", 64))))),
         new XElement(S + "borders", new XAttribute("count", 1), new XElement(S + "border", new XElement(S + "left"), new XElement(S + "right"), new XElement(S + "top"), new XElement(S + "bottom"), new XElement(S + "diagonal"))),
         new XElement(S + "cellStyleXfs", new XAttribute("count", 1), Format(0, 0, 0)),
-        new XElement(S + "cellXfs", new XAttribute("count", 4), Format(0, 0, 0), Format(0, 1, 2), Format(164, 0, 0), Format(1, 0, 0)),
+        new XElement(S + "cellXfs", new XAttribute("count", 5), Format(0, 0, 0), Format(0, 1, 2), Format(164, 0, 0), Format(1, 0, 0), Format(2, 0, 0)),
         new XElement(S + "cellStyles", new XAttribute("count", 1), new XElement(S + "cellStyle", new XAttribute("name", "Normal"), new XAttribute("xfId", 0), new XAttribute("builtinId", 0)))));
 
     private static XElement Font(bool bold) => new(S + "font", bold ? new XElement(S + "b") : null,

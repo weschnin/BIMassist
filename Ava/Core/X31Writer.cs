@@ -269,9 +269,11 @@ public static class X31Writer
             if (section.Element(SourceNs + "BoQBody") is { } existing) return existing;
             if (section.Name != SourceNs + "BoQCtgy") throw new InvalidDataException("Hauptteil für den Export nicht gefunden.");
             var body = new XElement(SourceNs + "BoQBody");
-            // DA82 defines the optional body immediately after the optional label, before totals/status.
-            if (section.Element(SourceNs + "LblTx") is { } label) label.AddAfterSelf(body);
-            else section.AddFirst(body);
+            // DA82 places the body after the category flags and catalog assignments, but before totals/status.
+            var successor = section.Elements().FirstOrDefault(element =>
+                element.Name == SourceNs + "Totals" || element.Name == SourceNs + "AlterBidStatus");
+            if (successor != null) successor.AddBeforeSelf(body);
+            else section.Add(body);
             return body;
         }
         XElement Paragraph(string text) => new(SourceNs + "p", new XElement(SourceNs + "span", text));

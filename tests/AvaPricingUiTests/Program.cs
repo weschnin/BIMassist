@@ -12,12 +12,13 @@ using BIMassist.Ava.Views;
 
 internal static class Program
 {
-    private const string MarkAll = "Alle Datensätze als berechnet markieren";
-    private const string UnmarkAll = "Alle Datensätze als berechnet demarkieren";
+    private const string MarkAll = "Alle Datensätze als geprüft markieren";
+    private const string UnmarkAll = "Alle Datensätze als geprüft demarkieren";
 
     [STAThread] private static int Main()
     {
-        try { QuantityToolbar(); Console.WriteLine("PASS themed and grouped quantity toolbar fits minimum width");
+        try { FinancialColumnsAndFilters(); Console.WriteLine("PASS formatted EP/GP and totals follow the visible view");
+            QuantityToolbar(); Console.WriteLine("PASS themed and grouped quantity toolbar fits minimum width");
             SetAllComputed(); Console.WriteLine("PASS both bulk computed actions target current run across filters");
             SetRowComputed(); Console.WriteLine("PASS one committed-state checkbox per row; mouse snapshot, virtualized selection, keyboard and UI Automation");
             FinancialFooter(); Console.WriteLine("PASS bottom partial totals and unpriced row state refresh after recalculation");
@@ -63,8 +64,9 @@ internal static class Program
                     Equals(button.Background, Brushes.Transparent)), "Enabled quantity actions must not use a filled accent background.");
                 Check(toolbarButtons.Where(button => !button.IsEnabled).All(button =>
                     Equals(button.Foreground, window.FindResource("Brush.TextPrimary"))), "Disabled actions must retain readable foreground on the neutral disabled surface.");
-                Check(toolbarButtons.Select(button => button.TranslatePoint(new Point(), layout).Y).Distinct().Count() == 2,
-                    "Toolbar buttons must occupy exactly two rows at minimum width.");
+                Check(toolbarButtons.Where(button => !Equals(button.Content, "AVA-Vorlage öffnen"))
+                    .Select(button => button.TranslatePoint(new Point(), layout).Y).Distinct().Count() == 2,
+                    "Toolbar actions below the heading must occupy exactly two rows at minimum width.");
                 foreach (var button in toolbarButtons)
                 {
                     var right = button.TranslatePoint(new Point(button.ActualWidth, 0), layout).X;
@@ -77,8 +79,12 @@ internal static class Program
                 }
             }
             var buttons = toolbarButtons.ToDictionary(button => (string)button.Content);
+            var scope = Descendants(window).OfType<CheckBox>().Single(box => Equals(box.Content, "Nur sichtbare Elemente"));
+            var options = (StackPanel)scope.Parent;
+            Check(options.Children[options.Children.IndexOf(scope) + 1] == buttons["AVA-Vorlage öffnen"],
+                "Template button must be immediately to the right of the visible-only option.");
             string[] firstActions = ["X31 Viewer", "X82 Viewer", "AVA-Vorlage öffnen", "X31 exportieren", "X82 exportieren", "Excel exportieren",
-                "Neu berechnen", "Revit-Auswahl markieren", "Fehlende selektieren", "Fehlende isolieren", "Noch nicht berechnete Elemente isolieren"];
+                "Neu berechnen", "Revit-Auswahl markieren", "Fehlende selektieren", "Fehlende isolieren", "Noch nicht geprüfte Elemente isolieren"];
             foreach (var caption in firstActions) buttons[caption].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var grid = Descendants(window).OfType<DataGrid>().Single();
             grid.SelectedItem = grid.Items[0];
@@ -88,6 +94,39 @@ internal static class Program
                 "Calculation, model, export and viewer buttons must each invoke their own action once.");
         }
         finally { window.Close(); BIMassist.UI.Services.ThemeService.SetTheme(previousTheme); Pump(); }
+    }
+    private static void FinancialColumnsAndFilters()
+    {
+        var template = Template();
+        template.LvCatalog.Entries[0] = template.LvCatalog.Entries[0] with { UnitPrice = 10.005m };
+        template.LvCatalog.Entries[2] = template.LvCatalog.Entries[2] with { UnitPrice = 5m };
+        var run = Run(template);
+        var window = Window(run);
+        try
+        {
+            window.Show(); Pump();
+            var grid = Descendants(window).OfType<DataGrid>().Single();
+            DataGridColumn Column(string caption) => grid.Columns.SingleOrDefault(column => Equals(column.Header, caption))
+                ?? throw new Exception($"Missing money column: {caption}");
+            var ep = Column("EP"); var gp = Column("GP");
+            Check(ep.DisplayIndex == Column("Ergebnis").DisplayIndex + 1 && gp.DisplayIndex == ep.DisplayIndex + 1,
+                "EP and GP must immediately follow Ergebnis.");
+            var first = grid.Items[0];
+            grid.ScrollIntoView(first, gp); Pump();
+            Check((ep.GetCellContent(first) as TextBlock)?.Text == "10,01"
+                && (gp.GetCellContent(first) as TextBlock)?.Text == "20,01",
+                "EP and GP must show two decimals; GP uses the full source EP before rounding.");
+            var net = Descendants(window).OfType<TextBlock>().Single(t => t.Name == "QuantityNetAmount");
+            Check(net.Text == "30,01 €", "Initial total must include all row amounts.");
+            var filter = typeof(AvaQuantityRunWindow).GetMethod("SetColumnFilter", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            filter.Invoke(window, [Column("OZ"), new HashSet<object> { "1" }]); Pump();
+            Check(grid.Items.Count == 1 && net.Text == "20,01 €", "Filtering must immediately change the net total.");
+            filter.Invoke(window, [Column("OZ"), new HashSet<object>()]); Pump();
+            Check(grid.Items.Count == 0 && net.Text == "0,00 €", "An empty view must not retain old totals.");
+            window.SetRun(run with { Records = [run.Records[0] with { Result = 1m }] }); Pump();
+            Check(grid.Items.Count == 1 && net.Text == "10,01 €", "Recalculation must refresh the new view and its rounded total.");
+        }
+        finally { window.Close(); Pump(); }
     }
     private static void FinancialFooter()
     {
@@ -212,7 +251,7 @@ internal static class Program
         {
             window.Show(); Pump();
             var grid = Descendants(window).OfType<DataGrid>().Single();
-            var computed = grid.Columns.Single(column => Equals(column.Header, "Berechnet"));
+            var computed = grid.Columns.Single(column => Equals(column.Header, "geprüft"));
             var first = grid.Items[0]; var second = grid.Items[1]; var third = grid.Items[2]; var alias = grid.Items[3];
             var far = grid.Items[^1];
             Check(grid.EnableRowVirtualization && grid.ItemContainerGenerator.ContainerFromItem(far) == null,
@@ -261,7 +300,7 @@ internal static class Program
 
             var thirdBox = Box(third);
             var peer = UIElementAutomationPeer.CreatePeerForElement(thirdBox)!;
-            Check(peer.GetName().Contains("Berechnet"), "UI Automation must expose the checkbox's name.");
+            Check(peer.GetName().Contains("geprüft"), "UI Automation must expose the checkbox's name.");
             var toggle = (IToggleProvider)peer.GetPattern(PatternInterface.Toggle);
             toggle.Toggle();
             Check(requests.Count == 4 && toggle.ToggleState == System.Windows.Automation.ToggleState.Off,
@@ -325,9 +364,9 @@ internal static class Program
             var values = grid.Columns.Single(c => c.Header.ToString() == "Formel mit Werten");
             var result = grid.Columns.Single(c => c.Header.ToString() == "Ergebnis");
             var unit = grid.Columns.Single(c => c.Header.ToString() == "Einheit");
-            Check(result.DisplayIndex == values.DisplayIndex + 1 && unit.DisplayIndex == result.DisplayIndex + 1,
-                "Formel mit Werten, Ergebnis and Einheit must be adjacent in the default view.");
-            var calculated = grid.Columns.Single(c => c.Header.ToString() == "Berechnet");
+            Check(result.DisplayIndex == values.DisplayIndex + 1 && unit.DisplayIndex == result.DisplayIndex + 3,
+                "Formel mit Werten, Ergebnis, EP, GP and Einheit must stay together.");
+            var calculated = grid.Columns.Single(c => c.Header.ToString() == "geprüft");
             Check(calculated.DisplayIndex == unit.DisplayIndex + 1 && calculated is DataGridCheckBoxColumn,
                 "Default view must show one status checkbox after the quantities.");
             result.Width = new DataGridLength(222);
@@ -357,34 +396,34 @@ internal static class Program
             {
                 restored.Show(); Pump();
                 var rg = Descendants(restored).OfType<DataGrid>().Single();
-                var expected = new[] { "Ordinal", "FamilyName", "FormulaWithValues", "Result", "Unit", "Kurztext" };
-                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(6).Select(column => column.SortMemberPath).SequenceEqual(expected),
+                var expected = new[] { "Ordinal", "FamilyName", "FormulaWithValues", "Result", "UnitPrice", "LinePrice", "Unit", "Kurztext" };
+                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(8).Select(column => column.SortMemberPath).SequenceEqual(expected),
                     "Restoring a legacy order must rejoin quantity columns without rearranging unrelated columns.");
                 Check(rg.Columns.Single(column => column.SortMemberPath == "FamilyName") is { Visibility: Visibility.Collapsed, Width.Value: 155 }
                     && rg.Columns.Single(column => column.SortMemberPath == "Kurztext").Width.Value == 305,
                     "Repairing order must not reset unrelated width or visibility settings.");
-                Check(restored.CaptureTable().Columns.Take(5).Select(column => column.Key).SequenceEqual(expected.Where(key => key != "FamilyName")),
+                Check(restored.CaptureTable().Columns.Take(7).Select(column => column.Key).SequenceEqual(expected.Where(key => key != "FamilyName")),
                     "Excel snapshot must use the visible repaired order.");
                 var formula = rg.Columns.Single(column => column.SortMemberPath == "FormulaWithValues");
                 var moved = rg.Columns.Single(column => column.SortMemberPath == "Kurztext");
                 moved.DisplayIndex = formula.DisplayIndex + 1; // WPF drag places a column between two members.
                 Pump();
-                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(6).Select(column => column.SortMemberPath).SequenceEqual(expected)
-                    && posts[^1].Columns.Take(6).Select(column => column.Key).SequenceEqual(expected),
+                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(8).Select(column => column.SortMemberPath).SequenceEqual(expected)
+                    && posts[^1].Columns.Take(8).Select(column => column.Key).SequenceEqual(expected),
                     "Splitting the trio with a dragged column must repair the actual display and persisted order.");
                 formula.DisplayIndex = 0;
                 Pump();
-                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(6).Select(column => column.SortMemberPath)
-                    .SequenceEqual(new[] { "FormulaWithValues", "Result", "Unit", "Ordinal", "FamilyName", "Kurztext" }),
+                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(8).Select(column => column.SortMemberPath)
+                    .SequenceEqual(new[] { "FormulaWithValues", "Result", "UnitPrice", "LinePrice", "Unit", "Ordinal", "FamilyName", "Kurztext" }),
                     "Moving the formula column must keep result and unit with it.");
                 var rgUnit = rg.Columns.Single(column => column.SortMemberPath == "Unit");
-                rgUnit.DisplayIndex = 5;
+                rgUnit.DisplayIndex = 7;
                 // WPF's header presenter updates DisplayIndex and then raises the completed reorder.
                 typeof(DataGrid).GetMethod("OnColumnReordered", BindingFlags.NonPublic | BindingFlags.Instance)!
                     .Invoke(rg, [new DataGridColumnEventArgs(rgUnit)]);
                 Pump();
-                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(6).Select(column => column.SortMemberPath)
-                    .SequenceEqual(new[] { "Ordinal", "FamilyName", "Kurztext", "FormulaWithValues", "Result", "Unit" }),
+                Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(8).Select(column => column.SortMemberPath)
+                    .SequenceEqual(new[] { "Ordinal", "FamilyName", "Kurztext", "FormulaWithValues", "Result", "UnitPrice", "LinePrice", "Unit" }),
                     "Dragging Einheit must be able to move the trio as a block.");
             }
             finally { restored.Close(); Pump(); }

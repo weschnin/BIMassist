@@ -67,6 +67,9 @@ public sealed class AvaTemplateWindow : Window
     }
     private readonly W.TextBlock status = EditorUi.Text("");
     private readonly W.TreeView mappings = new() { Margin = new Thickness(6) };
+    private readonly W.TextBox mappingSearch = EditorUi.Input();
+    private readonly Dictionary<(string Key, string? Bgk, string? Type), bool> mappingExpansion = new();
+    private bool mappingResultsFiltered, clearingMappingSearch;
 
     private readonly W.TreeView bgkCatalogTree = new() { Margin = new Thickness(6) };
     private readonly W.TreeView lvCatalogTree = new() { Margin = new Thickness(6) };
@@ -320,7 +323,7 @@ public sealed class AvaTemplateWindow : Window
             }
             AddModelAction("ApplyBgkToSelection", "BGK zuweisen", "Weist den ausgewählten BGK-Typ am Revit-Elementtyp zu. Die Änderung wirkt auf alle Instanzen des Typs.",
                 () => PostSelectedBgk(type => new BgkRevitRequest.Assign(type)));
-            AddModelAction("ClearBgkFromSelection", "BGK-Daten löschen", "Leert nach Bestätigung die BGK-Typwerte der Revit-Auswahl; der Katalog bleibt unverändert.",
+            AddModelAction("ClearBgkFromSelection", "BGK-Daten löschen", "Leert nach Bestätigung die BGK-Typwerte eines oder mehrerer ausgewählter Revit-Elemente. Alle Instanzen der betroffenen Typen teilen diese Werte; der Katalog bleibt unverändert.",
                 () => PostBgk(new BgkRevitRequest.Clear()), destructive: true);
             AddModelAction("ImportBgkFromReference", "BGK aus Referenzprojekt übernehmen", "Gleicht Revit-Typwerte ab; der Katalog bleibt unverändert.",
                 () => PostBgk(new BgkRevitRequest.ChooseReference()));
@@ -350,8 +353,9 @@ public sealed class AvaTemplateWindow : Window
             AddAction(titleActions, "LvTitleAdd", "Titel hinzufügen…", AddLvProjectTitle);
             AddAction(titleActions, "LvTitleEdit", "Titel bearbeiten…", EditLvProjectTitle);
             AddAction(titleActions, "LvTitleRemove", "Titel löschen…", RemoveLvProjectTitle, destructive: true);
-            AddAction(positionActions, "LvSupplementAdd", "Position hinzufügen…", AddLvSupplement);
+            AddAction(positionActions, "LvSupplementAdd", "Position hinzufügen…", () => AddLvSupplement(duplicate: false));
             AddAction(positionActions, "LvSupplementEdit", "Position bearbeiten…", EditSelectedLvPosition);
+            AddAction(positionActions, "LvSupplementDuplicate", "Position duplizieren…", () => AddLvSupplement(duplicate: true));
             AddAction(positionActions, "LvSupplementUp", "↑", () => MoveLvSupplement(-1), "LV-Position nach oben");
             AddAction(positionActions, "LvSupplementDown", "↓", () => MoveLvSupplement(1), "LV-Position nach unten");
             AddAction(positionActions, "LvSupplementRemove", "Position löschen…", RemoveLvSupplement, destructive: true);
@@ -379,20 +383,7 @@ public sealed class AvaTemplateWindow : Window
         {
             "bgk" => "BGK durchsuchen", "lv" => "LV durchsuchen", _ => "Parameter-Quelle durchsuchen"
         });
-        // Keep hierarchical catalog search and expansion controls together to preserve
-        // usable tree height when the BGK model-action toolbar wraps at minimum width.
-        var catalogSearchRow = kind is "lv" or "bgk" ? new W.DockPanel { Margin = new Thickness(0, 0, 0, 5) } : null;
-        if (catalogSearchRow != null)
-        {
-            searchLabel.Margin = new Thickness(0, 0, 8, 0);
-            searchLabel.VerticalAlignment = VerticalAlignment.Center;
-            W.DockPanel.SetDock(catalogSearchRow, W.Dock.Top); panel.Children.Add(catalogSearchRow);
-            W.DockPanel.SetDock(searchLabel, W.Dock.Left); catalogSearchRow.Children.Add(searchLabel);
-            search.Margin = new Thickness(0, 0, 8, 0);
-            search.VerticalAlignment = VerticalAlignment.Center;
-            System.Windows.Automation.AutomationProperties.SetName(search, searchLabel.Text);
-        }
-        else
+        if (kind is not ("bgk" or "lv"))
         {
             W.DockPanel.SetDock(searchLabel, W.Dock.Top); panel.Children.Add(searchLabel);
             search.Margin = new Thickness(0, 2, 0, 8);
@@ -407,15 +398,7 @@ public sealed class AvaTemplateWindow : Window
             string prefix = kind == "bgk" ? "Bgk" : "Lv";
             expand.Name = prefix + "CatalogExpandAll"; RegisterName(expand.Name, expand);
             collapse.Name = prefix + "CatalogCollapseAll"; RegisterName(collapse.Name, collapse);
-            var expandButtons = new W.WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
-            expandButtons.Children.Add(expand); expandButtons.Children.Add(collapse);
-            if (catalogSearchRow != null)
-            {
-                expandButtons.Margin = new Thickness(0);
-                W.DockPanel.SetDock(expandButtons, W.Dock.Right); catalogSearchRow.Children.Add(expandButtons);
-                catalogSearchRow.Children.Add(search);
-            }
-            else { W.DockPanel.SetDock(expandButtons, W.Dock.Top); panel.Children.Add(expandButtons); }
+            AddTreeSearchRow(panel, searchLabel, search, expand, collapse);
             var tree = kind == "bgk" ? bgkCatalogTree : lvCatalogTree;
             string treeName = kind == "bgk" ? "CatalogTree" : "LvCatalogTree";
             tree.Name = treeName; RegisterName(tree.Name, tree);
@@ -445,6 +428,21 @@ public sealed class AvaTemplateWindow : Window
     }
     private CatalogTreeNode? SelectedCatalogLv => (lvCatalogTree.SelectedItem as W.TreeViewItem)?.Tag as CatalogTreeNode;
 
+    private static void AddTreeSearchRow(W.DockPanel panel, W.TextBlock label, W.TextBox search, W.Button expand, W.Button collapse)
+    {
+        // One row leaves room for the tree even when other toolbars wrap at minimum width.
+        var row = new W.DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+        label.Margin = search.Margin = new Thickness(0, 0, 8, 0);
+        label.VerticalAlignment = search.VerticalAlignment = VerticalAlignment.Center;
+        System.Windows.Automation.AutomationProperties.SetName(search, label.Text);
+        var buttons = new W.WrapPanel();
+        buttons.Children.Add(expand); buttons.Children.Add(collapse);
+        W.DockPanel.SetDock(row, W.Dock.Top); panel.Children.Add(row);
+        W.DockPanel.SetDock(label, W.Dock.Left); row.Children.Add(label);
+        W.DockPanel.SetDock(buttons, W.Dock.Right); row.Children.Add(buttons);
+        row.Children.Add(search);
+    }
+
     private void UpdateLvSupplementActions()
     {
         var selected = SelectedCatalogLv;
@@ -464,6 +462,7 @@ public sealed class AvaTemplateWindow : Window
             W.ToolTipService.SetShowOnDisabled(add, true);
         }
         Enable("LvSupplementEdit", selected?.IsLvSupplement == true || selected?.Key.StartsWith("item:", StringComparison.Ordinal) == true);
+        Enable("LvSupplementDuplicate", canAdd && IsPlacedLvPosition(selected!));
         Enable("LvSupplementRemove", selected?.IsLvSupplement == true);
         Enable("LvSupplementUp", isPlacedSupplement && editor.CanMoveLvSupplement(selected!.SourceId, -1));
         Enable("LvSupplementDown", isPlacedSupplement && editor.CanMoveLvSupplement(selected!.SourceId, 1));
@@ -559,19 +558,28 @@ public sealed class AvaTemplateWindow : Window
         catch (Exception ex) when (EditorUi.IsInputError(ex)) { ReportError(ex); }
     }
 
-    private void AddLvSupplement()
+    private static bool IsPlacedLvPosition(CatalogTreeNode node) => node.Key.StartsWith("item:", StringComparison.Ordinal);
+
+    private void AddLvSupplement(bool duplicate)
     {
         var selected = SelectedCatalogLv;
-        if (selected?.CanAddLvSupplement != true || selected.IsUnresolvedLvSupplement || selected.LvTitle is not { } anchor) return;
+        if (closed || closing || IsStopping || selected?.CanAddLvSupplement != true || selected.IsUnresolvedLvSupplement
+            || selected.LvTitle is not { } anchor || (duplicate && !IsPlacedLvPosition(selected))) return;
+        var document = editor.Document;
         var selectedSupplement = selected.IsLvSupplement
-            ? editor.Document.LvSupplements?.SingleOrDefault(supplement => supplement.Id == selected.SourceId && !supplement.IsUnresolved)
+            ? document.LvSupplements?.SingleOrDefault(supplement => supplement.Id == selected.SourceId && !supplement.IsUnresolved)
             : null;
         if (selected.IsLvSupplement && selectedSupplement == null) return;
         string afterSource = selectedSupplement?.AfterSourceItemId
-            ?? (selected.Key.StartsWith("item:", StringComparison.Ordinal) && !selected.IsLvSupplement ? selected.SourceId : "");
-        string? afterSupplement = selectedSupplement?.Id;
+            ?? (IsPlacedLvPosition(selected) ? selected.SourceId : "");
         var supplement = new LvSupplement("BIMassistLV" + Guid.NewGuid().ToString("N"), anchor, afterSource, "", "", "", "");
-        OpenLvSupplementEditor(supplement, true, afterSupplement);
+        if (duplicate)
+        {
+            if (document.EffectiveLvEntries.SingleOrDefault(entry => entry.Id == selected.SourceId) is not { } position) return;
+            supplement = supplement with { Text = position.Text, Unit = position.Unit, UnitPrice = position.UnitPrice,
+                Description = selectedSupplement?.Description ?? LvPositionDisplay.LongText(document.LvCatalog, position) };
+        }
+        OpenLvSupplementEditor(supplement, true, selectedSupplement?.Id, duplicate);
     }
 
     private void EditSelectedLvPosition()
@@ -596,15 +604,19 @@ public sealed class AvaTemplateWindow : Window
         if (supplement != null) OpenLvSupplementEditor(supplement, false);
     }
 
-    private void OpenLvSupplementEditor(LvSupplement draft, bool create, string? afterSupplementId = null)
+    private void OpenLvSupplementEditor(LvSupplement draft, bool create, string? afterSupplementId = null, bool duplicate = false)
     {
+        var document = editor.Document;
         var dialog = new LvSupplementEditorWindow(draft, create, LvSupplementTargets(), value =>
         {
+            if (closed || closing || IsStopping || !ReferenceEquals(document, editor.Document))
+                throw new InvalidDataException("Die AVA-Vorlage ist nicht mehr aktiv.");
             if (create) editor.AddLvSupplement(value, afterSupplementId);
             else editor.EditLvSupplement(value);
         }) { Owner = this };
+        if (duplicate) dialog.Title = "LV-Position duplizieren";
         dialog.ShowDialog();
-        if (dialog.Result == null) return;
+        if (dialog.Result == null || closed || closing || IsStopping) return;
         Refresh();
         if (create) RevealAddedLvSupplement(draft.Id);
     }
@@ -720,10 +732,14 @@ public sealed class AvaTemplateWindow : Window
         AddMove("MoveMappingUp", "↑", "Zuordnung nach oben", -1);
         AddMove("MoveMappingDown", "↓", "Zuordnung nach unten", 1);
 
-        var mappingExpandButtons = new W.WrapPanel();
-        W.DockPanel.SetDock(mappingExpandButtons, W.Dock.Top); panel.Children.Add(mappingExpandButtons);
-        mappingExpandButtons.Children.Add(EditorUi.Button("Alle aufklappen", () => ExpandMappings(true)));
-        mappingExpandButtons.Children.Add(EditorUi.Button("Alle zuklappen", () => ExpandMappings(false)));
+        var expand = EditorUi.Button("Alle aufklappen", () => ExpandMappings(true));
+        var collapse = EditorUi.Button("Alle zuklappen", () => ExpandMappings(false));
+        expand.Name = "MappingExpandAll"; RegisterName(expand.Name, expand);
+        collapse.Name = "MappingCollapseAll"; RegisterName(collapse.Name, collapse);
+        mappingSearch.Name = "MappingSearch"; RegisterName(mappingSearch.Name, mappingSearch);
+        mappingSearch.ToolTip = "Durchsucht BGK, Typen, Zuordnungen und Leistungspositionen.";
+        mappingSearch.TextChanged += (_, _) => { if (!clearingMappingSearch) RefreshMappings(); };
+        AddTreeSearchRow(panel, EditorUi.Text("Zuordnungen durchsuchen"), mappingSearch, expand, collapse);
         mappings.Name = "MappingsTree"; RegisterName(mappings.Name, mappings);
         mappings.MouseDoubleClick += (_, e) =>
         {
@@ -940,25 +956,40 @@ public sealed class AvaTemplateWindow : Window
 
     private void ResetMappingTree()
     {
-        mappings.Items.Clear();
+        mappings.Items.Clear(); mappingExpansion.Clear();
         bgkCatalogTree.Items.Clear(); bgkCatalogTreeExpansion.Clear();
         lvCatalogTree.Items.Clear(); lvCatalogTreeExpansion.Clear();
     }
     internal void RefreshMappings(string? selectKey = null, bool reveal = false)
     {
         var restoreScroll = EditorUi.RememberTreeScroll(mappings);
-        var expanded = new Dictionary<(string Key, string? Bgk, string? Type), bool>();
         var selected = SelectedMapping?.Identity;
         void Remember(W.ItemsControl parent)
         {
-            foreach (W.TreeViewItem item in parent.Items) { expanded[((MappingTreeNode)item.Tag).Identity] = item.IsExpanded; Remember(item); }
+            foreach (W.TreeViewItem item in parent.Items) { mappingExpansion[((MappingTreeNode)item.Tag).Identity] = item.IsExpanded; Remember(item); }
         }
-        Remember(mappings); mappings.Items.Clear();
+        if (!mappingResultsFiltered) Remember(mappings);
+        var nodes = MappingTreeModel.Build(editor.Document);
+        mappingResultsFiltered = !string.IsNullOrWhiteSpace(mappingSearch.Text);
+        if (mappingResultsFiltered)
+        {
+            CatalogTreeModel.FilterHierarchy(nodes, mappingSearch.Text, node => node.Label, node => node.Children);
+            bool ContainsSelection(IEnumerable<MappingTreeNode> branch) => branch.Any(node => node.Key == selectKey || ContainsSelection(node.Children));
+            if (reveal && selectKey != null && !ContainsSelection(nodes))
+            {
+                clearingMappingSearch = true;
+                try { mappingSearch.Clear(); }
+                finally { clearingMappingSearch = false; }
+                mappingResultsFiltered = false;
+                nodes = MappingTreeModel.Build(editor.Document);
+            }
+        }
+        mappings.Items.Clear();
         W.TreeViewItem? selection = null;
 
         W.TreeViewItem Create(MappingTreeNode node)
         {
-            var item = new W.TreeViewItem { Tag = node, IsExpanded = expanded.GetValueOrDefault(node.Identity),
+            var item = new W.TreeViewItem { Tag = node, IsExpanded = mappingResultsFiltered ? node.Children.Count > 0 : mappingExpansion.GetValueOrDefault(node.Identity),
                 Header = new W.TextBlock { Text = node.Label, TextWrapping = TextWrapping.Wrap, MaxWidth = 980, Margin = new Thickness(3, 5, 3, 5), FontWeight = node.Kind is "BGK" or "Typ" ? FontWeights.SemiBold : FontWeights.Normal },
                 ToolTip = node.Position == null ? node.Rule?.Id.ToString() : "LV-ID: " + node.Position.LvItemId + " | Position: " + node.Position.Id };
             EditorUi.SelectTreeItemOnClick(item);
@@ -971,7 +1002,7 @@ public sealed class AvaTemplateWindow : Window
             }
             return item;
         }
-        foreach (var node in MappingTreeModel.Build(editor.Document)) mappings.Items.Add(Create(node));
+        foreach (var node in nodes) mappings.Items.Add(Create(node));
         // Selection changes reach the TreeView only after the item belongs to its hierarchy.
         if (selection != null) selection.IsSelected = true;
         restoreScroll();

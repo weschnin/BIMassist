@@ -766,8 +766,12 @@ internal static class Program
             Require(items.Single().Element(SourceNs + "IT") == null, "Plain X82 retained the original item total after changing its quantity.");
             Equal("m2", (string?)items.Single().Element(SourceNs + "QU"));
             Require(items.All(item => (string?)item.Attribute("ID") != "SecondItem"), "An unmeasured source position was exported.");
-            foreach (var tag in new[] { "QtyDetermInfo", "QtyDeterm", "QTakeoff", "Totals" })
+            foreach (var tag in new[] { "QtyDetermInfo", "QtyDeterm", "QTakeoff", "TotalGross" })
                 Require(!xml.Descendants(SourceNs + tag).Any(), "Plain X82 retained " + tag);
+            Equal(19m, (decimal)xml.Descendants(SourceNs + "VAT").Single());
+            var measuredTotals = xml.Descendants(SourceNs + "Totals").Single();
+            Equal(SourceNs + "BoQInfo", measuredTotals.Parent!.Name);
+            Equal(70.01m, (decimal)measuredTotals.Element(SourceNs + "Total")!);
             var source = XDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(template.LvCatalog.Source.X82SnapshotBase64!)));
             Require(source.Descendants(SourceNs + "Totals").Any(), "Original catalog totals disappeared");
             Equal("999.00", (string?)source.Descendants(SourceNs + "Item").Single(item => (string?)item.Attribute("ID") == "FirstItem").Element(SourceNs + "IT"));
@@ -777,6 +781,7 @@ internal static class Program
             {
                 var path = Path.Combine(directory, "persisted-run.x82");
                 AvaQuantityRunExport.SaveX82(path, run);
+                ValidateX82(XDocument.Load(path));
                 var saved = File.ReadAllBytes(path);
                 var collisionRejected = false;
                 try { AvaQuantityRunExport.SaveX82(path, run); }
