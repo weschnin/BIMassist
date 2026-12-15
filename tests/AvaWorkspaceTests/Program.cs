@@ -157,6 +157,85 @@ internal static class Program
                 var corrupt = Window(new AvaWorkspace(settings));
                 Check(((TextBlock)corrupt.FindName("WorkspaceWarning")).Text.Length > 0, "corrupt settings crash or have no warning"); corrupt.Close();
             });
+            Test("dimension-invalid remembered template opens as a repairable draft but remains blocked from takeoff", () => {
+                string path = Path.Combine(directory, "dimension-invalid-draft.json");
+                var invalid = FormulaDimensionInvalidTemplate();
+                byte[] original = System.Text.Encoding.UTF8.GetBytes(TemplateJson.Serialize(invalid));
+                File.WriteAllBytes(path, original);
+                string settings = Path.Combine(directory, "dimension-invalid-draft-settings.json");
+                File.WriteAllText(settings, System.Text.Json.JsonSerializer.Serialize(new { LastTemplatePath = path }));
+                var workspace = new AvaWorkspace(settings);
+                var window = new AvaTemplateWindow(workspace);
+                var reportedErrors = new List<Exception>();
+                Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => MessageBoxResult.No));
+                Hook(window, "ErrorReporter", (Action<Exception>)reportedErrors.Add);
+                try
+                {
+                    window.Show();
+                    var editor = Field<TemplateEditor>(window, "editor");
+                    var warning = (TextBlock)window.FindName("WorkspaceWarning");
+                    Check(editor.FilePath == path && editor.Document.Name == invalid.Name && !editor.IsDirty,
+                        "semantically invalid but structurally valid working template was not loaded into the editor");
+                    Check(warning.Visibility != Visibility.Visible, "semantic formula diagnostics were misreported as a file-load failure");
+                    Check(TemplateValidator.Validate(editor.Document).Any(d => d.Code == "FORMULA_DIMENSION" && d.Severity == DiagnosticSeverity.Error),
+                        "the loaded draft did not retain its formula-dimension diagnostic");
+                    Check(Field<DataGrid>(window, "diagnostics").Items.Cast<Diagnostic>().Any(d => d.Code == "FORMULA_DIMENSION"),
+                        "the actual editor did not show formula diagnostics after loading the draft");
+                    Reject(() => workspace.LoadLast(), "FORMULA_DIMENSION");
+                    Reject(() => editor.SaveAs(path), "FORMULA_DIMENSION");
+                    Check(!Call<bool>(window, "TryCloseForTakeoff") && window.IsVisible
+                        && reportedErrors.Count == 0
+                        && ((TabControl)window.FindName("EditorTabs")).SelectedIndex == 6
+                        && Field<DataGrid>(window, "diagnostics").SelectedItem is Diagnostic { Code: "FORMULA_DIMENSION" }
+                        && Field<TextBlock>(window, "status").Text.Contains("Mengenermittlung blockiert", StringComparison.Ordinal),
+                        "invalid draft incorrectly closed or showed a modal instead of taking the user to validation diagnostics");
+
+                    var mapping = editor.Document.Mappings.Single();
+                    var mappingEditor = new MappingEditorWindow(editor.Document, mapping, null, null, null, editor.AllowsInvalidDraft);
+                    try
+                    {
+                        var repaired = TemplateJson.Copy(mapping.Positions.Single());
+                        repaired.Quantity!.Expression = "V / 0.115[m]";
+                        mappingEditor.UpsertPosition(repaired);
+                        FindButton(mappingEditor, "Zuordnung übernehmen").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Check(mappingEditor.Result != null, "the actual mapping dialog did not accept the corrected position");
+                        editor.UpsertMapping(mappingEditor.Result!);
+                    }
+                    finally { mappingEditor.Close(); }
+                    Check(!TemplateValidator.Validate(editor.Document).Any(d => d.Code == "FORMULA_DIMENSION" && d.Severity == DiagnosticSeverity.Error),
+                        "the editor could not repair the formula while preserving strict dimensional validation");
+                    Check(File.ReadAllBytes(path).SequenceEqual(original), "editing the invalid draft modified its original source without an explicit save");
+                    string repairedPath = Path.Combine(directory, "dimension-repaired.json");
+                    Hook(window, "SavePathSelector", (Func<string?>)(() => repairedPath));
+                    Check(Call<bool>(window, "Save", true), "the corrected template did not save through the actual editor save path");
+                    Check(TemplateValidator.Validate(TemplateJson.Load(repairedPath)).All(d => d.Severity != DiagnosticSeverity.Error)
+                        && workspace.LoadLast().Name == invalid.Name,
+                        "the corrected template did not save and become the valid remembered working template");
+                    Check(Call<bool>(window, "TryCloseForTakeoff") && !window.IsVisible,
+                        "takeoff navigation stayed blocked after the repaired template passed validation and was saved");
+                }
+                finally { window.Close(); }
+                Check(File.ReadAllBytes(path).SequenceEqual(original), "closing the repaired draft changed its original source");
+            });
+            Test("opening a dimension-invalid file remembers it for editing without enabling takeoff", () => {
+                string path = Path.Combine(directory, "opened-invalid-draft.json");
+                byte[] original = System.Text.Encoding.UTF8.GetBytes(TemplateJson.Serialize(FormulaDimensionInvalidTemplate()));
+                File.WriteAllBytes(path, original);
+                string settings = Path.Combine(directory, "opened-invalid-draft-settings.json");
+                var workspace = new AvaWorkspace(settings);
+                var window = Window(workspace);
+                try
+                {
+                    Check(Call<bool>(window, "OpenPath", path, false), "the actual Open action rejected a semantic formula error instead of opening a repair draft");
+                    Check(Field<TemplateEditor>(window, "editor").FilePath == path
+                        && new AvaWorkspace(settings).LastTemplatePath == path,
+                        "opening the invalid draft did not persist its editing path");
+                    Reject(() => new AvaWorkspace(settings).LoadLast(), "FORMULA_DIMENSION");
+                    Check(File.ReadAllBytes(path).SequenceEqual(original), "opening the invalid draft modified its source");
+                }
+                finally { window.Close(); }
+                Check(File.ReadAllBytes(path).SequenceEqual(original), "closing the opened draft modified its source");
+            });
             Test("actual clean close and edit-then-revert do not prompt or show false dirty title", () => {
                 var window = Window(new AvaWorkspace(Path.Combine(directory, "clean-close.json")));
                 int prompts = 0, saves = 0;
@@ -588,6 +667,39 @@ internal static class Program
     private static string Template(string file, string name)
     {
         string path = Path.Combine(directory, file); TemplateJson.Save(path, new AvaTemplate { Name = name, ReviewScope = "Alle Bauteile" }); return path;
+    }
+    private static AvaTemplate FormulaDimensionInvalidTemplate()
+    {
+        var template = new AvaTemplate { Name = "Formula-dimension repair draft", ReviewScope = "Alle Bauteile" };
+        template.BgkCatalog.Entries.Add(new("44-40", "Flansche", "", [new("110", "Losflansch")]));
+        template.LvCatalog.Entries.Add(new("lv-area", "boq", ["01"], "01", "Fläche", "", "m²"));
+        template.Mappings.Add(new MappingRule
+        {
+            BgkKey = "44-40", TypeNumber = "110",
+            Positions = [new MappingPosition
+            {
+                LvItemId = "lv-area",
+                Quantity = new QuantitySource
+                {
+                    Kind = QuantityKind.Formula, Source = null, Unit = "m²", Expression = "V / 0.115",
+                    Variables = [new FormulaVariable
+                    {
+                        Name = "V", Unit = "m³", Source = new ParameterSource
+                        {
+                            Kind = ParameterKind.ByName, Name = "Volumen", Spec = "VOLUME", Scope = ParameterScope.Instance
+                        }
+                    }]
+                }
+            }]
+        });
+        return template;
+    }
+    private static Button FindButton(DependencyObject root, string caption)
+    {
+        if (root is Button button && string.Equals(button.Content?.ToString(), caption, StringComparison.Ordinal)) return button;
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            if (FindButton(child, caption) is { } found) return found;
+        throw new InvalidOperationException("Button not found: " + caption);
     }
     private static void Test(string name, Action action)
     {

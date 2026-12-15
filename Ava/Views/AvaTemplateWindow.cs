@@ -64,6 +64,18 @@ public sealed class AvaTemplateWindow : Window
     internal bool TryCloseForTakeoff()
     {
         if (closed || closing || !IsVisible || IsStopping) return false;
+        var errors = TemplateValidator.Validate(editor.Document).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+        if (errors.Length > 0)
+        {
+            if (FindName("EditorTabs") is W.TabControl tabs) tabs.SelectedIndex = 6;
+            if (diagnostics.Items.OfType<Diagnostic>().FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error) is { } firstError)
+            {
+                diagnostics.SelectedItem = firstError;
+                diagnostics.ScrollIntoView(firstError);
+            }
+            status.Text = $"Mengenermittlung blockiert: {errors.Length} Validierungsfehler. Details im Register 7 Validierung.";
+            return false;
+        }
         Close();
         return closed;
     }
@@ -278,7 +290,7 @@ public sealed class AvaTemplateWindow : Window
         Loaded -= LoadWorkspace;
         if (workspace.HasRememberedTemplate)
         {
-            try { workspace.LoadLast(); editor.Open(workspace.LastTemplatePath!); ResetMappingTree(); }
+            try { editor.OpenDraft(workspace.LoadLastForEditing(), workspace.LastTemplatePath!); ResetMappingTree(); }
             catch (Exception ex) when (EditorUi.IsInputError(ex))
             {
                 workspaceWarning.Text = ex.Message; workspaceWarning.Visibility = Visibility.Visible;
@@ -899,7 +911,7 @@ public sealed class AvaTemplateWindow : Window
             if (DiagnosticMappingEditor(rule) is { } result) EditorUi.Guard(this, () => Commit(result));
         }
         else
-            ShowEditor(() => new MappingEditorWindow(editor.Document, rule, manualUnitChoices), child => child.Result, Commit);
+            ShowEditor(() => new MappingEditorWindow(editor.Document, rule, manualUnitChoices, null, null, editor.AllowsInvalidDraft), child => child.Result, Commit);
 
         void Commit(MappingRule result) { editor.UpsertMapping(result); Refresh(); }
     }
@@ -917,7 +929,7 @@ public sealed class AvaTemplateWindow : Window
         var document = editor.Document;
         ShowEditor(() => new ParameterSourceWindow(document, bgk ? document.BgkIdentification : document.TypeIdentification, source =>
         {
-            var candidate = TemplateJson.Copy(document); if (bgk) candidate.BgkIdentification = source; else candidate.TypeIdentification = source; TemplateEditor.EnsureValid(candidate);
+            var candidate = TemplateJson.Copy(document); if (bgk) candidate.BgkIdentification = source; else candidate.TypeIdentification = source; editor.EnsureEditableCandidate(candidate);
         }), child => child.Result, result => { editor.SetIdentification(bgk, result); Refresh(); });
     }
     private void EditMapping(bool edit)
@@ -934,7 +946,7 @@ public sealed class AvaTemplateWindow : Window
         if (edit && SelectedMapping?.Position != null) { EditPosition(true); return; }
         var existing = edit ? SelectedMapping!.Rule : null;
         ShowEditor(() => new MappingEditorWindow(editor.Document, existing, manualUnitChoices,
-            target?.BgkKey, target?.TypeNumber), child => child.Result, result =>
+            target?.BgkKey, target?.TypeNumber, editor.AllowsInvalidDraft), child => child.Result, result =>
         {
             editor.UpsertMapping(result);
             if (FindName("EditorTabs") is W.TabControl tabs) tabs.SelectedIndex = 4;
@@ -988,7 +1000,7 @@ public sealed class AvaTemplateWindow : Window
             if (BgkCatalogMappingEditor(TemplateJson.Copy(draft)) is { } result) Commit(result);
             return;
         }
-        ShowEditor(() => new MappingEditorWindow(editor.Document, matches.SingleOrDefault(), manualUnitChoices, bgkKey, typeNumber),
+        ShowEditor(() => new MappingEditorWindow(editor.Document, matches.SingleOrDefault(), manualUnitChoices, bgkKey, typeNumber, editor.AllowsInvalidDraft),
             child => child.Result, Commit);
     }
     private void EditPosition(bool edit)
@@ -1111,15 +1123,15 @@ public sealed class AvaTemplateWindow : Window
             TemplateEditor ReadCandidate()
             {
                 var replacement = new TemplateEditor();
-                if (import) replacement.ImportJson(TemplateJson.Serialize(TemplateJson.Load(path)));
-                else replacement.Open(Path.GetFullPath(path));
+                if (import) replacement.ImportDraftJson(TemplateJson.Serialize(TemplateJson.Load(path)));
+                else replacement.OpenDraft(TemplateJson.Load(Path.GetFullPath(path)), Path.GetFullPath(path));
                 return replacement;
             }
             var candidate = ReadCandidate();
             bool hadPendingEdits = editor.IsDirty;
             if (!ConfirmPending()) return false;
             if (hadPendingEdits) candidate = ReadCandidate();
-            if (!import) workspace.Remember(candidate.FilePath!);
+            if (!import) workspace.RememberForEditing(candidate.FilePath!);
             editor = candidate;
             importedTemplatePath = import ? Path.GetFullPath(path) : null;
             childEditors.Cancel();

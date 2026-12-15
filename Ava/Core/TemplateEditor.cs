@@ -10,32 +10,46 @@ public sealed record LvProjectTitleRemovalImpact(int Titles, int Supplements, Lv
         : $"Der Projekt-Titel kann nicht gelöscht werden: {Mappings.Positions} Leistungsposition(en) in {Mappings.Rules} Zuordnung(en) verweisen auf diesen Teilbaum. Entfernen Sie diese Verweise zuerst unter Zuordnungen.";
 }
 
-/// <summary>File-based editor state. All imported replacements and rule edits are validated before commit.
+/// <summary>File-based editor state. Structurally valid drafts can be opened with semantic errors for repair; writes remain semantically validated.
 /// The UI owns discard prompts. Mutable metadata is included in the dirty-state comparison.</summary>
 public sealed class TemplateEditor
 {
     public AvaTemplate Document { get; private set; } = new();
     public string? FilePath { get; private set; }
+    private bool allowInvalidDraft;
+    internal bool AllowsInvalidDraft => allowInvalidDraft;
     private string baseline;
     public bool IsDirty => TemplateJson.Serialize(Document) != baseline;
     public TemplateEditor() { baseline = TemplateJson.Serialize(Document); }
-    public void New() { Document = new(); FilePath = null; baseline = TemplateJson.Serialize(Document); }
+    public void New() { Document = new(); FilePath = null; allowInvalidDraft = false; baseline = TemplateJson.Serialize(Document); }
     public void Open(string path)
     {
         var candidate = TemplateJson.Load(path); EnsureValid(candidate);
-        Document = candidate; FilePath = path; baseline = TemplateJson.Serialize(candidate);
+        Document = candidate; FilePath = path; allowInvalidDraft = false; baseline = TemplateJson.Serialize(candidate);
+    }
+    internal void OpenDraft(AvaTemplate candidate, string path)
+    {
+        var draft = TemplateJson.Copy(candidate);
+        EnsureStructurallyValid(draft);
+        Document = draft; FilePath = path; allowInvalidDraft = HasErrors(draft); baseline = TemplateJson.Serialize(draft);
     }
     public void ImportJson(string json)
     {
         var candidate = TemplateJson.Deserialize(json); EnsureValid(candidate);
-        Document = candidate; FilePath = null; baseline = "";
+        Document = candidate; FilePath = null; allowInvalidDraft = false; baseline = "";
+    }
+    internal void ImportDraftJson(string json)
+    {
+        var candidate = TemplateJson.Deserialize(json);
+        EnsureStructurallyValid(candidate);
+        Document = candidate; FilePath = null; allowInvalidDraft = HasErrors(candidate); baseline = "";
     }
     public void SaveAs(string path) => SaveAs(path, null, []);
 
     internal void SaveAs(string path, AvaExportDestination? destination, IEnumerable<string?> protectedPaths)
     {
         EnsureValid(Document); TemplateJson.SaveChecked(path, Document, destination, protectedPaths);
-        FilePath = path; baseline = TemplateJson.Serialize(Document);
+        FilePath = path; allowInvalidDraft = false; baseline = TemplateJson.Serialize(Document);
     }
     public void Export(string path) => Export(path, null, []);
 
@@ -224,7 +238,7 @@ public sealed class TemplateEditor
 
     internal void ValidateLvSupplementChange(LvSupplement value, bool create, string? afterSupplementId = null)
     {
-        var preview = new TemplateEditor { Document = TemplateJson.Copy(Document) };
+        var preview = new TemplateEditor { Document = TemplateJson.Copy(Document), allowInvalidDraft = allowInvalidDraft };
         if (create) preview.AddLvSupplement(value, afterSupplementId);
         else preview.EditLvSupplement(value);
     }
@@ -360,11 +374,23 @@ public sealed class TemplateEditor
         var errors = TemplateValidator.Validate(candidate).Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         if (errors.Count > 0) throw new InvalidDataException(string.Join(Environment.NewLine, errors.Take(20)) + (errors.Count > 20 ? $"\n… insgesamt {errors.Count} Fehler." : ""));
     }
-    private void Change(Action<AvaTemplate> change) => Document = CheckedChange(change);
+    internal void EnsureEditableCandidate(AvaTemplate candidate) => EnsureEditableCandidate(Document, candidate, allowInvalidDraft);
+    internal static void EnsureEditableCandidate(AvaTemplate current, AvaTemplate candidate, bool allowInvalidDraft)
+    {
+        if (allowInvalidDraft && HasErrors(current)) EnsureStructurallyValid(candidate);
+        else EnsureValid(candidate);
+    }
+    private static bool HasErrors(AvaTemplate candidate) => TemplateValidator.Validate(candidate).Any(d => d.Severity == DiagnosticSeverity.Error);
+    private static void EnsureStructurallyValid(AvaTemplate candidate) => _ = TemplateJson.Deserialize(TemplateJson.Serialize(candidate));
+    private void Change(Action<AvaTemplate> change)
+    {
+        Document = CheckedChange(change);
+        if (!HasErrors(Document)) allowInvalidDraft = false;
+    }
 
     private AvaTemplate CheckedChange(Action<AvaTemplate> change)
     {
         var candidate = TemplateJson.Copy(Document);
-        change(candidate); EnsureValid(candidate); return candidate;
+        change(candidate); EnsureEditableCandidate(Document, candidate, allowInvalidDraft); return candidate;
     }
 }

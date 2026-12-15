@@ -41,11 +41,18 @@ public sealed class AvaWorkspace
     }
 
     public void Remember(string path)
+        => Remember(path, requireSemanticValidation: true);
+
+    internal void RememberForEditing(string path)
+        => Remember(path, requireSemanticValidation: false);
+
+    private void Remember(string path, bool requireSemanticValidation)
     {
         EnsureTemplatePath(path);
         string fullPath = Path.GetFullPath(path);
         string fullSettingsPath = Path.GetFullPath(settingsPath);
-        TemplateEditor.EnsureValid(TemplateJson.Load(fullPath));
+        var template = TemplateJson.Load(fullPath);
+        if (requireSemanticValidation) TemplateEditor.EnsureValid(template);
         Directory.CreateDirectory(Path.GetDirectoryName(fullSettingsPath)!);
         string temporary = fullSettingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -59,8 +66,13 @@ public sealed class AvaWorkspace
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
-    /// <summary>Loads and semantically validates the last editing template without ever modifying it.</summary>
-    public AvaTemplate LoadLast()
+    /// <summary>Loads and semantically validates the last template for quantity calculation.</summary>
+    public AvaTemplate LoadLast() => LoadLast(requireSemanticValidation: true);
+
+    /// <summary>Loads a structurally valid working template so the editor can display and repair semantic diagnostics.</summary>
+    internal AvaTemplate LoadLastForEditing() => LoadLast(requireSemanticValidation: false);
+
+    private AvaTemplate LoadLast(bool requireSemanticValidation)
     {
         try
         {
@@ -68,12 +80,15 @@ public sealed class AvaWorkspace
             if (string.IsNullOrWhiteSpace(LastTemplatePath)) throw new InvalidDataException("Noch keine AVA-Vorlage gespeichert oder geöffnet.");
             if (!Path.IsPathFullyQualified(LastTemplatePath)) throw new InvalidDataException("Der gespeicherte Vorlagenpfad ist nicht absolut.");
             var template = TemplateJson.Load(LastTemplatePath);
-            TemplateEditor.EnsureValid(template);
+            if (requireSemanticValidation) TemplateEditor.EnsureValid(template);
             return template;
         }
         catch (Exception ex) when (IsFileError(ex))
         {
-            throw new InvalidDataException($"Letzte AVA-Vorlage konnte nicht geladen werden{(LastTemplatePath == null ? "" : ": " + LastTemplatePath)}. Öffnen oder speichern Sie eine gültige JSON-Vorlage im AVA-Vorlageneditor. {ex.Message}", ex);
+            string guidance = requireSemanticValidation
+                ? "Öffnen oder speichern Sie eine gültige JSON-Vorlage im AVA-Vorlageneditor. "
+                : "Prüfen Sie die JSON-Datei im AVA-Vorlageneditor. ";
+            throw new InvalidDataException($"Letzte AVA-Vorlage konnte nicht geladen werden{(LastTemplatePath == null ? "" : ": " + LastTemplatePath)}. {guidance}{ex.Message}", ex);
         }
     }
 

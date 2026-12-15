@@ -15,6 +15,7 @@ internal sealed class MappingEditorWindow : Window
     private readonly AvaOwnedEditor childEditors;
     private readonly MappingRule draft;
     private readonly IReadOnlyList<string> manualUnitChoices;
+    private readonly bool allowInvalidDraft;
     private readonly W.TreeView bgk = new();
     private readonly W.Button bgkExpandAll;
     private readonly W.Button bgkCollapseAll;
@@ -31,9 +32,16 @@ internal sealed class MappingEditorWindow : Window
 
     public MappingEditorWindow(AvaTemplate template, MappingRule? existing, IReadOnlyList<string>? manualUnitChoices = null,
         string? bgkKey = null, string? typeNumber = null)
+        : this(template, existing, manualUnitChoices, bgkKey, typeNumber, allowInvalidDraft: false)
+    {
+    }
+
+    internal MappingEditorWindow(AvaTemplate template, MappingRule? existing, IReadOnlyList<string>? manualUnitChoices,
+        string? bgkKey, string? typeNumber, bool allowInvalidDraft)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
         this.template = template;
+        this.allowInvalidDraft = allowInvalidDraft;
         childEditors = new(this);
         this.manualUnitChoices = manualUnitChoices ?? UnitCatalog.AllUnits;
         draft = existing == null ? new() : TemplateJson.Copy(existing);
@@ -49,7 +57,8 @@ internal sealed class MappingEditorWindow : Window
         buttons.Children.Add(EditorUi.Button("Zuordnung übernehmen", () => EditorUi.Guard(this, () => {
             if (childEditors.IsBusy) return;
             var candidate = BuildRule(); var copy = TemplateJson.Copy(template);
-            copy.Mappings.RemoveAll(m => m.Id == candidate.Id); copy.Mappings.Add(candidate); TemplateEditor.EnsureValid(copy);
+            copy.Mappings.RemoveAll(m => m.Id == candidate.Id); copy.Mappings.Add(candidate);
+            TemplateEditor.EnsureEditableCandidate(template, copy, allowInvalidDraft);
             Result = candidate; Close();
         })));
         buttons.Children.Add(EditorUi.Button("Abbrechen", Close));
