@@ -17,10 +17,11 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
     private Transaction? transaction;
     private Document? writeDocument;
     private Target[] writeTargets = [];
+    private FamilyTarget? writeFamilyTarget;
     private bool commitRequested;
     private string? failure, completion, lastRecoveryStatus;
 
-    private sealed record Request(Document Document, ElementId[] Ids);
+    private sealed record Request(Document Document, ElementId[] Ids, bool IsFamily = false, FamilyType? CurrentType = null);
     private sealed record Selected(ElementId Id, string UniqueId, ElementId TypeId);
     private sealed record Target(ElementId Id, string UniqueId, string Label, int SelectedCount, int TotalCount,
         string? Code, string? TypeNumber, string? Description)
@@ -33,6 +34,8 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
         }
     }
     private sealed record UnmarkedType(ElementId Id, string UniqueId);
+    private sealed record FamilyTarget(FamilyType Type, string Name, FamilyParameter CodeParameter,
+        FamilyParameter NumberParameter, FamilyParameter DescriptionParameter, string? Code, string? TypeNumber, string? Description);
     private sealed record Plan(Selected[] Selection, Target[] Targets, UnmarkedType[] UnmarkedTypes)
     {
         internal bool Matches(Plan other) => Selection.SequenceEqual(other.Selection)
@@ -84,6 +87,12 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
     internal void RunInContext(UIApplication app, Document document, IEnumerable<ElementId> ids)
     {
         if (closed || IsBusy) return;
+        if (document.IsFamilyDocument)
+        {
+            pending = new Request(document, [], IsFamily: true, CurrentType: document.FamilyManager?.CurrentType);
+            Execute(app);
+            return;
+        }
         CaptureSelection(document, ids);
         if (selection is not { Ids.Length: > 0 } request)
         {
@@ -101,6 +110,22 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
         executing = true;
         try
         {
+            if (request.IsFamily)
+            {
+                ValidateFamilyContext(app, request);
+                var target = ReadFamilyTarget(request);
+                if (!ConfirmFamily(request.Document.Title, target))
+                {
+                    Notify("BGK-Löschung abgebrochen. Keine Daten geändert.");
+                    return;
+                }
+                if (closed) return;
+                ValidateFamilyContext(app, request);
+                if (!FamilyTargetMatches(request, target))
+                    throw new InvalidOperationException("Der aktuelle Familientyp oder seine BGK-Werte haben sich geändert. Bitte erneut bestätigen.");
+                WriteFamily(request.Document, request, target);
+                return;
+            }
             var document = ValidateContext(app, request);
             var plan = ReadPlan(document, request.Ids);
             if (!Confirm(document.Title, plan))
@@ -116,6 +141,108 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
         }
         catch (Exception ex) { Notify("BGK-Daten nicht gelöscht: " + ex.Message); }
         finally { executing = false; ReleaseIfClosed(); }
+    }
+
+    private static void ValidateFamilyContext(UIApplication app, Request request, bool transactionStarted = false)
+    {
+        var active = app.ActiveUIDocument?.Document;
+        var document = request.Document;
+        if (!request.IsFamily || active == null || !document.IsValidObject || !document.Equals(active)
+            || !active.IsValidObject || !active.IsFamilyDocument || active.IsReadOnly || (!transactionStarted && active.IsModifiable))
+            throw new InvalidOperationException("Das aktive Familien-Dokument hat sich geändert oder ist nicht beschreibbar.");
+        if (request.CurrentType == null || active.FamilyManager?.CurrentType == null
+            || !request.CurrentType.Equals(active.FamilyManager.CurrentType)
+            || !active.FamilyManager.Types.Cast<FamilyType>().Any(type => type.Equals(request.CurrentType)))
+            throw new InvalidOperationException("Der aktuelle Familientyp fehlt oder hat sich geändert. Es wird kein anderer Typ verwendet.");
+    }
+
+    private static FamilyTarget ReadFamilyTarget(Request request)
+    {
+        var manager = request.Document.FamilyManager;
+        var type = request.CurrentType ?? throw new InvalidOperationException("Kein aktueller Familientyp vorhanden; es wird kein anderer Typ verwendet.");
+        var code = manager.get_Parameter(BuiltInParameter.ASSEMBLY_CODE);
+        var number = manager.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_COMMENTS);
+        var description = manager.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION);
+        Validate(code, "Baugruppencode"); Validate(number, "Typnummer (Typkommentare)"); Validate(description, "Beschreibung");
+        return new FamilyTarget(type, type.Name, code!, number!, description!, type.AsString(code!), type.AsString(number!), type.AsString(description!));
+
+        static void Validate(FamilyParameter? parameter, string name)
+        {
+            if (parameter == null || parameter.IsReadOnly || parameter.IsDeterminedByFormula || parameter.IsInstance
+                || parameter.StorageType != StorageType.String)
+                throw new InvalidOperationException($"Der Familientypparameter '{name}' ist nicht beschreibbar (schreibgeschützt, Formel, Instanz oder kein Text).");
+        }
+    }
+
+    private static bool FamilyTargetMatches(Request request, FamilyTarget expected)
+    {
+        try
+        {
+            var actual = ReadFamilyTarget(request);
+            return actual.Type.Equals(expected.Type) && actual.Name == expected.Name
+                && actual.Code == expected.Code && actual.TypeNumber == expected.TypeNumber && actual.Description == expected.Description;
+        }
+        catch { return false; }
+    }
+
+    private static bool ConfirmFamily(string family, FamilyTarget target) => new TaskDialog("BGK-Daten löschen")
+    {
+        MainInstruction = "BGK-Daten nur am aktuellen Familientyp löschen?",
+        MainContent = $"Familie: {family}\nFamilientyp: {target.Name}\n\nBaugruppencode, Typnummer (Typkommentare) und Beschreibung dieses Typs werden geleert. Andere Familientypen und der BGK-Katalog bleiben unverändert.",
+        CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
+        DefaultButton = TaskDialogResult.No
+    }.Show() == TaskDialogResult.Yes;
+
+    private void WriteFamily(Document document, Request request, FamilyTarget target)
+    {
+        transaction = new Transaction(document, "BGK-Daten löschen");
+        writeDocument = document;
+        writeTargets = [];
+        writeFamilyTarget = target;
+        commitRequested = false;
+        failure = completion = lastRecoveryStatus = null;
+        try
+        {
+            if (transaction.Start() != TransactionStatus.Started)
+                throw new InvalidOperationException("Revit konnte die Familientransaktion nicht starten.");
+            transaction.SetFailureHandlingOptions(transaction.GetFailureHandlingOptions().SetForcedModalHandling(true));
+            ValidateFamilyContext(application, request, transactionStarted: true);
+            if (!FamilyTargetMatches(request, target))
+                throw new InvalidOperationException("Der aktuelle Familientyp oder seine Werte haben sich geändert.");
+            var manager = document.FamilyManager;
+            foreach (var (parameter, oldValue) in new[]
+                { (target.CodeParameter, target.Code), (target.NumberParameter, target.TypeNumber), (target.DescriptionParameter, target.Description) })
+            {
+                if (!string.Equals(target.Type.AsString(parameter), oldValue, StringComparison.Ordinal))
+                    throw new InvalidOperationException("BGK-Familientypwerte haben sich geändert.");
+                if (!string.IsNullOrEmpty(oldValue)) manager.Set(parameter, string.Empty);
+            }
+            VerifyFamilyEmpty(application, request, target, transactionStarted: true);
+            commitRequested = true;
+            var status = transaction.Commit();
+            if (status is not (TransactionStatus.Committed or TransactionStatus.Pending))
+                failure = $"Revit hat die Transaktion nicht übernommen ({status}).";
+        }
+        catch (Exception ex) { failure = ex.Message; }
+        finally { Resolve(); }
+    }
+
+    private static void VerifyFamilyEmpty(UIApplication app, Request request, FamilyTarget target, bool transactionStarted = false)
+    {
+        ValidateFamilyContext(app, request, transactionStarted);
+        ValidateFamilyCurrentType(request);
+        foreach (var parameter in new[] { target.CodeParameter, target.NumberParameter, target.DescriptionParameter })
+            if (!string.IsNullOrEmpty(target.Type.AsString(parameter)))
+                throw new InvalidOperationException("Rückleseprüfung fehlgeschlagen: BGK-Wert am aktuellen Familientyp.");
+    }
+
+    private static void ValidateFamilyCurrentType(Request request)
+    {
+        var manager = request.Document.FamilyManager;
+        if (request.CurrentType == null || manager?.CurrentType == null
+            || !manager.CurrentType.Equals(request.CurrentType)
+            || !manager.Types.Cast<FamilyType>().Any(type => type.Equals(request.CurrentType)))
+            throw new InvalidOperationException("Der aktuelle Familientyp hat sich geändert; keine anderen Typwerte werden gelesen oder geschrieben.");
     }
 
     private static Document ValidateContext(UIApplication app, Request request)
@@ -226,6 +353,7 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
         transaction = new Transaction(document, "BGK-Daten löschen");
         writeDocument = document;
         writeTargets = targets;
+        writeFamilyTarget = null;
         commitRequested = false;
         failure = completion = lastRecoveryStatus = null;
         try
@@ -295,6 +423,7 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
         transaction = null;
         writeDocument = null;
         writeTargets = [];
+        writeFamilyTarget = null;
         NotifyRecovery(completion);
     }
 
@@ -304,8 +433,14 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
             return "BGK-Daten nicht gelöscht. " + (failure ?? "Die Transaktion wurde zurückgesetzt.");
         if (!commitRequested)
             return "Revit meldet einen Commit, die BGK-Löschung konnte jedoch nicht bestätigt werden. " + failure;
-        try { VerifyEmpty(writeDocument!, writeTargets); }
+        try
+        {
+            if (writeFamilyTarget is { } familyTarget)
+                VerifyFamilyEmpty(application, new Request(writeDocument!, [], IsFamily: true, CurrentType: familyTarget.Type), familyTarget);
+            else VerifyEmpty(writeDocument!, writeTargets);
+        }
         catch (Exception ex) { return "Transaktion übernommen, BGK-Löschung aber nicht bestätigt: " + ex.Message; }
+        if (writeFamilyTarget != null) return $"BGK-Daten am aktuellen Familientyp '{writeFamilyTarget.Name}' gelöscht und geprüft.";
         var typeCount = writeTargets.Length == 1 ? "1 Revit-Typ" : $"{writeTargets.Length} Revit-Typen";
         return $"BGK-Daten an {typeCount} gelöscht und geprüft. Betroffen: {InstanceCount(writeTargets.Sum(target => target.TotalCount))}.";
     }

@@ -66,12 +66,77 @@ internal static class BgkTransferBoundaryTests
             app.ActiveUIDocument = previous;
         }
         Console.WriteLine("PASS AVA BGK action wiring: exact typed requests, modeless result requeue, project rebinding, status and close");
+        ActiveDocumentActions(app, assign, clear, reference);
 
         void Post(BgkRevitRequest action) => WithoutDocumentRead(() => editor.PostBgkRevitAction!(action));
         void WithoutDocumentRead(Action action)
         {
             app.AllowDocumentRead = false;
             try { action(); }
+            finally { app.AllowDocumentRead = true; }
+        }
+    }
+
+    private static void ActiveDocumentActions(UIApplication app, BgkRevitRequest assign, BgkRevitRequest clear,
+        BgkRevitRequest reference)
+    {
+        var previous = app.ActiveUIDocument;
+        app.ActiveUIDocument = new(new Document(201));
+        Check(AvaTemplateCommand.Open(app) == Result.Succeeded, "editor failed to open in first project");
+        var editor = WpfOwner.LastWindow!;
+        var signal = ExternalEvent.LastCreated!;
+        var executed = AvaBgkRevitActions.Executed;
+        int start = executed.Count;
+        try
+        {
+            Post(assign);
+            Activate(new Document(202));
+            signal.Dispatch(app);
+            Check(executed.Count == start, "a click queued in project A wrote after switching to project B");
+
+            Post(assign);
+            app.ActiveUIDocument = new(new Document(202));
+            signal.Dispatch(app);
+            Check(executed.Count == start + 1 && executed.Last() == assign,
+                "the open editor did not accept assignment in the second project with an equal document wrapper");
+
+            Post(reference);
+            signal.Dispatch(app);
+            Check(executed.Count == start + 1, "switching projects silently redirected reference import");
+
+            Post(clear);
+            Activate(new Document(203) { IsFamilyDocument = true });
+            signal.Dispatch(app);
+            Check(executed.Count == start + 1, "a clear queued in a project reached a newly active family");
+
+            Post(assign);
+            signal.Dispatch(app);
+            Post(clear);
+            signal.Dispatch(app);
+            Check(executed.Skip(start).SequenceEqual([assign, assign, clear]), "assignment and clear did not follow the separately opened family");
+
+            Post(clear);
+            Activate(null);
+            signal.Dispatch(app);
+            Check(executed.Count == start + 3, "a queued clear ran after its document was closed");
+        }
+        finally
+        {
+            editor.Close();
+            app.ActiveUIDocument = previous;
+        }
+        Console.WriteLine("PASS AVA BGK active-document routing: second project, equal wrappers, family, stale clicks and unchanged reference scope");
+
+        void Activate(Document? document)
+        {
+            app.ActiveUIDocument = document == null ? null : new UIDocument(document);
+            AvaTemplateWindowHost.CaptureActiveDocument(app);
+        }
+
+        void Post(BgkRevitRequest action)
+        {
+            app.AllowDocumentRead = false;
+            try { editor.PostBgkRevitAction!(action); }
             finally { app.AllowDocumentRead = true; }
         }
     }

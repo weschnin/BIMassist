@@ -12,7 +12,7 @@ internal sealed class MappingTreeNode(string key, string kind, string label, Map
     public MappingPosition? Position { get; } = position;
     public string? BgkKey { get; init; } = rule?.BgkKey;
     public string? TypeNumber { get; init; } = rule?.TypeNumber;
-    public (string Key, string? Bgk, string? Type) Identity => (Key, BgkKey, TypeNumber);
+    public (string Key, string? Bgk, string? Type) Identity => Rule == null ? (Key, BgkKey, TypeNumber) : (Key, null, null);
     public bool IsLvSupplement { get; init; }
     public List<MappingTreeNode> Children { get; } = [];
 }

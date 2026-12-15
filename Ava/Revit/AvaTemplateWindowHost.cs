@@ -29,7 +29,11 @@ internal static class AvaTemplateWindowHost
             owner is null ? null : new WeakReference<AvaQuantityRunWindow>(owner), hostHandle,
             !string.IsNullOrEmpty(localPath) && Path.IsPathFullyQualified(localPath) ? localPath : null);
         if (current is { } existing)
-            return existing.TryReopen(origin) ? Result.Succeeded : Result.Cancelled;
+        {
+            if (!existing.TryReopen(origin)) return Result.Cancelled;
+            existing.CaptureBgkTarget(document);
+            return Result.Succeeded;
+        }
 
         var window = new AvaTemplateWindow(RevitUnitCatalog.GetManualUnitChoices());
         Session? session = null;
@@ -37,6 +41,7 @@ internal static class AvaTemplateWindowHost
         {
             session = new Session(window, origin);
             current = session;
+            session.CaptureBgkTarget(document);
             // Independently owned by Revit even when opened from Mengenermittlung. Closing
             // the quantity window must not implicitly close a dirty editor without its guard.
             WpfOwner.ShowModeless(window, application);
@@ -59,6 +64,16 @@ internal static class AvaTemplateWindowHost
         finally { session.Detach(); }
     }
 
+    // ViewActivated can report a failed activation. Read the actual active document.
+    internal static void CaptureActiveDocument(UIApplication application)
+    {
+        if (!IsStopping && current is { } session)
+            session.CaptureBgkTarget(application.ActiveUIDocument?.Document);
+    }
+
+    private static bool IsLocalDocument(Document? document)
+        => document is { IsValidObject: true, IsLinked: false };
+
     private static bool IsProject(Document? document)
         => document is { IsValidObject: true, IsFamilyDocument: false, IsLinked: false };
 
@@ -68,7 +83,7 @@ internal static class AvaTemplateWindowHost
             (QuantityOwner.TryGetTarget(out var owner) && owner.IsVisible);
     }
 
-    private sealed record Request(Origin Target, BgkRevitRequest? Bgk);
+    private sealed record Request(Origin Target, BgkRevitRequest? Bgk, Document? ActiveBgkTarget);
 
     private sealed class Session : IExternalEventHandler
     {
@@ -77,6 +92,7 @@ internal static class AvaTemplateWindowHost
         private const string MissingOwner = "Das ursprüngliche Mengenfenster ist geschlossen. Öffnen Sie den Vorlageneditor über das Ribbon erneut.";
         private AvaTemplateWindow? window;
         private Origin? origin;
+        private Document? activeBgkTarget;
         private Request? pending;
         private ExternalEvent? externalEvent;
         private AvaBgkRevitActions? bgkActions;
@@ -114,18 +130,26 @@ internal static class AvaTemplateWindowHost
             return true;
         }
 
+        internal void CaptureBgkTarget(Document? document)
+        {
+            activeBgkTarget = IsLocalDocument(document) ? document : null;
+            if (window is { } editor) editor.BgkAssignmentActionsEnabled = activeBgkTarget != null;
+        }
+
         private void Post(BgkRevitRequest? bgk)
         {
-            // WPF can only queue and Raise; all document/host API access is in Execute.
+            // WPF only copies the opaque document captured in an API callback.
             if (IsStopping || executing || pending != null || window is not { IsVisible: true, IsStopping: false } editor
-                || externalEvent is not { } signal || origin is not { Document: not null } target) return;
+                || externalEvent is not { } signal || origin is not { } target) return;
+            bool followsActive = bgk is BgkRevitRequest.Assign or BgkRevitRequest.Clear;
+            if (followsActive ? activeBgkTarget == null : target.Document == null) return;
             if (bgk == null && !target.HasLiveQuantityOwner)
             {
                 editor.ShowStatus(MissingOwner);
                 return;
             }
 
-            pending = new Request(target, bgk);
+            pending = new Request(target, bgk, followsActive ? activeBgkTarget : null);
             void Status(string message)
             {
                 if (bgk == null) editor.ShowStatus(message);
@@ -160,8 +184,15 @@ internal static class AvaTemplateWindowHost
                     // which showed it. This identity check intentionally uses no Revit API.
                     bool IsBound() => !IsStopping && ReferenceEquals(origin, target)
                         && ReferenceEquals(window, editor) && editor.IsVisible && !editor.IsStopping;
-                    bool IsCurrent() => IsBound() && IsActiveOrigin(application, target);
-                    if (!IsCurrent()) { editor.ShowBgkStatus(InactiveProject); return; }
+                    bool IsCurrent() => IsBound() && (request.ActiveBgkTarget is { } clickedDocument
+                        ? IsActiveBgkTarget(application, target.RevitOwner, clickedDocument)
+                        : IsActiveOrigin(application, target));
+                    if (!IsCurrent())
+                    {
+                        editor.ShowBgkStatus(request.ActiveBgkTarget == null ? InactiveProject
+                            : "Das beim Klick aktive Revit-Dokument ist nicht aktiv. Bitte die BGK-Aktion erneut auslösen.");
+                        return;
+                    }
                     bgkActions ??= new AvaBgkRevitActions(editor);
                     bgkActions.Execute(application, bgk, IsCurrent, next => { if (IsBound()) Post(next); });
                     return;
@@ -203,6 +234,13 @@ internal static class AvaTemplateWindowHost
             return IsProject(activeDocument) && target.Document!.Equals(activeDocument);
         }
 
+        private static bool IsActiveBgkTarget(UIApplication application, IntPtr host, Document target)
+        {
+            if (application.MainWindowHandle != host || !IsLocalDocument(target)) return false;
+            var active = application.ActiveUIDocument?.Document;
+            return IsLocalDocument(active) && target.Equals(active);
+        }
+
         internal void CloseForShutdown() => window?.CloseForShutdown();
         private void OnClosed(object? sender, EventArgs e) => Detach();
 
@@ -216,6 +254,7 @@ internal static class AvaTemplateWindowHost
             }
             window = null;
             origin = null;
+            activeBgkTarget = null;
             pending = null;
             if (ReferenceEquals(current, this)) current = null;
             CloseBgkActions(inApiContext: IsStopping);

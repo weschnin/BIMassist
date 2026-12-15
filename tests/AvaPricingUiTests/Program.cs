@@ -23,6 +23,7 @@ internal static class Program
             SetRowComputed(); Console.WriteLine("PASS one committed-state checkbox per row; mouse snapshot, virtualized selection, keyboard and UI Automation");
             FinancialFooter(); Console.WriteLine("PASS bottom partial totals and unpriced row state refresh after recalculation");
             FitEveryRow(); Console.WriteLine("PASS column fitting and valid quantity column order on default, restored and reordered WPF grid");
+            RestorePreviousDefaults(); Console.WriteLine("PASS exact previous defaults migrate without losing custom presentation settings");
             SupplementPriceDraft(); Console.WriteLine("PASS modeless LV-position price draft validates before close without parent mutation"); return 0; }
         catch (Exception ex) { Console.WriteLine("FAIL " + ex); return 1; }
     }
@@ -35,6 +36,38 @@ internal static class Program
     private static AvaQuantityRunWindow Window(AvaQuantityRun run, Action<IReadOnlyList<string>, bool>? mark = null,
         IReadOnlySet<long>? computed = null) =>
         new(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { }, postSetComputed: mark, initiallyComputedElementIds: computed);
+    private static void RestorePreviousDefaults()
+    {
+        string[] oldOrder = ["Ordinal", "Kurztext", "RevitElementId", "FormulaWithParameters", "FormulaWithValues", "Result",
+            "UnitPrice", "LinePrice", "Unit", "IsComputed", "GroupingValue", "FamilyName", "TypeName", "Bgk", "BgkTypeNumber", "BgkTypeDescription"];
+        var run = Run(Template());
+        foreach (var keys in new[] { oldOrder, oldOrder.Where(key => key is not ("UnitPrice" or "LinePrice")).ToArray() })
+        {
+            var old = new AvaQuantityViewSettings { Columns = keys.Select((key, index) =>
+                new AvaQuantityColumnSetting(key, index, key != "FamilyName", 147, key == "Ordinal")).ToArray(),
+                Sorts = [new("Result", true)], VisibleOnly = true };
+            var window = new AvaQuantityRunWindow(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { }, settings: old);
+            try
+            {
+                window.Show(); Pump(); var state = window.CaptureSettings();
+                Check(state.Columns.Skip(5).Take(4).Select(col => col.Key).SequenceEqual(["Result", "Unit", "UnitPrice", "LinePrice"]),
+                    "Projects still carrying an exact previous standard layout must show Ergebnis, Einheit, EP, GP in that order.");
+                Check(state.Columns[0].Key == "RevitElementId" && state.Columns[1] is { Key: "Ordinal", Width: 147, ManuallySized: true }
+                    && state.Columns.Single(col => col.Key == "FamilyName").Visible == false && state.Sorts.SequenceEqual(old.Sorts) && state.VisibleOnly,
+                    "Migrating the previous default must retain widths, visibility, sorting and scope.");
+                var grid = Descendants(window).OfType<DataGrid>().Single();
+                foreach (var (key, index) in oldOrder.Select((key, index) => (key, index)))
+                    grid.Columns.Single(col => col.SortMemberPath == (key == "RevitElementId" ? "RevitElementIdNumber" : key)).DisplayIndex = index;
+                Pump();
+                var custom = AvaQuantityViewSettingsCodec.Deserialize(AvaQuantityViewSettingsCodec.Serialize(window.CaptureSettings()));
+                var reopened = new AvaQuantityRunWindow(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { }, settings: custom);
+                try { Check(reopened.CaptureSettings().Columns.Select(col => col.Key).SequenceEqual(oldOrder),
+                    "An explicitly rearranged layout remains untouched even when it matches the former default order."); }
+                finally { reopened.Close(); }
+            }
+            finally { window.Close(); Pump(); }
+        }
+    }
     private static void QuantityToolbar()
     {
         var actions = new List<string>();

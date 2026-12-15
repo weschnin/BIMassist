@@ -3,6 +3,8 @@ namespace BIMassist.Ava.Core;
 public enum DiagnosticSeverity { Warning, Error }
 public sealed record Diagnostic(DiagnosticSeverity Severity, string Code, string Path, string Message)
 {
+    internal Guid? FirstRuleId { get; init; }
+    internal Guid? SecondRuleId { get; init; }
     public override string ToString() => $"{(Severity == DiagnosticSeverity.Error ? "Fehler" : "Hinweis")} [{Code}] {Path}: {Message}";
 }
 
@@ -212,6 +214,21 @@ public static class TemplateValidator
                             if (!UnitCatalog.AllowsFormulaInput(variable.Source.Spec, variable.Unit))
                                 Error("FORMULA", variablePath, "Numerische Parameterspezifikation und explizite passende Eingabeeinheit erforderlich. NUMBER/INTEGER-Formelparameter sind einheitenlos und dürfen nicht als St oder psch deklariert werden.");
                         }
+                        if (quantity.Variables.All(v => UnitCatalog.AllowsFormulaInput(v.Source.Spec, v.Unit))
+                            && quantity.Variables.Select(v => v.Name).Distinct(StringComparer.Ordinal).Count() == quantity.Variables.Count
+                            && UnitCatalog.BaseUnit(quantity.Unit) != null)
+                        {
+                            try
+                            {
+                                QuantityFormula.EvaluateWithUnits(quantity.Expression,
+                                    quantity.Variables.ToDictionary(v => v.Name,
+                                        v => (Value: 1m, v.Unit, v.Source.Spec), StringComparer.Ordinal), quantity.Unit);
+                            }
+                            catch (System.IO.InvalidDataException ex)
+                            {
+                                Error("FORMULA_DIMENSION", path, ex.Message);
+                            }
+                        }
                         if (string.IsNullOrWhiteSpace(quantity.Unit)) Error("QUANTITY_UNIT", path, "Formel benötigt eine nichtleere deklarierte Ergebniseinheit.");
                     }
                     else Error("QUANTITY_MODE", path, "Unbekannte Mengenart.");
@@ -244,12 +261,12 @@ public static class TemplateValidator
                             : $"Bedingungen der ersten Regel: {DescribeConditions(leftRule.Conditions)}; der zweiten: {DescribeConditions(rightRule.Conditions)}";
                         string Positions(MappingRule rule) => string.Join(", ", rule.Positions.Select(p =>
                             lvById[p.LvItemId].FirstOrDefault() is { } lv ? $"OZ {lv.Ordinal} [LV-ID {p.LvItemId}]" : $"LV-ID {p.LvItemId}"));
-                        Warn("MULTIPLE_RULES", group.Key.ToString(),
-                            $"Regeln {leftRule.Id} und {rightRule.Id}: {relationship}. " +
-                            conditionDetails + ". " +
+                        result.Add(new(DiagnosticSeverity.Warning, "MULTIPLE_RULES", group.Key.ToString(),
+                            $"{relationship}. {conditionDetails}.\n" +
                             $"Positionen der ersten Regel: {Positions(leftRule)}; der zweiten: {Positions(rightRule)}. " +
                             "Alle passenden Leistungspositionen werden addiert; es gibt keine Priorität oder Else-Regel. " +
-                            "Gewünschte Mehrfachleistungen sind zulässig; Bedingungen und Positionen prüfen.");
+                            "Gewünschte Mehrfachleistungen sind zulässig; Bedingungen und Positionen prüfen.\n" +
+                            $"Regeln: {leftRule.Id} und {rightRule.Id}") { FirstRuleId = leftRule.Id, SecondRuleId = rightRule.Id });
                     }
         }
         if (template.Mappings.Count == 0) Warn("NO_MAPPINGS", "Profil", "Noch keine Zuordnungen.");

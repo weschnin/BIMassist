@@ -28,6 +28,8 @@ internal static class CatalogInteractionSpecs
         SavedScrollSnapshotRestoresBothOffsets();
         RefreshKeepsCatalogViewport();
         RefreshKeepsInactiveCatalogViewport();
+        RepeatedBgkEditReturnsKeyboardAndViewport();
+        ChangedRowHeightKeepsSelectedRowVisible();
     }
 
     private static void ThemeSelectorIsAtTopRight()
@@ -375,12 +377,14 @@ internal static class CatalogInteractionSpecs
             {
                 Tabs(w).SelectedIndex = index; Pump(w);
                 var tree = Field<TreeView>(w, field);
-                if (field == "lvCatalogTree") foreach (var root in tree.Items.OfType<TreeViewItem>()) root.IsExpanded = true;
-                tree.Items.OfType<TreeViewItem>().First().IsSelected = true;
-                tree.Items.OfType<TreeViewItem>().First().Focus();
+                tree.Items.OfType<TreeViewItem>().First().IsExpanded = true;
                 Pump(w);
                 var scroll = Visual<ScrollViewer>(tree).First();
                 scroll.ScrollToVerticalOffset(Math.Min(60, scroll.ScrollableHeight / 2)); Pump(w);
+                var visibleSelection = Rows(tree).First(row => AvaTreeNavigation.Identity(row).Equals(VisibleAnchor(tree).Identity));
+                visibleSelection.IsSelected = true;
+                visibleSelection.Focus();
+                Pump(w);
                 double before = scroll.VerticalOffset;
                 Check(before > 0, "Fixture must have a nonzero scroll position: " + field);
                 typeof(AvaTemplateWindow).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(w, null);
@@ -443,6 +447,123 @@ internal static class CatalogInteractionSpecs
             }
         }
         finally { w.Close(); }
+    }
+
+    private static void RepeatedBgkEditReturnsKeyboardAndViewport()
+    {
+        var t = Fixture();
+        for (int i = 10; i < 120; i++)
+            t.BgkCatalog.Entries.Add(new(i.ToString("000"), new string('W', 220), "", [new("110", "Type " + i)]));
+        var w = Window(t);
+        try
+        {
+            w.Show(); Tabs(w).SelectedIndex = 1; Pump(w);
+            var tree = Field<TreeView>(w, "bgkCatalogTree");
+            var button = Visual<Button>(w).Single(b => Equals(b.Content, "BGK bearbeiten…"));
+            Find(tree, "bgk:042").IsExpanded = true;
+            var row = Find(tree, "typ:042:110");
+            row.IsSelected = true;
+            EditorUi.RevealTreeRow(tree, row); Pump(w);
+            var scroll = Visual<ScrollViewer>(tree).First();
+            scroll.ScrollToHorizontalOffset(45); Pump(w);
+            double top = scroll.VerticalOffset, left = scroll.HorizontalOffset;
+            Check(top > 0 && left > 0, "BGK edit fixture must scroll on both axes.");
+            Check(ReferenceEquals(Keyboard.FocusedElement, row), "BGK fixture did not acquire actual keyboard focus.");
+            InViewport(tree, row);
+
+            double selectedTop = RowTop(tree, row);
+            double unchangedOffset = top;
+            for (int i = 0; i < 3; i++)
+            {
+                Check(button.Focus(), "BGK edit button did not receive keyboard focus.");
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var child = w.OwnedWindows.OfType<BgkEntryEditorWindow>().Single();
+                Pump(child);
+                Check(Keyboard.FocusedElement is DependencyObject childFocus && System.Windows.Window.GetWindow(childFocus) == child,
+                    "Focus was stolen from the open BGK editor.");
+                if (i == 1) child.Close();
+                else Click(child, "Übernehmen");
+                Pump(w);
+                row = Find(tree, "typ:042:110");
+                scroll = Visual<ScrollViewer>(tree).First();
+                Check(ReferenceEquals(tree.SelectedItem, row) && Find(tree, "bgk:042").IsExpanded,
+                    "BGK edit lost the exact selected type or its expanded parent.");
+                try { InViewport(tree, row); }
+                catch (Exception ex)
+                {
+                    throw new Exception($"After BGK edit {i}, offsets=({scroll.VerticalOffset},{scroll.HorizontalOffset}); "
+                        + $"selected row {AvaTreeNavigation.Identity(row)} was at {selectedTop}.", ex);
+                }
+                double restoredTop = RowTop(tree, row);
+                Check(Math.Abs(restoredTop - selectedTop) < .6,
+                    $"BGK edit moved selected row from viewport Y={selectedTop} to Y={restoredTop}.");
+                if (i == 1)
+                    Check(Math.Abs(scroll.VerticalOffset - unchangedOffset) < .6,
+                        $"Canceled BGK edit changed the unchanged viewport offset: {unchangedOffset} -> {scroll.VerticalOffset}.");
+                selectedTop = restoredTop;
+                unchangedOffset = scroll.VerticalOffset;
+                var focused = Keyboard.FocusedElement as DependencyObject;
+                string focusInfo = focused == null ? "<none>" : $"{focused.GetType().FullName}; name={(focused as FrameworkElement)?.Name}; window={System.Windows.Window.GetWindow(focused)?.Title}";
+                Check(ReferenceEquals(focused, row), $"BGK edit return {i} did not focus the selected row; current={focusInfo}; ownerFocus={FocusManager.GetFocusedElement(w)?.GetType().FullName}; ownerActive={w.IsActive}; rowVisible={row.IsVisible}; rowEnabled={row.IsEnabled}; rowFocusable={row.Focusable}; ownerContentEnabled={((UIElement)w.Content).IsEnabled}.");
+            }
+        }
+        finally { w.Close(); }
+    }
+
+    private static void ChangedRowHeightKeepsSelectedRowVisible()
+    {
+        var t = Fixture();
+        for (int i = 10; i < 100; i++)
+            t.BgkCatalog.Entries.Add(new(i.ToString("000"), "Compact " + i, "", [new("110", "Type " + i)]));
+        var w = Window(t);
+        try
+        {
+            w.Show(); Tabs(w).SelectedIndex = 1; Pump(w);
+            var tree = Field<TreeView>(w, "bgkCatalogTree");
+            var target = Find(tree, "bgk:042");
+            target.IsSelected = true;
+            EditorUi.RevealTreeRow(tree, target); Pump(w);
+            var scroll = Visual<ScrollViewer>(tree).First();
+            scroll.ScrollToHorizontalOffset(Math.Min(40, scroll.ScrollableWidth)); Pump(w);
+            double anchorTop = RowTop(tree, target);
+            double oldHeight = target.ActualHeight;
+            var entry = t.BgkCatalog.Entries.Single(item => item.Key == "042");
+            w.BgkEditPrompt = current => current with { Description = current.Description + " " + new string('W', 300) };
+            var button = Visual<Button>(w).Single(b => Equals(b.Content, "BGK bearbeiten…"));
+            Check(button.Focus(), "BGK edit button did not receive focus for geometry-change test.");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump(w);
+            target = Find(tree, "bgk:042");
+            scroll = Visual<ScrollViewer>(tree).First();
+            Check(target.ActualHeight > oldHeight + 20,
+                $"Edit fixture did not change row geometry: {oldHeight} -> {target.ActualHeight}.");
+            Check(ReferenceEquals(tree.SelectedItem, target), "Geometry-changing edit lost its exact selected BGK header.");
+            InViewport(tree, target);
+            double restoredTop = RowTop(tree, target);
+            Check(restoredTop < anchorTop,
+                $"Growing the selected row must move it upward enough to remain visible: {anchorTop} -> {restoredTop}; offsets={scroll.VerticalOffset}.");
+            Check(ReferenceEquals(Keyboard.FocusedElement, target), "Geometry-changing edit did not return keyboard focus to the selected header.");
+        }
+        finally { w.Close(); }
+    }
+
+    private static (object Identity, double Top) VisibleAnchor(TreeView tree)
+    {
+        var viewport = Visual<ScrollContentPresenter>(tree).First();
+        return Rows(tree)
+            .Select(row => (Row: row, Header: row.Header as FrameworkElement))
+            .Where(item => item.Header != null && PresentationSource.FromVisual(item.Header) != null)
+            .Select(item => (item.Row, Header: item.Header!, Top: item.Header!.TranslatePoint(new Point(), viewport).Y))
+            .Where(item => item.Top + item.Header.ActualHeight > 0 && item.Top < viewport.ActualHeight)
+            .OrderBy(item => item.Top)
+            .Select(item => (AvaTreeNavigation.Identity(item.Row), item.Top))
+            .First();
+    }
+
+    private static double RowTop(TreeView tree, TreeViewItem row)
+    {
+        var viewport = Visual<ScrollContentPresenter>(tree).First();
+        return ((FrameworkElement)row.Header).TranslatePoint(new Point(), viewport).Y;
     }
 
     private static AvaTemplate Fixture()

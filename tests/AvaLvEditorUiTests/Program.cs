@@ -537,15 +537,24 @@ internal static class Program
             }
             path = Path.Combine(dir, "full.x82");
             var existing = File.ReadAllBytes(path);
+            int overwritePrompts = 0;
+            bool overwrite = false;
+            window.OverwritePrompt = target => { Check(target == path, "Wrong X82 overwrite target"); overwritePrompts++; return overwrite; };
             additions!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            Check(failures.Count == 1 && existing.SequenceEqual(File.ReadAllBytes(path)), "Catalog overwrote existing output");
+            Check(overwritePrompts == 1 && failures.Count == 0 && existing.SequenceEqual(File.ReadAllBytes(path)), "Declining X82 overwrite failed");
+            overwrite = true;
+            additions!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            using (var replaced = File.OpenRead(path))
+                Check(CatalogReaders.ReadX82(replaced, path).Entries.Select(entry => entry.Id).SequenceEqual(new[] { "Added" }), "Confirmed additions did not replace full X82");
+            complete!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(overwritePrompts == 3 && failures.Count == 0 && existing.SequenceEqual(File.ReadAllBytes(path)), "Confirmed full X82 did not replace additions");
             path = workspace.SettingsPath;
             complete!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            Check(failures.Count == 2 && !File.Exists(path), "Catalog created the protected workspace file");
-            path = Path.Combine(dir, "project.rvt");
+            Check(failures.Count == 1 && !File.Exists(path), "Catalog created the protected workspace file");
+            path = Path.Combine(dir, "project.x82");
             window.LvExportProjectPath = path;
             complete!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            Check(failures.Count == 3 && !File.Exists(path), "Catalog created a file at the protected project path");
+            Check(overwritePrompts == 3 && failures.Count == 2 && !File.Exists(path), "Catalog offered or created a file at the protected project path");
 
             foreach (bool only in new[] { false, true })
             {

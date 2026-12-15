@@ -79,6 +79,47 @@ internal static class Program
             Equal(1m, QuantityFormula.EvaluateWithUnits("x",
                 new Dictionary<string, (decimal Value, string Unit, string Spec)> { ["x"] = (100m, "cm", "LENGTH") }, "m"));
         });
+        Test("a mass-per-length literal multiplies a real length to give mass", () =>
+        {
+            const string expression = "44,0[kg/m]*[L]";
+            var length = new Dictionary<string, (decimal Value, string Unit, string Spec)>
+                { ["L"] = (250m, "cm", "LENGTH") };
+            QuantityFormula.Validate(expression, ["L"]);
+            if (!QuantityFormula.GetParameterNames(expression).SequenceEqual(new[] { "L" }))
+                throw new Exception("A unit was treated as a parameter.");
+            Equal(110m, QuantityFormula.EvaluateWithUnits(expression, length, "kg"));
+            Reject(() => QuantityFormula.EvaluateWithUnits(expression, length, "m"));
+            Reject(() => QuantityFormula.EvaluateWithUnits("44,0*L", length, "kg"));
+            foreach (var spec in new[] { "NUMBER", "INTEGER" })
+            {
+                var scalar = new Dictionary<string, (decimal, string, string)> { ["L"] = (250m, "1", spec) };
+                Reject(() => QuantityFormula.EvaluateWithUnits(expression, scalar, "kg"));
+                Reject(() => QuantityFormula.EvaluateWithUnits(expression,
+                    new Dictionary<string, (decimal, string, string)> { ["L"] = (250m, "m", spec) }, "kg"));
+            }
+            var approach = QuantityFormula.CreateReb91Approach(expression, length, "kg", "kg");
+            if (approach.Contains('[') || approach.Contains("kg")) throw new Exception("Unit leaked into REB91 arithmetic.");
+            Equal(110m, QuantityFormula.Evaluate(approach.Replace("**", "^"), Empty));
+            Reject(() => QuantityFormula.Evaluate("44[kg]", Empty));
+            Reject(() => QuantityFormula.EvaluateReb91Numeric("44[kg]"));
+        });
+        Test("explicit literals compose known units and retain dimensions without parameter bindings", () =>
+        {
+            var none = new Dictionary<string, (decimal, string, string)>();
+            Equal(3m, QuantityFormula.EvaluateWithUnits("2[kg*cm/m2] * 1.5[m2/cm]", none, "kg"));
+            Equal(2m, QuantityFormula.EvaluateWithUnits("sqrt(40000[cm*cm])", none, "m"));
+            Equal(10m, QuantityFormula.EvaluateWithUnits("250[cm] * 4[kg/m3] * 1[m²]", none, "kg"));
+            Equal(6m, QuantityFormula.EvaluateWithUnits("2[kg] + 4[kg]", none, "kg"));
+            Equal(1m, QuantityFormula.EvaluateWithUnits("2[m/mm] * 0.5[mm/m]", none, "1"));
+            Equal(100m, QuantityFormula.EvaluateWithUnits("1[m]", none, "cm"));
+            Equal(3.75m, QuantityFormula.EvaluateWithUnits("1,25 + 2.5", none, "h"));
+            Reject(() => QuantityFormula.EvaluateWithUnits("2[m/m] + 4[m]", none, "m"));
+            Reject(() => QuantityFormula.EvaluateWithUnits("2[kg] + 4[m]", none, "kg"));
+            Reject(() => QuantityFormula.EvaluateWithUnits("2[kg] ^ 4[m]", none, "kg"));
+            Reject(() => QuantityFormula.EvaluateWithUnits("1[m]", none, "kg"));
+            foreach (var malformed in new[] { "2[unbekannt]", "2[]", "2[kg/m", "2[kg/]", "2[/m]", "2[kg//m]", "2[kg/(m)]", "2[kg/m^2]", "2[[kg]]", "2[KG]" })
+                Reject(() => QuantityFormula.Validate(malformed, []));
+        });
         Test("roots and powers obey precedence and preserve physical dimensions", () =>
         {
             Equal(3m, QuantityFormula.Evaluate("sqrt(9)", Empty));

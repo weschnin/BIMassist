@@ -13,6 +13,13 @@ internal sealed class CatalogTreeNode(string key, string label, string sourceId 
     public string Key { get; } = key;
     public string Label { get; } = label;
     public string SourceId { get; } = sourceId;
+    public string? BgkKey { get; init; }
+    // Key also drives display/kind checks; it is not unique for colon-delimited BGK/type pairs.
+    public (string Kind, string Id, string? Parent) Identity => BgkKey != null
+        ? ("type", SourceId, BgkKey)
+        : IsLvProjectTitle ? ("project-title", SourceId, null)
+        : IsLvSupplement ? ("project-position", SourceId, null)
+        : ("node", Key, null);
     public List<CatalogTreeNode> Children { get; } = [];
     public LvTitleAnchor? LvTitle { get; init; }
     public bool IsLvSupplement { get; init; }
@@ -36,7 +43,7 @@ internal static class CatalogTreeModel
         {
             var root = new CatalogTreeNode("bgk:" + bgk.Key, bgk.Key + " " + bgk.Description, bgk.Key);
             foreach (var type in bgk.Types.OrderBy(type => type.Number, StringComparer.Ordinal))
-                root.Children.Add(new("typ:" + bgk.Key + ":" + type.Number, "Typ " + type.Number + " — " + type.Description, type.Number));
+                root.Children.Add(new("typ:" + bgk.Key + ":" + type.Number, "Typ " + type.Number + " — " + type.Description, type.Number) { BgkKey = bgk.Key });
             return root;
         }, StringComparer.Ordinal);
         var roots = new List<CatalogTreeNode>();

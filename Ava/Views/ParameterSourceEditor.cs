@@ -10,7 +10,7 @@ internal static class EditorUi
 {
     internal static Action RememberTreeScroll(W.TreeView tree)
     {
-        var scroll = Find(tree);
+        var scroll = TreeScroller(tree);
         if (scroll == null) return () => { };
         double vertical = scroll.VerticalOffset, horizontal = scroll.HorizontalOffset;
         return () =>
@@ -20,23 +20,24 @@ internal static class EditorUi
             tree.UpdateLayout();
             // TabControl may recreate the TreeView template while a tab is detached.
             // Restore on its current ScrollViewer, not the one captured before the switch.
-            var current = Find(tree);
+            var current = TreeScroller(tree);
             current?.ScrollToVerticalOffset(vertical);
             current?.ScrollToHorizontalOffset(horizontal);
         };
-        static W.ScrollViewer? Find(DependencyObject root)
-        {
-            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
-            {
-                var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
-                if (child is W.ScrollViewer viewer) return viewer;
-                if (Find(child) is { } nested) return nested;
-            }
-            return null;
-        }
     }
 
-    internal static void RevealTreeRow(W.TreeView tree, W.TreeViewItem target)
+    internal static W.ScrollViewer? TreeScroller(DependencyObject root)
+    {
+        for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is W.ScrollViewer viewer) return viewer;
+            if (TreeScroller(child) is { } nested) return nested;
+        }
+        return null;
+    }
+
+    internal static void RevealTreeRow(W.TreeView tree, W.TreeViewItem target, bool focus = true)
     {
         var path = new Stack<W.TreeViewItem>();
         for (W.TreeViewItem? current = target; current != null;
@@ -57,8 +58,11 @@ internal static class EditorUi
             parent.UpdateLayout();
             parent = item;
         }
-        FocusManager.SetFocusedElement(FocusManager.GetFocusScope(tree), target);
-        target.Focus();
+        if (focus)
+        {
+            FocusManager.SetFocusedElement(FocusManager.GetFocusScope(tree), target);
+            target.Focus();
+        }
         (target.Header as FrameworkElement ?? target).BringIntoView();
 
         static W.VirtualizingStackPanel? FindVirtualizingPanel(DependencyObject root)

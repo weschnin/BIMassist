@@ -171,6 +171,36 @@ internal static class Program
                 "Formula preview must normalize typed inputs and show the declared result unit, not raw input-unit arithmetic");
             beamPreview.Close();
             t.LvCatalog.Entries.RemoveAll(entry => entry.Id == "beam-area");
+            t.LvCatalog.Entries.Add(new("pipe-mass", "b", ["03"], "03", "Rohrmasse", "", "kg"));
+            var pipePosition = new MappingPosition { LvItemId = "pipe-mass", Quantity = new()
+            {
+                Kind = QuantityKind.Formula, Source = null, Unit = "kg", Expression = "44,0[kg/m]*L",
+                Variables = [new() { Name = "L", Unit = "m", Source = new()
+                    { Kind = ParameterKind.ByName, Name = "Länge", Spec = "LENGTH", Scope = ParameterScope.Instance } }]
+            } };
+            var pipePreview = new PositionEditorWindow(t, pipePosition);
+            try
+            {
+                Layout(pipePreview);
+                Check(pipePreview.EvaluatePreview(new Dictionary<string, decimal> { ["L"] = 2.5m }) == 110m,
+                    "Pipe mass preview must evaluate the dimensional factor");
+                Check(Field<StackPanel>(pipePreview, "formulaPanel").Children.OfType<TextBlock>().Any(text =>
+                    text.Text.Contains("44,0[kg/m]*L", StringComparison.Ordinal) && text.Text.Contains("LENGTH", StringComparison.Ordinal)
+                    && text.Text.Contains("NUMBER/INTEGER", StringComparison.Ordinal)), "Missing guidance for a real LENGTH binding");
+                Field<TextBox>(pipePreview, "expression").Text = "44,0*L";
+                Reject(() => pipePreview.EvaluatePreview(new Dictionary<string, decimal> { ["L"] = 2.5m }));
+                Field<TextBox>(pipePreview, "expression").Text = "44,0[kg/m]*L";
+                pipePreview.UpsertVariable(new() { Name = "L", Unit = "1", Source = new()
+                    { Kind = ParameterKind.ByName, Name = "Länge", Spec = "NUMBER", Scope = ParameterScope.Instance } });
+                Reject(() => pipePreview.EvaluatePreview(new Dictionary<string, decimal> { ["L"] = 2.5m }));
+            }
+            finally { pipePreview.Close(); }
+            pipePosition.Quantity!.Expression = "1[kg] + 3[kg]";
+            pipePosition.Quantity.Variables.Clear();
+            var constantPreview = new PositionEditorWindow(t, pipePosition);
+            try { Check(constantPreview.EvaluatePreview(new Dictionary<string, decimal>()) == 4m, "Unit-bearing constant was not evaluated"); }
+            finally { constantPreview.Close(); }
+            t.LvCatalog.Entries.RemoveAll(entry => entry.Id == "pipe-mass");
             var manualUnitPosition = new PositionEditorWindow(t, new MappingPosition { LvItemId = "pieces", Quantity = new()
             {
                 Source = new() { Kind = ParameterKind.LocalFamily, Name = "Days", Spec = "INTEGER", Scope = ParameterScope.Instance },
@@ -348,9 +378,13 @@ internal static class Program
                         "double-clicking a mapping type did not edit that exact type through the catalog update path");
                 }
                 root = (TreeViewItem)tree.Items[0]; type = (TreeViewItem)root.Items[0]; row = (TreeViewItem)type.Items[0];
-                row.IsExpanded = false; type.IsSelected = true; main.RefreshMappings(); Layout(main);
+                row.IsExpanded = false; type.IsSelected = true;
+                var stableTypeContainer = type; var stableRuleContainer = row;
+                main.RefreshMappings(); Layout(main);
                 root = (TreeViewItem)tree.Items[0]; type = (TreeViewItem)root.Items[0]; row = (TreeViewItem)type.Items[0];
                 Check(!row.IsExpanded && row.Items.Count == 2, "collapsed state/children lost on refresh");
+                Check(ReferenceEquals(type, stableTypeContainer) && ReferenceEquals(row, stableRuleContainer),
+                    "Mapping refresh replaced stable type/rule containers instead of reconciling the hierarchy.");
                 Check((tree.SelectedItem as TreeViewItem)?.Tag is MappingTreeNode node && node.Key == ((MappingTreeNode)type.Tag).Key, "selection lost on refresh");
                 var mappedRule = Field<TemplateEditor>(main, "editor").Document.Mappings.Single();
                 var updatedBgk = BgkCatalogEditor.Update(Field<TemplateEditor>(main, "editor").Document.BgkCatalog,
@@ -800,9 +834,18 @@ internal static class Program
         template.BgkCatalog.Entries.Add(new("44-40", "Flansche", "", [new("110", "Losflansch")]));
         template.LvCatalog.Entries.Add(new("unquantified", "b", ["01"], "01", "Flansch", "", "St"));
         var rule = new MappingRule { BgkKey = "44-40", TypeNumber = "110", Positions = [new MappingPosition { LvItemId = "unquantified" }] };
+        RuleCondition Switch(bool value) => new() { Source = new() { Kind = ParameterKind.ByName, Name = "AVA_EinhaeuptigeSchalung", Spec = "YESNO", Scope = ParameterScope.Instance },
+            Operand = OperandKind.Boolean, Operator = ConditionOperator.Equal, Boolean = value };
+        var unrelated = TemplateJson.Copy(rule);
+        unrelated.Id = Guid.NewGuid(); unrelated.Positions[0].Id = Guid.NewGuid();
+        unrelated.Conditions.Add(Switch(false));
+        unrelated.Positions[0].Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 1, Unit = "St" };
+        template.Mappings.Add(unrelated);
+        rule.Conditions.Add(Switch(true));
         template.Mappings.Add(rule);
-        template.Mappings.Add(new MappingRule { BgkKey = "44-40", TypeNumber = "110", Positions =
-            [new MappingPosition { LvItemId = "unquantified", Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 1, Unit = "St" } }] });
+        var second = new MappingRule { BgkKey = "44-40", TypeNumber = "110", Conditions = [Switch(true)], Positions =
+            [new MappingPosition { LvItemId = "unquantified", Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 1, Unit = "St" } }] };
+        template.Mappings.Add(second);
         TemplateEditor.EnsureValid(template);
         var path = Path.Combine(Path.GetTempPath(), "ava-validation-ui-" + Guid.NewGuid() + ".json");
         try
@@ -837,9 +880,17 @@ internal static class Program
                 "Validation warning remained after its mapping was corrected and accepted");
             editorHook.SetValue(window, (Func<MappingRule, MappingRule?>)(selected => { opened = selected; return TemplateJson.Copy(selected); }));
             opened = null;
-            DoubleClick(diagnostics.ItemsSource.Cast<Diagnostic>().Single(d => d.Code == "MULTIPLE_RULES"));
-            Check(opened != null && opened.BgkKey == rule.BgkKey && opened.TypeNumber == rule.TypeNumber,
-                "Group-level duplicate-rule warning did not open one exact affected mapping");
+            var duplicate = diagnostics.ItemsSource.Cast<Diagnostic>().Single(d => d.Code == "MULTIPLE_RULES");
+            DoubleClick(duplicate);
+            Check(opened?.Id == rule.Id, "Duplicate-rule warning opened an unrelated earlier rule of the same BGK/type");
+            ((TabControl)window.FindName("EditorTabs")).SelectedIndex = 6;
+            diagnostics.SelectedItem = diagnostics.ItemsSource.Cast<Diagnostic>().Single(d => d.Code == "MULTIPLE_RULES");
+            Layout(window);
+            var details = (TextBox)window.FindName("ValidationDetails");
+            Check(details.IsReadOnly && details.TextWrapping == TextWrapping.Wrap && details.Text == duplicate.Message
+                && details.Text.Contains("AVA_EinhaeuptigeSchalung (Instanz) = Ja"), "Selected diagnostic must expose its full readable details");
+            ((Button)window.FindName("ValidationSecondRule")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(opened?.Id == second.Id, "Second rule action must open the other exact rule of the warning");
             window.Close();
         }
         finally { if (File.Exists(path)) File.Delete(path); }
@@ -910,7 +961,7 @@ internal static class Program
                 && System.Text.Json.JsonSerializer.Serialize(editor.Document.BgkCatalog) == originalCatalog,
                 "Removing an empty BGK must leave the catalog and both branches available");
             editor.Document.HiddenMappingGroups = ["bgk:44-30", "bgk:44-30/typ:110"];
-            editor.SaveAs(path);
+            editor.SaveAs(path, AvaExportDestination.Choose(path, [], _ => true), []);
             var reopened = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No };
             try
             {

@@ -438,7 +438,22 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             var path = picker.FileName;
             if (!string.Equals(Path.GetExtension(path), ".txt", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Für Fehlerdetails einen Dateinamen mit der Erweiterung .txt wählen.");
-            AvaExportDestination.NewFile(path).Save(path, temporary =>
+            var activePath = application.ActiveUIDocument?.Document.PathName;
+            var workspace = new AvaWorkspace();
+            var protectedPaths = AvaExportDestination.UserSettingsPaths().Append(activePath).Append(workspace.LastTemplatePath);
+            var destination = AvaExportDestination.Choose(path, protectedPaths, target =>
+            {
+                var confirmation = new TaskDialog("AVA – Fehlerbericht ersetzen?")
+                {
+                    MainInstruction = "Vorhandene Datei ersetzen?",
+                    MainContent = target,
+                    CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
+                    DefaultButton = TaskDialogResult.No
+                };
+                return confirmation.Show() == TaskDialogResult.Yes;
+            });
+            if (destination == null) return;
+            destination.Save(path, temporary =>
             {
                 using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));

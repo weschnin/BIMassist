@@ -515,6 +515,7 @@ internal sealed class AvaQuantityRunWindow : Window
     {
         Columns = ColumnsInPresentationOrder().Select((column, index) => new AvaQuantityColumnSetting(ColumnKey(column.SortMemberPath), index,
             column.Visibility == Visibility.Visible, DisplayWidth(column), manuallySizedColumns.Contains(column))).ToArray(),
+        UsesIndependentColumnOrder = true,
         Sorts = rowsView.SortDescriptions.Select(sort => new AvaQuantitySortSetting(ColumnKey(sort.PropertyName),
             sort.Direction == ListSortDirection.Descending)).ToArray(),
         Grouping = SelectedGrouping(),
@@ -705,7 +706,7 @@ internal sealed class AvaQuantityRunWindow : Window
             order.Add(column);
         }
         order.AddRange(grid.Columns.Where(column => !restored.Contains(ColumnKey(column.SortMemberPath))));
-        ApplyColumnOrder(order.ToArray());
+        if (!IsPreviousDefaultColumnOrder(settings)) ApplyColumnOrder(order.ToArray());
         rowsView.SortDescriptions.Clear();
         foreach (var sort in settings.Sorts)
         {
@@ -718,6 +719,19 @@ internal sealed class AvaQuantityRunWindow : Window
         if (grid.ColumnHeaderStyle?.Setters.OfType<Setter>().FirstOrDefault(setter => setter.Property == ContextMenuService.ContextMenuProperty)?.Value is ContextMenu menu)
             foreach (var item in menu.Items.OfType<MenuItem>())
                 if (item.Tag is DataGridColumn column) item.IsChecked = column.Visibility == Visibility.Visible;
+    }
+
+    private static bool IsPreviousDefaultColumnOrder(AvaQuantityViewSettings settings)
+    {
+        if (settings.UsesIndependentColumnOrder) return false;
+        // Migrate only the exact old built-in orders, without touching unrelated view preferences.
+        string[] oldOrder = [nameof(RunRow.Ordinal), nameof(RunRow.Kurztext), nameof(RunRow.RevitElementId),
+            nameof(RunRow.FormulaWithParameters), nameof(RunRow.FormulaWithValues), nameof(RunRow.Result),
+            nameof(RunRow.UnitPrice), nameof(RunRow.LinePrice), nameof(RunRow.Unit), nameof(RunRow.IsComputed),
+            nameof(RunRow.GroupingValue), nameof(RunRow.FamilyName), nameof(RunRow.TypeName), nameof(RunRow.Bgk),
+            nameof(RunRow.BgkTypeNumber), nameof(RunRow.BgkTypeDescription)];
+        var saved = settings.Columns.OrderBy(column => column.DisplayIndex).Select(column => column.Key);
+        return saved.SequenceEqual(oldOrder) || saved.SequenceEqual(oldOrder.Where(key => !IsPriceColumn(key)));
     }
 
     private void ApplyGrouping(GroupingChoice? choice)

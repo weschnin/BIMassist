@@ -570,6 +570,60 @@ internal static class ExecuteTests
             Equal(6.096m, record.Result);
             Equal(File.ReadAllText(f.TemplatePath), TemplateJson.Serialize(template));
         });
+        foreach (var (expression, spec, unit, expected) in new (string, string, string, decimal?)[]
+        {
+            ("44,0[kg/m]*L", "LENGTH", "cm", 134.112m),
+            ("44,0*L", "LENGTH", "m", null),
+            ("44,0[kg/m]*L", "NUMBER", "1", null),
+            ("44,0[kg/m]*L", "LENGTH", "m", null), // Saved LENGTH, actual source is NUMBER.
+            ("3[kg] + 1[kg]", "", "", 4m)
+        })
+        Test($"pipe mass takeoff: {expression}, {spec}/{unit}, expected {expected}", f =>
+        {
+            var template = f.Template();
+            template.LvCatalog = CatalogReaders.ReadX82(new MemoryStream(Encoding.UTF8.GetBytes(X82.Replace("<QU>m</QU>", "<QU>kg</QU>"))), "missing-source.x82");
+            bool specMismatch = expression == "44,0[kg/m]*L" && unit == "m";
+            template.Mappings[0].Positions[0].Quantity = new() { Kind = QuantityKind.Formula, Source = null,
+                Expression = expression, Unit = "kg", Variables = spec == "" ? [] : [new() { Name = "L", Unit = unit,
+                    Source = new() { Kind = ParameterKind.ByName, Scope = ParameterScope.Instance, Name = "Länge", Spec = spec } }] };
+            var length = new Parameter("Länge", specMismatch || spec == "NUMBER" ? SpecTypeId.Number : SpecTypeId.Length,
+                10d, StorageType.Double) { Id = new(101) };
+            f.Instance.Parameters.Add(length);
+            Equal(UnitTypeId.Feet, f.Document.ProjectUnits.ProjectUnits["LENGTH"]);
+            bool expectsDimError = expected == null && !specMismatch;
+            if (expectsDimError)
+            {
+                // Remember() models an editor save and correctly rejects invalid dimensions. Store a
+                // legacy/on-disk invalid template only after remembering a valid path, then exercise takeoff.
+                f.Remember(f.Template());
+                File.WriteAllText(f.TemplatePath, TemplateJson.Serialize(template));
+            }
+            else f.Remember(template);
+            var diagnostic = TemplateValidator.Validate(TemplateJson.Load(f.TemplatePath));
+            if (diagnostic.Any(d => d.Code == "FORMULA_DIMENSION") != expectsDimError)
+                throw new Exception($"Expected FORMULA_DIMENSION={expectsDimError}; got [{string.Join(", ", diagnostic.Select(d => d.Code + ":" + d.Message))}]");
+            if (expected is { } result)
+            {
+                Equal(Result.Succeeded, f.Execute());
+                var row = AvaQuantityRunStorage.LastRun!.Records.Single();
+                Equal(result, row.Result);
+                Equal("kg", row.Unit);
+                Equal(expression, row.FormulaWithParameters);
+                Contains(spec == "" ? "[kg]" : "[kg/m]", row.FormulaWithValues);
+                if (spec != "") Contains("304,8[cm]", row.FormulaWithValues);
+            }
+            else
+            {
+                f.Execute();
+                Equal(0, AvaQuantityRunStorage.SaveCount);
+                var displayed = specMismatch
+                    ? TaskDialog.ShownDialogs.Single().ExpandedContent
+                    : TaskDialog.Notices.Single();
+                Contains(specMismatch ? "NUMBER" : "FORMULA_DIMENSION", displayed);
+            }
+            Equal(0, length.SetCalls);
+            Equal(TemplateJson.Serialize(template), File.ReadAllText(f.TemplatePath));
+        });
         Test("differing named parameter values prompt once and the opt-in remembered choice is reused", f =>
         {
             var template = f.Template();
@@ -749,16 +803,21 @@ internal static class ExecuteTests
             foreach (var index in Enumerable.Range(1, 22)) Contains($"Fehlende Länge {index} |", report);
             Check(!report.Contains("weitere Fehler nicht angezeigt"), "The saved report must not include the display cap");
         });
-        Test("an existing diagnostic target is never replaced", f =>
+        foreach (bool confirm in new[] { false, true })
+        Test("a diagnostic target is replaced only after explicit consent; confirmed=" + confirm, f =>
         {
             var template = f.Template(); AddMissingQuantity(template, "Fehlende Länge"); f.Remember(template);
             var path = Path.Combine(f.Directory, "diagnostic.txt");
             byte[] original = [0, 255, 7]; File.WriteAllBytes(path, original);
             TaskDialog.CommandAnswers.Enqueue(TaskDialogResult.CommandLink1);
             CommonDialog.SaveChoices.Enqueue(path);
+            TaskDialog.Answers.Enqueue(confirm ? TaskDialogResult.Yes : TaskDialogResult.No);
             Equal(Result.Succeeded, f.Execute());
-            Check(original.SequenceEqual(File.ReadAllBytes(path)), "The diagnostic overwrote an existing file");
-            Contains("neuen Dateinamen", TaskDialog.Notices.Single());
+            var prompt = TaskDialog.Confirmations.Single();
+            Equal(TaskDialogResult.No, prompt.DefaultButton);
+            Contains(path, prompt.MainContent);
+            if (confirm) Contains("Fehlende Länge", File.ReadAllText(path, Encoding.UTF8));
+            else Check(original.SequenceEqual(File.ReadAllBytes(path)), "Declined diagnostic overwrite changed bytes");
             Equal(1, AvaQuantityRunStorage.SaveCount);
         });
         Test("fatal first run with a report uses only its own dialog and keeps Result.Failed", f =>

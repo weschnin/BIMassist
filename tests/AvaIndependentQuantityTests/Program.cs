@@ -43,7 +43,7 @@ internal static class Program
             var saved = Path.Combine(directory, "saved.json");
             var exported = Path.Combine(directory, "exported.json");
             var expected = TemplateJson.Serialize(editor.Document);
-            editor.SaveAs(saved);
+            SaveWithOverwriteConsent(editor, saved);
             Check(!editor.IsDirty && editor.FilePath == saved, "save state incorrect");
             Check(TemplateJson.Serialize(TemplateJson.Load(saved)) == expected, "Save/Load changed units, amounts or identities");
             editor.Export(exported);
@@ -57,7 +57,7 @@ internal static class Program
             // Reproduce editing an existing St quantity while selecting an LV whose metadata says psch.
             edit.Positions[0].LvItemId = "lump";
             reopened.UpsertMapping(edit);
-            reopened.SaveAs(saved);
+            SaveWithOverwriteConsent(reopened, saved);
             reopened.Open(saved);
             var positions = reopened.Document.Mappings.Single().Positions;
             Check(positions[0].Id == firstId && positions[0].LvItemId == "lump" && positions[0].Quantity is { ConstantValue: 1, Unit: "St" }, "existing St-to-psch edit could not save unchanged");
@@ -66,8 +66,9 @@ internal static class Program
             var untouched = edit.Positions.Where((_, i) => i != 2).Select(p => JsonSerializer.Serialize(p)).ToArray();
             edit.Positions[2].Quantity!.ConstantValue = 9.75m;
             reopened.UpsertMapping(edit);
-            reopened.SaveAs(saved);
-            reopened.Export(exported);
+            SaveWithOverwriteConsent(reopened, saved);
+            reopened.Export(exported, AvaExportDestination.Choose(exported, [], _ => true)
+                ?? throw new Exception("Test overwrite consent was unexpectedly cancelled."), []);
             var final = TemplateJson.Load(exported);
             NoErrors(final);
             Check(final.Mappings[0].Positions[2].Quantity is { ConstantValue: 9.75m, Unit: "m" }, "sibling quantity edit was lost or converted");
@@ -76,6 +77,10 @@ internal static class Program
         }
         finally { Directory.Delete(directory, true); }
     }
+
+    private static void SaveWithOverwriteConsent(TemplateEditor editor, string path) =>
+        editor.SaveAs(path, AvaExportDestination.Choose(path, [], _ => true)
+            ?? throw new Exception("Test overwrite consent was unexpectedly cancelled."), []);
 
     private static void ManualIntegerUnit()
     {

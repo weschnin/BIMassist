@@ -30,12 +30,19 @@ public sealed class TemplateEditor
         var candidate = TemplateJson.Deserialize(json); EnsureValid(candidate);
         Document = candidate; FilePath = null; baseline = "";
     }
-    public void SaveAs(string path)
+    public void SaveAs(string path) => SaveAs(path, null, []);
+
+    internal void SaveAs(string path, AvaExportDestination? destination, IEnumerable<string?> protectedPaths)
     {
-        EnsureValid(Document); TemplateJson.Save(path, Document);
+        EnsureValid(Document); TemplateJson.SaveChecked(path, Document, destination, protectedPaths);
         FilePath = path; baseline = TemplateJson.Serialize(Document);
     }
-    public void Export(string path) { EnsureValid(Document); TemplateJson.Save(path, Document); }
+    public void Export(string path) => Export(path, null, []);
+
+    internal void Export(string path, AvaExportDestination? destination, IEnumerable<string?> protectedPaths)
+    {
+        EnsureValid(Document); TemplateJson.SaveChecked(path, Document, destination, protectedPaths.Append(FilePath));
+    }
     public void ReplaceBgk(Catalog<BgkEntry> catalog) => Change(p => p.BgkCatalog = TemplateJson.Copy(catalog));
     public void ReplaceLv(Catalog<LvEntry> catalog)
     {

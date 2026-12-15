@@ -15,6 +15,7 @@ internal static class ClearSelectionTests
         DiscardsRejectedOrClosedRequests();
         SharedEditorCallbackClearsWithNoAdditionalEvent();
         SharedEditorBulkClearSkipsUnmarkedTypes();
+        ActiveFamilyClearTargetsOnlyCurrentType();
     }
 
     private static void ClearsOnlyConfirmedTypes()
@@ -203,6 +204,102 @@ internal static class ClearSelectionTests
             Console.WriteLine("PASS AVA BGK clear: mixed selection, shared type scope and consent revalidation");
         }
         finally { editorSession.Close(); }
+    }
+
+    private static void ActiveFamilyClearTargetsOnlyCurrentType()
+    {
+        using var f = new Fixture();
+        f.Doc.IsFamilyDocument = true;
+        var manager = f.Doc.FamilyManager;
+        var current = manager.CurrentType!;
+        current.Name = "Current";
+        var sibling = new FamilyType { Name = "Sibling" };
+        manager.Types.Add(sibling);
+        var code = manager.get_Parameter(BuiltInParameter.ASSEMBLY_CODE)!;
+        var number = manager.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_COMMENTS)!;
+        var description = manager.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION)!;
+        current.Values[code] = "001 BGK"; current.Values[number] = "04"; current.Values[description] = "Family description";
+        sibling.Values[code] = "002 BGK"; sibling.Values[number] = "05"; sibling.Values[description] = "Sibling description";
+
+        TaskDialog.OnShow = dialog => Check(dialog.DefaultButton == TaskDialogResult.No
+            && dialog.MainContent.Contains("Current") && dialog.MainContent.Contains("Andere Familientypen"),
+            "Family clear confirmation must default to No, name the current type, and explain its limited scope");
+        TaskDialog.Confirmation = TaskDialogResult.No;
+        f.Session.RunInContext(f.App, f.Doc, []);
+        TaskDialog.OnShow = null;
+        Check(f.Doc.LastTransaction == null && current.AsString(code) == "001 BGK", "Family clear must default to No and cancellation must not start a transaction");
+        Check(TaskDialog.Shown.Last() == "BGK-Daten löschen", "Family clear must use explicit destructive confirmation");
+
+        TaskDialog.Confirmation = TaskDialogResult.Yes;
+        f.Session.RunInContext(f.App, f.Doc, []);
+        Check(current.AsString(code) == "" && current.AsString(number) == "" && current.AsString(description) == ""
+            && sibling.AsString(code) == "002 BGK" && sibling.AsString(number) == "05" && sibling.AsString(description) == "Sibling description"
+            && f.Messages.Last().Contains("Current") && f.Doc.LastTransaction is { Disposed: true },
+            "Family clear must clear and verify only FamilyManager.CurrentType");
+
+        manager.CurrentType = null;
+        var dialogs = TaskDialog.Shown.Count;
+        var lastTransaction = f.Doc.LastTransaction;
+        f.Session.RunInContext(f.App, f.Doc, []);
+        Check(TaskDialog.Shown.Count == dialogs && ReferenceEquals(lastTransaction, f.Doc.LastTransaction)
+            && f.Messages.Last().Contains("aktuelle Familientyp"), "No current family type must never fall back to the first type");
+        manager.CurrentType = current;
+
+        foreach (Action makeStale in new Action[]
+        {
+            () => f.App.ActiveUIDocument = new UIDocument(new Document { IsFamilyDocument = true }),
+            () => manager.CurrentType = sibling
+        })
+        {
+            TaskDialog.OnShow = _ => makeStale();
+            f.Session.RunInContext(f.App, f.Doc, []);
+            Check(ReferenceEquals(lastTransaction, f.Doc.LastTransaction) && current.AsString(code) == ""
+                && sibling.AsString(code) == "002 BGK", "Family clear must reject stale active document or current type");
+            f.App.ActiveUIDocument = f.UiDoc; manager.CurrentType = current;
+        }
+        TaskDialog.OnShow = null;
+
+        foreach (Action invalidate in new Action[]
+        {
+            () => code.IsReadOnly = true,
+            () => { code.IsReadOnly = false; number.IsDeterminedByFormula = true; },
+            () => { number.IsDeterminedByFormula = false; description.IsInstance = true; }
+        })
+        {
+            code.IsReadOnly = false; number.IsDeterminedByFormula = false; description.IsInstance = false;
+            invalidate();
+            lastTransaction = f.Doc.LastTransaction;
+            dialogs = TaskDialog.Shown.Count;
+            f.Session.RunInContext(f.App, f.Doc, []);
+            Check(ReferenceEquals(lastTransaction, f.Doc.LastTransaction) && TaskDialog.Shown.Count == dialogs,
+                "Read-only, formula-driven and instance family parameters must be rejected before confirmation/write");
+        }
+        code.IsReadOnly = false; number.IsDeterminedByFormula = false; description.IsInstance = false;
+        current.Values[code] = "001 BGK"; current.Values[number] = "04"; current.Values[description] = "Family description";
+
+        f.Doc.StartResult = TransactionStatus.Uninitialized;
+        f.Session.RunInContext(f.App, f.Doc, []);
+        Check(f.Doc.LastTransaction is { Disposed: true } && current.AsString(code) == "001 BGK"
+            && !f.Messages.Last().Contains("gelöscht und geprüft"), "Failed family transaction start must not claim success or change values");
+        f.Doc.StartResult = TransactionStatus.Started;
+        f.Doc.CommitResult = TransactionStatus.RolledBack;
+        f.Session.RunInContext(f.App, f.Doc, []);
+        Check(f.Doc.LastTransaction is { Status: TransactionStatus.RolledBack, Disposed: true }
+            && current.AsString(code) == "001 BGK" && !f.Messages.Last().Contains("gelöscht und geprüft"),
+            "Rejected family commit must restore all values and not claim success");
+        f.Doc.CommitResult = TransactionStatus.Committed;
+        description.IgnoreSet = true;
+        f.Session.RunInContext(f.App, f.Doc, []);
+        Check(f.Doc.LastTransaction is { Status: TransactionStatus.RolledBack, Disposed: true }
+            && current.AsString(code) == "001 BGK" && current.AsString(number) == "04"
+            && !f.Messages.Last().Contains("gelöscht und geprüft"), "Failed family readback must roll back every current-type write");
+        description.IgnoreSet = false;
+        f.Doc.CorruptFamilyAfterCommit = true;
+        f.Session.RunInContext(f.App, f.Doc, []);
+        Check(f.Doc.LastTransaction is { Status: TransactionStatus.Committed, Disposed: true }
+            && f.Messages.Last().Contains("Rückleseprüfung") && !f.Messages.Last().Contains("gelöscht und geprüft"),
+            "Post-commit family readback failure must not report successful deletion");
+        Console.WriteLine("PASS BGK family clear: current type only, default-No cancellation, stale context, writable fields, transaction and readback");
     }
 
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }

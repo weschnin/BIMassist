@@ -167,5 +167,17 @@ static class Test
         Check(messages.Last().Contains("BGK-Schlüssel") && type.get_Parameter(BuiltInParameter.ASSEMBLY_CODE)!.AsString() == null,
             "blank BGK key must not be reported as assigned");
         Console.WriteLine("PASS invalid BGK key");
+        FamilyActionTests.Run();
+        (doc, app, instance, type, messages) = Setup();
+        TaskDialog.OnConfirm = dialog =>
+        {
+            Check(dialog.DefaultButton == TaskDialogResult.No, "project assignment must default to No");
+            app.ActiveUIDocument = new UIDocument(new Document());
+        };
+        try { Run(doc, app, messages, ids: [instance.Id]); }
+        finally { TaskDialog.OnConfirm = null; }
+        Check(doc.TransactionStarts == 0 && type.Parameters[BuiltInParameter.ASSEMBLY_CODE].AsString() == null,
+            "project assignment wrote after the active document changed during consent");
+        Console.WriteLine("PASS assignment revalidates the project after consent");
     }
 }

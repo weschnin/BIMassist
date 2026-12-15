@@ -165,7 +165,8 @@ internal static class Program
             Equal(2.46913578m, formula.Value);
             Equal(QuantityFormula.CreateReb91Approach("[L] * 2", new Dictionary<string, (decimal Value, string Unit, string Spec)>
                 { ["L"] = (1.23456789m, "m", "LENGTH") }, "m", "m"), formula.CalculationApproach);
-            Equal(formula.CalculationApproach, formula.FormulaWithValues);
+            Contains(formula.CalculationApproach!, formula.FormulaWithValues);
+            Contains("L=" + 1.23456789m.ToString(System.Globalization.CultureInfo.CurrentCulture), formula.FormulaWithValues);
             Contains(source.ToString(), formula.Explanation);
             Contains("1.23456789", formula.Explanation);
         });
@@ -395,10 +396,8 @@ internal static class Program
             Contains("**(0,5)", approach);
             Equal(result.Rows[1].Value, QuantityFormula.Evaluate(approach.Replace("**", "^"), new Dictionary<string, decimal>()));
             template.Mappings[0].Positions[1].Quantity!.Expression = "Volumen^(1/2)/Schnittlänge";
-            result = QuantityTakeoff.Calculate(template, [Element("beam-42", template, (source, _) =>
-                new(Number: source.Name == "Volumen" ? 1.30086m : 14.454m))]);
-            Equal(1, result.Rows.Count); // The sibling is independent and still emits.
-            Equal(1, result.Errors.Count); Contains("Dimension", result.Errors[0].Message);
+            Equal(true, TemplateValidator.Validate(template).Any(d => d.Code == "FORMULA_DIMENSION"));
+            Reject<InvalidDataException>(() => TemplateEditor.EnsureValid(template));
         });
         Test("a unitless Revit NUMBER cannot acquire a physical formula result unit", () =>
         {
@@ -406,10 +405,8 @@ internal static class Program
             template.LvCatalog.Entries[0] = template.LvCatalog.Entries[0] with { Unit = "m" };
             template.Mappings[0].Positions[0].Quantity = new() { Kind = QuantityKind.Formula, Source = null,
                 Unit = "cm", Expression = "x", Variables = [new() { Name = "x", Source = Local("x", "NUMBER"), Unit = "1" }] };
-            var result = QuantityTakeoff.Calculate(template, [Element("e1", template, (_, _) => new(Number: 100))]);
-            Equal(0, result.Rows.Count);
-            Equal(1, result.Errors.Count);
-            Contains("Dimension", result.Errors[0].Message);
+            Equal(true, TemplateValidator.Validate(template).Any(d => d.Code == "FORMULA_DIMENSION"));
+            Reject<InvalidDataException>(() => TemplateEditor.EnsureValid(template));
         });
         Test("unitless NUMBER or INTEGER formula values cannot become item counts or lump sums", () =>
         {
@@ -420,10 +417,8 @@ internal static class Program
                 template.LvCatalog.Entries[0] = template.LvCatalog.Entries[0] with { Unit = unit };
                 template.Mappings[0].Positions[0].Quantity = new() { Kind = QuantityKind.Formula, Source = null,
                     Unit = unit, Expression = "x", Variables = [new() { Name = "x", Source = Local("x", spec), Unit = "1" }] };
-                var result = QuantityTakeoff.Calculate(template, [Element("e1", template, (_, _) => new(Number: 100))]);
-                Equal(0, result.Rows.Count);
-                Equal(1, result.Errors.Count);
-                Contains("Dimension", result.Errors[0].Message);
+                Equal(true, TemplateValidator.Validate(template).Any(d => d.Code == "FORMULA_DIMENSION"));
+                Reject<InvalidDataException>(() => TemplateEditor.EnsureValid(template));
             }
         });
         Test("NUMBER or INTEGER formula variables cannot be declared with St or psch input units", () =>
@@ -476,10 +471,8 @@ internal static class Program
                 Unit = "m", Expression = "A + B", Variables = [
                     new() { Name = "A", Source = Local("A"), Unit = "m" },
                     new() { Name = "B", Source = Local("B", "AREA"), Unit = "m2" }] };
-            var result = QuantityTakeoff.Calculate(template, [Element("e1", template, (_, _) => new(Number: 1))]);
-            Equal(0, result.Rows.Count);
-            Equal(1, result.Errors.Count);
-            Contains("Dimension", result.Errors[0].Message);
+            Equal(true, TemplateValidator.Validate(template).Any(d => d.Code == "FORMULA_DIMENSION"));
+            Reject<InvalidDataException>(() => TemplateEditor.EnsureValid(template));
         });
         Test("conditions are typed ordinal AND predicates using declared units", () =>
         {
@@ -660,21 +653,36 @@ internal static class Program
             withReaderError.Mappings[0].Conditions.Add(new() { Source = Local("Missing"), Operand = OperandKind.Numeric, Unit = "m" });
             Equal(1, QuantityTakeoff.Calculate(withReaderError, [Element("e1", withReaderError)]).Errors.Count);
         });
-        Test("draft quantities and failing formulas produce per-position errors", () =>
+        Test("draft quantities and runtime formula failures produce per-position errors", () =>
         {
-            foreach (var expression in new[] { "1/0", "79228162514264337593543950335+1", "x" })
+            var template = Template();
+            template.LvCatalog.Entries.Add(template.LvCatalog.Entries[0] with { Id = "lv2", NumberParts = ["02"], Ordinal = "02", Unit = "m2" });
+            template.LvCatalog.Entries.Add(template.LvCatalog.Entries[0] with { Id = "lv3", NumberParts = ["03"], Ordinal = "03", Unit = "1" });
+            template.LvCatalog.Entries.Add(template.LvCatalog.Entries[0] with { Id = "lv4", NumberParts = ["04"], Ordinal = "04", Unit = "m" });
+            var divideByZero = new QuantitySource { Kind = QuantityKind.Formula, Source = null, Expression = "1[1]/x", Unit = "1",
+                Variables = [new() { Name = "x", Source = Local("Zero", "NUMBER"), Unit = "1" }] };
+            var overflow = new QuantitySource { Kind = QuantityKind.Formula, Source = null, Expression = "x*x", Unit = "m2",
+                Variables = [new() { Name = "x", Source = Local("Huge"), Unit = "m" }] };
+            var missingInput = new QuantitySource { Kind = QuantityKind.Formula, Source = null, Expression = "x", Unit = "m",
+                Variables = [new() { Name = "x", Source = Local("Missing"), Unit = "m" }] };
+            var dividePosition = Position(divideByZero); dividePosition.LvItemId = "lv3";
+            template.Mappings[0].Positions.Add(dividePosition);
+            var overflowPosition = Position(overflow); overflowPosition.LvItemId = "lv2";
+            template.Mappings[0].Positions.Add(overflowPosition);
+            var missingPosition = Position(missingInput); missingPosition.LvItemId = "lv4";
+            template.Mappings[0].Positions.Add(missingPosition);
+            template.Mappings[0].Positions.Add(Position(null));
+            var result = QuantityTakeoff.Calculate(template, [Element("e1", template, (source, _) => source.Name switch
             {
-                var template = Template();
-                var formula = new QuantitySource { Kind = QuantityKind.Formula, Source = null, Expression = expression, Unit = "m2" };
-                if (expression == "x") formula.Variables.Add(new() { Name = "x", Source = Local("Missing"), Unit = "m" });
-                template.Mappings[0].Positions.Add(Position(formula));
-                template.Mappings[0].Positions.Add(Position(null));
-                var result = QuantityTakeoff.Calculate(template, [Element("e1", template, (_, _) => new())]);
-                Equal(1, result.Rows.Count);
-                Equal(2, result.Errors.Count);
-                Contains(template.Mappings[0].Positions[1].Id.ToString(), result.Errors[0].Message);
-                Contains(template.Mappings[0].Positions[2].Id.ToString(), result.Errors[1].Message);
-            }
+                "Zero" => new(Number: 0m),
+                "Huge" => new(Number: decimal.MaxValue),
+                "Missing" => throw new InvalidDataException("missing parameter"),
+                _ => new()
+            })]);
+            Equal(1, result.Rows.Count);
+            Equal(4, result.Errors.Count);
+            for (int i = 1; i < template.Mappings[0].Positions.Count; i++)
+                Contains(template.Mappings[0].Positions[i].Id.ToString(), result.Errors[i - 1].Message);
         });
         Test("all elements are examined with exact identification and separate missing/unmapped counts", () =>
         {

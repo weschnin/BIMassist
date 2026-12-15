@@ -337,7 +337,9 @@ internal static class Program
                 Check(failures.Count == 0, string.Join(Environment.NewLine, failures));
                 var manual = FormulaTemplate(); manual.Mappings[0].Positions[1].Quantity!.Expression = "Length + Width";
                 manual.Mappings[0].Positions[1].Quantity!.Unit = "St"; manual.LvCatalog.Entries[1] = manual.LvCatalog.Entries[1] with { Unit = "St" };
-                TemplateEditor.EnsureValid(manual); // No expression dimensional analysis or implicit conversion.
+                Check(TemplateValidator.Validate(manual).Any(d => d.Code == "FORMULA_DIMENSION"),
+                    "Dimensionally invalid formula was not diagnosed.");
+                Reject(() => TemplateEditor.EnsureValid(manual));
             });
             Test("Checklist describes each position independently with group conditions and every formula input", () => {
                 var template = FormulaTemplate(); var group = template.Mappings[0];
@@ -364,7 +366,10 @@ internal static class Program
                 string directory = Path.Combine(Environment.GetEnvironmentVariable("TMPDIR")!, "ava-groups-" + Guid.NewGuid()); Directory.CreateDirectory(directory);
                 try {
                     foreach (bool dirty in new[] { false, true }) {
-                        editor.SaveAs(Path.Combine(directory, "active.json")); if (dirty) editor.Document.Name = "Unsaved";
+                        string active = Path.Combine(directory, "active.json");
+                        editor.SaveAs(active, AvaExportDestination.Choose(active, [], _ => true)
+                            ?? throw new Exception("Test overwrite consent was unexpectedly cancelled."), []);
+                        if (dirty) editor.Document.Name = "Unsaved";
                         var before = TemplateJson.Serialize(editor.Document); var document = editor.Document; var activePath = editor.FilePath;
                         foreach (var path in ObjectPaths(baseline)) {
                             var obj = At(baseline, path).AsObject();
@@ -404,7 +409,10 @@ internal static class Program
                 string directory = Path.Combine(Environment.GetEnvironmentVariable("TMPDIR")!, "ava-edit-" + Guid.NewGuid()); Directory.CreateDirectory(directory);
                 try {
                     foreach (bool dirty in new[] { false, true }) {
-                        editor.SaveAs(Path.Combine(directory, "active.json")); if (dirty) editor.Document.Name = "Unsaved metadata";
+                        string active = Path.Combine(directory, "active.json");
+                        editor.SaveAs(active, AvaExportDestination.Choose(active, [], _ => true)
+                            ?? throw new Exception("Test overwrite consent was unexpectedly cancelled."), []);
+                        if (dirty) editor.Document.Name = "Unsaved metadata";
                         var document = editor.Document; var before = TemplateJson.Serialize(document); var path = editor.FilePath;
                         var invalid = TemplateJson.Copy(document.Mappings[0]); invalid.Positions[1].Quantity!.Expression = "Missing + 1";
                         Reject(() => editor.UpsertMapping(invalid));

@@ -65,12 +65,19 @@ internal sealed class AvaOwnedEditor
             completion = owner.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
             {
                 Release();
-                if (!IsLive() || (isCurrent != null && !isCurrent()) || result(window) is not { } accepted) return;
-                try { complete(accepted); }
-                catch (Exception ex) when (EditorUi.IsInputError(ex))
+                if (!IsLive()) return;
+                try
                 {
-                    if (reportError != null) reportError(ex); else EditorUi.Error(owner, ex);
+                    if ((isCurrent == null || isCurrent()) && result(window) is { } accepted)
+                    {
+                        try { complete(accepted); }
+                        catch (Exception ex) when (EditorUi.IsInputError(ex))
+                        {
+                            if (reportError != null) reportError(ex); else EditorUi.Error(owner, ex);
+                        }
+                    }
                 }
+                finally { if (IsLive()) owner.Activate(); }
             }));
         }
 

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Reflection;
 using System.Resources;
 using System.Runtime.CompilerServices;
@@ -17,7 +18,8 @@ internal static class Program
             application.Resources["HostSentinel"] = "untouched";
             int hostCount = application.Resources.Count;
             int hostMerges = application.Resources.MergedDictionaries.Count;
-            Assembly assembly = Assembly.Load("BIMassist");
+            string assemblyPath = Path.Combine(AppContext.BaseDirectory, "BIMassist.dll");
+            Assembly assembly = File.Exists(assemblyPath) ? Assembly.LoadFrom(assemblyPath) : Assembly.Load("BIMassist");
             using (var stream = assembly.GetManifestResourceStream("BIMassist.g.resources")
                 ?? throw new Exception("Compiled WPF resources are missing from the add-in assembly."))
             using (var reader = new ResourceReader(stream))

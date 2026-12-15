@@ -239,14 +239,14 @@ public static class QuantityTakeoff
                 values.Add(variable.Name, (input, variable.Unit, variable.Source.Spec));
                 inputs.Add($"{variable.Name}={input.ToString(CultureInfo.InvariantCulture)} {variable.Unit} [Quelle: {variable.Source}]");
             }
-            value = values.Count == 0
-                ? QuantityFormula.Evaluate(quantity.Expression, new Dictionary<string, decimal>(StringComparer.Ordinal))
-                : QuantityFormula.EvaluateWithUnits(quantity.Expression, values, quantity.Unit);
+            value = QuantityFormula.EvaluateWithUnits(quantity.Expression, values, quantity.Unit);
             expression = quantity.Expression + " (" + string.Join("; ", inputs) + ")";
             formulaExpression = quantity.Expression;
             calculationApproach = QuantityFormula.CreateReb91Approach(quantity.Expression, values, quantity.Unit, lvUnit);
             formulaWithParameters = quantity.Expression;
-            formulaWithValues = calculationApproach;
+            formulaWithValues = quantity.Expression + " ⇒ " + calculationApproach
+                + (values.Count == 0 ? "" : " [" + string.Join("; ", values.Select(pair =>
+                    pair.Key + "=" + pair.Value.Value.ToString(CultureInfo.GetCultureInfo("de-DE")) + "[" + pair.Value.Unit + "]")) + "]");
         }
         else
         {

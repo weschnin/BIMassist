@@ -38,6 +38,15 @@ namespace Autodesk.Revit.DB
         public object Identity { get; set; } = new();
         public bool IsValidObject { get; set; } = true;
         public bool IsFamilyDocument { get; set; }
+        public Family OwnerFamily { get; } = new();
+        public bool IsLinked { get; set; }
+        public bool IsReadOnly { get; set; }
+        public bool IsReadOnlyFile { get; set; }
+        public bool IsModifiable { get; set; }
+        public bool EditingInPlace { get; set; }
+        public bool IsInEditMode() => EditingInPlace;
+        public EditModeType GetActiveEditMode() => EditModeType.InPlaceFamily;
+        public string Title { get; set; } = "Test document";
         public string PathName { get; set; } = "";
         public int EditFamilyCalls { get; private set; }
         public Dictionary<ElementId, Element> Elements { get; set; } = new();
@@ -59,6 +68,7 @@ namespace Autodesk.Revit.DB
         private readonly Document document;
         private TransactionStatus status;
         private Dictionary<Parameter, string?> original = new();
+        private Dictionary<FamilyType, Dictionary<FamilyParameter, string>> originalFamily = new();
         public bool Disposed { get; private set; }
         public Transaction(Document doc, string title) { document = doc; doc.LastTransaction = this; }
         public TransactionStatus Start()
@@ -66,12 +76,14 @@ namespace Autodesk.Revit.DB
             document.TransactionStarts++;
             original = document.Elements.Values.OfType<ElementType>().SelectMany(t => t.Parameters.Values)
                 .ToDictionary(p => p, p => p.Value);
+            originalFamily = document.FamilyManager.Types.ToDictionary(t => t, t => new Dictionary<FamilyParameter, string>(t.Values));
             return status = TransactionStatus.Started;
         }
         public TransactionStatus GetStatus() => status;
         public TransactionStatus RollBack()
         {
             foreach (var (p, value) in original) p.Value = value;
+            foreach (var (type, values) in originalFamily) type.Values = values;
             return status = TransactionStatus.RolledBack;
         }
         public TransactionStatus Commit() => Complete(document.CommitResult);
@@ -86,15 +98,38 @@ namespace Autodesk.Revit.DB
         public void Dispose() { Disposed = true; if (status == TransactionStatus.Started) RollBack(); }
     }
     public sealed class FailureHandlingOptions { public FailureHandlingOptions SetForcedModalHandling(bool modal) => this; }
+    public enum EditModeType { InPlaceFamily }
     public sealed class FamilyManager
     {
         public List<FamilyType> Types { get; } = [new FamilyType()];
         public FamilyType? CurrentType { get; set; }
-        public FamilyParameter get_Parameter(BuiltInParameter parameter) => new();
-        public void Set(FamilyParameter parameter, string value) { }
+        public Dictionary<BuiltInParameter, FamilyParameter> Parameters { get; } = new()
+        {
+            [BuiltInParameter.ASSEMBLY_CODE] = new(), [BuiltInParameter.ALL_MODEL_TYPE_COMMENTS] = new(),
+            [BuiltInParameter.ALL_MODEL_DESCRIPTION] = new()
+        };
+        public FamilyParameter? get_Parameter(BuiltInParameter parameter) => Parameters.GetValueOrDefault(parameter);
+        public void Set(FamilyParameter parameter, string value)
+        {
+            if (parameter.IsDeterminedByFormula || parameter.IsReadOnly || CurrentType == null)
+                throw new InvalidOperationException("Family parameter is not writable.");
+            if (!parameter.IgnoreSet) CurrentType.Values[parameter] = value;
+        }
     }
-    public sealed class FamilyType { public string Name { get; set; } = "Type A"; }
-    public sealed class FamilyParameter { public bool IsReadOnly { get; set; } public StorageType StorageType { get; set; } = StorageType.String; }
+    public sealed class FamilyType
+    {
+        public string Name { get; set; } = "Type A";
+        public Dictionary<FamilyParameter, string> Values { get; set; } = [];
+        public string? AsString(FamilyParameter parameter) => Values.GetValueOrDefault(parameter);
+    }
+    public sealed class FamilyParameter
+    {
+        public bool IsReadOnly { get; set; }
+        public bool IsDeterminedByFormula { get; set; }
+        public bool IsInstance { get; set; }
+        public bool IgnoreSet { get; set; }
+        public StorageType StorageType { get; set; } = StorageType.String;
+    }
 }
 namespace BIMassist.Core { public sealed class JtFamilyLoadOptions { } }
 namespace Autodesk.Revit.UI
@@ -120,7 +155,20 @@ namespace Autodesk.Revit.UI
     }
     public sealed class Reference { public Autodesk.Revit.DB.ElementId ElementId { get; set; } = new(0); }
     public static class Selection { public enum ObjectType { Element } }
-    public static class TaskDialog { public static void Show(string title, string message) { } }
+    [Flags] public enum TaskDialogCommonButtons { Yes = 1, No = 2 }
+    public enum TaskDialogResult { Yes, No }
+    public sealed class TaskDialog(string title)
+    {
+        public static Action<TaskDialog>? OnConfirm { get; set; }
+        public static TaskDialogResult Answer { get; set; } = TaskDialogResult.Yes;
+        public string Title { get; } = title;
+        public string MainInstruction { get; set; } = "";
+        public string MainContent { get; set; } = "";
+        public TaskDialogCommonButtons CommonButtons { get; set; }
+        public TaskDialogResult DefaultButton { get; set; }
+        public TaskDialogResult Show() { OnConfirm?.Invoke(this); return Answer; }
+        public static void Show(string title, string message) { }
+    }
 }
 namespace Autodesk.Revit.Exceptions { public sealed class OperationCanceledException : Exception { } }
 namespace Autodesk.Revit.UI.Events { public sealed class IdlingEventArgs : EventArgs { } }

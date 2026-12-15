@@ -226,11 +226,12 @@ public static partial class X82QuantityWriter
         }
     }
 
-    /// <summary>Saves a verified quantity-free catalog only to a new file.</summary>
-    public static void SaveCatalog(string path, AvaTemplate template, bool supplementsOnly, IEnumerable<string?>? protectedPaths = null)
+    /// <summary>Saves a verified quantity-free catalog. Replacing a file requires checked consent.</summary>
+    public static void SaveCatalog(string path, AvaTemplate template, bool supplementsOnly, IEnumerable<string?>? protectedPaths = null,
+        AvaExportDestination? destination = null)
     {
         var content = SerializeCatalog(template, supplementsOnly);
-        SaveDocument(path, content, template.LvCatalog.Source, destination: null, protectedPaths);
+        SaveDocument(path, content, template.LvCatalog.Source, destination, protectedPaths);
     }
 
     private static string? MoveMeasuredVatToBoq(XDocument document, AvaTemplate template, IReadOnlyDictionary<string, LvEntry> catalog)

@@ -70,7 +70,7 @@ internal static class WorkflowTests
         result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference);
         if (result != Result.Failed || TaskDialog.Shown.Contains("BGK-Übernahme abgeschlossen")) throw new Exception("Failed readback must never show completion");
         Console.WriteLine("PASS BGK import with failed readback never shows success");
-        ReportDoesNotOverwrite();
+        ReportRequiresOverwriteConsent();
     }
 
     private static void CompleteBgkFieldsAndReport()
@@ -118,7 +118,7 @@ internal static class WorkflowTests
         Console.WriteLine("PASS BGK exact family/type import includes system types, protects blank values and counts verified changes only");
     }
 
-    private static void ReportDoesNotOverwrite()
+    private static void ReportRequiresOverwriteConsent()
     {
         var target = new Document(); target.Symbols.Add(new FamilySymbol { Name = "Ohne Treffer" });
         var reference = new Document();
@@ -131,17 +131,49 @@ internal static class WorkflowTests
             var fresh = Path.Combine(scratch.FullName, "fresh.txt");
             byte[] existing = [0, 1, 235, 255];
             string message = "";
+            File.WriteAllBytes(collision, existing);
             TaskDialog.Reset();
             TaskDialog.ReportConfirmation = TaskDialogResult.Yes;
-            var result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference, () =>
+            TaskDialog.Confirmation = TaskDialogResult.No;
+            bool exactDefaultNo = false;
+            TaskDialog.OnShow = dialog =>
             {
-                File.WriteAllBytes(collision, existing);
-                return collision;
-            });
+                if (dialog.Title == "BGK – Bericht ersetzen?" && dialog.DefaultButton == TaskDialogResult.No && dialog.MainContent.Contains(collision))
+                    exactDefaultNo = true;
+            };
+            var result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference, () => collision);
             if (result != Result.Succeeded || !File.ReadAllBytes(collision).SequenceEqual(existing)
-                || !TaskDialog.Shown.Contains("Bericht konnte nicht gespeichert werden"))
-                throw new Exception("Report save must not overwrite a file occupying the confirmed path.");
+                || !exactDefaultNo || TaskDialog.Shown.Contains("Bericht konnte nicht gespeichert werden"))
+                throw new Exception("Report save must preserve bytes when replacement at the exact target is declined.");
             if (scratch.GetFiles().Length != 1) throw new Exception("Collision left temporary report files behind.");
+            TaskDialog.Reset();
+            TaskDialog.ReportConfirmation = TaskDialogResult.Yes;
+            result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference, () => collision);
+            if (result != Result.Succeeded || !File.ReadAllText(collision).Contains("Family\tOhne Treffer\tKein exakter Familien-/Typ-Treffer")
+                || !File.ReadAllBytes(collision).Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF }))
+                throw new Exception("Confirmed replacement must publish the actual BGK text report with its UTF-8 BOM.");
+            TaskDialog.Reset();
+            TaskDialog.ReportConfirmation = TaskDialogResult.Yes;
+            reference.PathName = collision;
+            var saved = File.ReadAllBytes(collision);
+            result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference, () => collision);
+            if (result != Result.Succeeded || TaskDialog.Shown.Contains("BGK – Bericht ersetzen?") ||
+                !TaskDialog.Shown.Contains("Bericht konnte nicht gespeichert werden") || !File.ReadAllBytes(collision).SequenceEqual(saved))
+                throw new Exception("The reference path must not be offered for report replacement.");
+            reference.PathName = "";
+            TaskDialog.Reset();
+            TaskDialog.ReportConfirmation = TaskDialogResult.Yes;
+            saved = File.ReadAllBytes(collision);
+            string? oldWorkspaceSetting = Environment.GetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS");
+            Environment.SetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS", collision);
+            try
+            {
+                result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference, () => collision);
+            }
+            finally { Environment.SetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS", oldWorkspaceSetting); }
+            if (result != Result.Succeeded || TaskDialog.Shown.Contains("BGK – Bericht ersetzen?")
+                || !TaskDialog.Shown.Contains("Bericht konnte nicht gespeichert werden") || !File.ReadAllBytes(collision).SequenceEqual(saved))
+                throw new Exception("An AVA workspace settings file must not be offered for BGK report replacement.");
             TaskDialog.Reset();
             TaskDialog.ReportConfirmation = TaskDialogResult.Yes;
             result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference, () => fresh);
@@ -150,6 +182,6 @@ internal static class WorkflowTests
                 throw new Exception("A new report must publish the actual skipped family and reason, without temporary files.");
         }
         finally { scratch.Delete(recursive: true); }
-        Console.WriteLine("PASS BGK report writes new files and never overwrites a destination collision");
+        Console.WriteLine("PASS BGK report creates and replaces TXT after consent, preserves bytes on decline and protects the reference");
     }
 }

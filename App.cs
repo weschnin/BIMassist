@@ -410,6 +410,8 @@ namespace BIMassist
             try
             {
                 UIApplication uiapp = sender as UIApplication;
+                if (uiapp != null)
+                    AvaTemplateWindowHost.CaptureActiveDocument(uiapp);
 
                 // If there's no document (e.g. all documents closed), don't run project-switch logic
                 // and don't trigger save prompts.

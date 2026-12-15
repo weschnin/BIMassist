@@ -71,7 +71,7 @@ namespace BIMassist
                 int assigned;
                 if (_req.Mode == AssignMode.ActiveFamilyDoc && doc.IsFamilyDocument)
                 {
-                    AssignInActiveFamilyDoc(doc);
+                    AssignInActiveFamilyDoc(app, doc);
                     assigned = 1;
                 }
                 else if (_req.Mode == AssignMode.ProjectSelection && !doc.IsFamilyDocument)
@@ -100,7 +100,9 @@ namespace BIMassist
                     Report?.Invoke("Keine gültigen Elemente gefunden – keine BGK-Daten übertragen.");
                 else
                 {
-                    Report?.Invoke($"BGK-Daten auf {assigned} Element(e) übertragen.");
+                    Report?.Invoke(_req.Mode == AssignMode.ActiveFamilyDoc
+                        ? "BGK-Familientypwerte gespeichert und geprüft."
+                        : $"BGK-Daten auf {assigned} Element(e) übertragen.");
                     if (_req.BestaetigungBGKZUweisung)
                         TaskDialog.Show("BGK zuweisen", $"Die Zuweisung auf {assigned} Element(e) wurde durchgeführt.");
                 }
@@ -154,6 +156,19 @@ namespace BIMassist
                     }
                 }
             }
+
+            if (new TaskDialog("AVA – BGK zuweisen")
+            {
+                MainInstruction = "BGK-Daten den ausgewählten Projekttypen zuweisen?",
+                MainContent = $"Betroffene Projekttypen: {types.Count}\n\nDie Werte gelten für alle Instanzen dieser Typen.",
+                CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
+                DefaultButton = TaskDialogResult.No
+            }.Show() != TaskDialogResult.Yes)
+                throw new InvalidOperationException("BGK-Zuweisung abgebrochen. Keine Daten geändert.");
+            if (CanContinue?.Invoke() == false || !document.IsValidObject
+                || !document.Equals(app.ActiveUIDocument?.Document)
+                || !_req.TargetDocument.Equals(app.ActiveUIDocument?.Document))
+                throw new InvalidOperationException("Das aktive Revit-Projekt hat sich während der Bestätigung geändert.");
 
             Transaction? transaction = null;
             var terminal = TransactionStatus.Uninitialized;
@@ -354,32 +369,75 @@ namespace BIMassist
             }
         }
 
-        private void AssignInActiveFamilyDoc(Document famDoc)
+        private void AssignInActiveFamilyDoc(UIApplication app, Document famDoc)
         {
             FamilyManager famManager = famDoc.FamilyManager;
             if (famManager == null) throw new InvalidOperationException("Kein Familienmanager im aktiven Dokument.");
 
+            FamilyType currentType = famManager.CurrentType
+                ?? throw new InvalidOperationException("Kein aktueller Familientyp für die BGK-Daten vorhanden.");
+            if (!famManager.Types.Cast<FamilyType>().Any(type => type.Equals(currentType)))
+                throw new InvalidOperationException("Der aktuelle Familientyp ist nicht mehr in der Familie vorhanden.");
+
+            var parameterBGK = famManager.get_Parameter(BuiltInParameter.ASSEMBLY_CODE);
+            var paramTypnummer = famManager.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_COMMENTS);
+            var paramDesc = famManager.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION);
+            ValidateFamilyString(parameterBGK, "Baugruppencode");
+            ValidateFamilyString(paramTypnummer, "Typkommentare");
+            bool setDescription = !string.IsNullOrWhiteSpace(_req.Typbeschreibung);
+            if (new TaskDialog("BGK-Familientyp zuweisen")
+            {
+                MainInstruction = "BGK-Daten dem aktuellen Familientyp zuweisen?",
+                MainContent = $"Familientyp: {currentType.Name}\n\nBaugruppencode, Typnummer und eine angegebene Beschreibung werden geändert.",
+                CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
+                DefaultButton = TaskDialogResult.No
+            }.Show() != TaskDialogResult.Yes)
+                throw new InvalidOperationException("BGK-Zuweisung abgebrochen. Keine Daten geändert.");
+            if (!famDoc.IsValidObject || !famDoc.Equals(app.ActiveUIDocument?.Document))
+                throw new InvalidOperationException("Das aktive Dokument wurde während der Bestätigung gewechselt. Keine BGK-Daten geändert.");
+            if (!famManager.CurrentType.Equals(currentType))
+                throw new InvalidOperationException("Der aktuelle Familientyp hat sich während der Bestätigung geändert.");
+            if (setDescription) ValidateFamilyString(paramDesc, "Beschreibung");
+
             using (Transaction tx = new Transaction(famDoc, "BGK-Parameter verifizieren und zuweisen"))
             {
-                tx.Start();
-                if (famManager.CurrentType == null)
-                {
-                    var first = famManager.Types?.Cast<FamilyType>()?.FirstOrDefault();
-                    if (first != null) famManager.CurrentType = first;
-                }
-                if (famManager.CurrentType == null)
-                    throw new InvalidOperationException("Kein Familientyp für die BGK-Daten vorhanden.");
-
-                var parameterBGK = famManager.get_Parameter(BuiltInParameter.ASSEMBLY_CODE);
-                var paramTypnummer = famManager.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_COMMENTS);
-                var paramDesc = famManager.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION);
+                if (tx.Start() != TransactionStatus.Started)
+                    throw new InvalidOperationException("Revit konnte die BGK-Familientransaktion nicht starten.");
+                if (!famDoc.IsValidObject || !famDoc.Equals(app.ActiveUIDocument?.Document))
+                    throw new InvalidOperationException("Das aktive Dokument hat sich vor dem Schreiben geändert.");
+                if (!ReferenceEquals(famManager.CurrentType, currentType) && !famManager.CurrentType.Equals(currentType))
+                    throw new InvalidOperationException("Der aktuelle Familientyp hat sich geändert.");
 
                 SetFamilyString(famManager, parameterBGK, $"{_req.BgkKey} {_req.BgkDescription}", "Baugruppencode");
                 SetFamilyString(famManager, paramTypnummer, _req.TypNummer, "Typkommentare");
-                SetFamilyString(famManager, paramDesc, _req.Typbeschreibung, "Beschreibung");
+                if (setDescription)
+                    SetFamilyString(famManager, paramDesc, _req.Typbeschreibung, "Beschreibung");
+                VerifyFamilyString(currentType, parameterBGK, $"{_req.BgkKey} {_req.BgkDescription}", "Baugruppencode");
+                VerifyFamilyString(currentType, paramTypnummer, _req.TypNummer, "Typkommentare");
+                if (setDescription)
+                    VerifyFamilyString(currentType, paramDesc, _req.Typbeschreibung, "Beschreibung");
 
                 if (tx.Commit() != TransactionStatus.Committed)
                     throw new InvalidOperationException("Revit hat die BGK-Familientypwerte nicht gespeichert.");
+                if (!currentType.Equals(famManager.CurrentType))
+                    throw new InvalidOperationException("Der aktuelle Familientyp hat sich nach der Zuweisung geändert.");
+                VerifyFamilyString(currentType, parameterBGK, $"{_req.BgkKey} {_req.BgkDescription}", "Baugruppencode");
+                VerifyFamilyString(currentType, paramTypnummer, _req.TypNummer, "Typkommentare");
+                if (setDescription)
+                    VerifyFamilyString(currentType, paramDesc, _req.Typbeschreibung, "Beschreibung");
+            }
+
+            static void ValidateFamilyString(FamilyParameter parameter, string name)
+            {
+                if (parameter == null || parameter.IsReadOnly || parameter.IsDeterminedByFormula
+                    || parameter.IsInstance || parameter.StorageType != StorageType.String)
+                    throw new InvalidOperationException($"Der Familientypparameter '{name}' ist nicht bearbeitbar.");
+            }
+
+            static void VerifyFamilyString(FamilyType type, FamilyParameter parameter, string value, string name)
+            {
+                if (!string.Equals(type.AsString(parameter) ?? string.Empty, value ?? string.Empty, StringComparison.Ordinal))
+                    throw new InvalidOperationException($"Der Familientypparameter '{name}' enthält nach dem Schreiben nicht den erwarteten Wert.");
             }
         }
 

@@ -29,14 +29,15 @@ public static class AvaFileDialogs
     public static SaveFileDialog SaveTemplate(string title, string? workingPath = null) => new()
     {
         Title = title, Filter = Filter("AVA-Vorlage", ".json"), FilterIndex = 1,
-        DefaultExt = ".json", AddExtension = true, OverwritePrompt = true, CheckPathExists = true,
+        DefaultExt = ".json", AddExtension = true, CheckPathExists = true, CheckFileExists = false,
+        CreateTestFile = false, CreatePrompt = false, OverwritePrompt = false,
         FileName = workingPath == null ? "AVA-Vorlage.json" : Path.GetFileName(workingPath)
     };
 
 
     public static SaveFileDialog SaveLvCatalog(bool supplementsOnly) => new()
     {
-        Title = (supplementsOnly ? "LV-Ergänzungen" : "Vollständigen LV-Katalog") + " als neue X82-Datei speichern (ohne Mengen)",
+        Title = (supplementsOnly ? "LV-Ergänzungen" : "Vollständigen LV-Katalog") + " als X82-Datei speichern (ohne Mengen)",
         Filter = Filter("GAEB DA82/3.3", ".x82"), FilterIndex = 1,
         DefaultExt = ".x82", AddExtension = true, CheckFileExists = false, CreateTestFile = false,
         CreatePrompt = false, OverwritePrompt = false, CheckPathExists = true,

@@ -103,6 +103,7 @@ namespace BIMassist.Ava.Views
         public AvaTemplateWindow() { }
         public AvaTemplateWindow(IReadOnlyList<string> manualUnitChoices) { }
         internal bool BgkRevitActionsEnabled { get; set; }
+        internal bool BgkAssignmentActionsEnabled { get; set; }
         internal string? LvExportProjectPath { get; set; }
         internal Action<BgkRevitRequest>? PostBgkRevitAction { get; set; }
         internal string? BgkStatus { get; private set; }

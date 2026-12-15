@@ -52,7 +52,12 @@ public static class QuantityFormula
         {
             foreach (var instruction in instructions)
             {
-                if (instruction.Operator == '#') { stack.Push(instruction.Number); continue; }
+                if (instruction.Operator == '#')
+                {
+                    if (instruction.Units != null) throw new InvalidDataException("Einheitenliterale erfordern eine dimensionsgeprüfte Formel mit Ergebniseinheit.");
+                    stack.Push(instruction.Number);
+                    continue;
+                }
                 if (instruction.Operator == '$')
                 {
                     if (!exactValues.TryGetValue(instruction.Name!, out var value))
@@ -89,31 +94,27 @@ public static class QuantityFormula
         }
     }
 
-    private readonly record struct Dimension(decimal Length = 0, decimal Angle = 0, decimal Density = 0, decimal Count = 0, decimal Lump = 0)
+    private readonly record struct Dimension(decimal Length = 0, decimal Angle = 0, decimal Mass = 0, decimal Count = 0, decimal Lump = 0)
     {
         public static Dimension operator +(Dimension a, Dimension b) =>
-            new(a.Length + b.Length, a.Angle + b.Angle, a.Density + b.Density,
+            new(a.Length + b.Length, a.Angle + b.Angle, a.Mass + b.Mass,
                 a.Count + b.Count, a.Lump + b.Lump);
         public static Dimension operator -(Dimension a, Dimension b) =>
-            new(a.Length - b.Length, a.Angle - b.Angle, a.Density - b.Density,
+            new(a.Length - b.Length, a.Angle - b.Angle, a.Mass - b.Mass,
                 a.Count - b.Count, a.Lump - b.Lump);
         public static Dimension operator *(Dimension a, decimal exponent) =>
-            new(a.Length * exponent, a.Angle * exponent, a.Density * exponent,
+            new(a.Length * exponent, a.Angle * exponent, a.Mass * exponent,
                 a.Count * exponent, a.Lump * exponent);
     }
 
     private readonly record struct DimensionalValue(decimal Number, Dimension Dimension, bool LiteralOnly = false, string Expression = "");
 
-    private static (string? Base, Dimension Dimension) UnitDimension(string unit) => unit switch
+    private static Dimension UnitDimension(string? baseUnit) => baseUnit switch
     {
-        "mm" or "cm" or "m" or "km" => ("m", new(Length: 1)),
-        "mm2" or "cm2" or "m2" or "m²" => ("m2", new(Length: 2)),
-        "cm3" or "m3" or "m³" => ("m3", new(Length: 3)),
-        "deg" or "rad" => ("rad", new(Angle: 1)),
-        "kg/m3" => ("kg/m3", new(Density: 1)),
-        "St" => (null, new(Count: 1)),
-        "psch" => (null, new(Lump: 1)),
-        _ => (null, new())
+        "m" => new(Length: 1), "m2" => new(Length: 2), "m3" => new(Length: 3),
+        "rad" => new(Angle: 1), "kg" => new(Mass: 1), "kg/m3" => new(Length: -3, Mass: 1),
+        "St" => new(Count: 1), "psch" => new(Lump: 1),
+        _ => new()
     };
 
     /// <summary>Inputs are normalized to physical base units before arithmetic. A numeric
@@ -127,8 +128,7 @@ public static class QuantityFormula
     public static string CreateReb91Approach(string expression,
         IReadOnlyDictionary<string, (decimal Value, string Unit, string Spec)> inputs, string resultUnit, string lvUnit)
     {
-        if (inputs == null) throw new InvalidDataException("Formula inputs are required.");
-        var output = inputs.Count == 0 ? RenderUntyped(expression) : EvaluateTyped(expression, inputs, resultUnit, true);
+        var output = EvaluateTyped(expression, inputs, resultUnit, true);
         return ConvertExpression(output.Expression, resultUnit, lvUnit);
     }
 
@@ -148,45 +148,48 @@ public static class QuantityFormula
         _ => "(" + left + op + right + ")"
     };
 
-    private static DimensionalValue RenderUntyped(string expression)
+    private static DimensionalValue NormalizeLiteral(Instruction instruction)
     {
-        var stack = new Stack<DimensionalValue>();
-        foreach (var instruction in new Parser(expression, true).Parse())
+        var number = instruction.Number;
+        var expression = RebNumber(number);
+        if (instruction.Units == null) return new(number, new(), true, expression);
+        var dimension = new Dimension();
+        foreach (var term in instruction.Units)
         {
-            if (instruction.Operator == '#') { stack.Push(new(instruction.Number, new(), true, RebNumber(instruction.Number))); continue; }
-            if (instruction.Operator == '$') throw new InvalidDataException("Missing formula input.");
-            var right = stack.Pop();
-            var left = instruction.Operator is 'P' or 'N' or 'R' ? new DimensionalValue() : stack.Pop();
-            var rendered = RebOperation(instruction.Operator, left.Expression, right.Expression, right.Number);
-            stack.Push(new(Evaluate(rendered.Replace("**", "^"), new Dictionary<string, decimal>()), new(), true, rendered));
+            dimension = term.Divide ? dimension - term.Dimension : dimension + term.Dimension;
+            if (term.Scale == 1m) continue;
+            number = term.Divide ? number / term.Scale : number * term.Scale;
+            expression = RebOperation(term.Divide ? '/' : '*', expression, RebNumber(term.Scale));
         }
-        return stack.Pop();
+        return new(number, dimension, false, expression);
     }
 
     private static DimensionalValue EvaluateTyped(string expression,
         IReadOnlyDictionary<string, (decimal Value, string Unit, string Spec)> inputs, string resultUnit, bool exactLiterals = false)
     {
         if (inputs == null) throw new InvalidDataException("Formula inputs are required.");
-        if (!UnitCatalog.AllUnits.Contains(resultUnit, StringComparer.Ordinal))
-            throw new InvalidDataException($"Unbekannte Formelergebniseinheit '{resultUnit}'.");
         var instructions = new Parser(expression, exactLiterals).Parse();
-        var (resultBase, expectedDimension) = UnitDimension(resultUnit);
+        bool declaredConstant = inputs.Count == 0 && instructions.All(i => i.Operator != '$' && i.Units == null);
+        var resultBase = UnitCatalog.BaseUnit(resultUnit);
+        if (!declaredConstant && resultBase == null)
+            throw new InvalidDataException($"Unbekannte Formelergebniseinheit '{resultUnit}'.");
+        var expectedDimension = UnitDimension(resultBase);
         var stack = new Stack<DimensionalValue>();
         try
         {
             foreach (var instruction in instructions)
             {
-                if (instruction.Operator == '#') { stack.Push(new(instruction.Number, new(), true, RebNumber(instruction.Number))); continue; }
+                if (instruction.Operator == '#') { stack.Push(NormalizeLiteral(instruction)); continue; }
                 if (instruction.Operator == '$')
                 {
                     if (!inputs.TryGetValue(instruction.Name!, out var input))
                         throw new InvalidDataException($"Missing value for parameter '{instruction.Name}'.");
                     if (!UnitCatalog.AllowsFormulaInput(input.Spec, input.Unit))
                         throw new InvalidDataException($"Unbekannte Eingabeeinheit '{input.Unit}' für Formelparameter '{instruction.Name}'.");
-                    var (inputBase, dimension) = UnitDimension(input.Unit);
-                    var normalized = inputBase == null ? input.Value : UnitCatalog.Convert(input.Value, input.Unit, inputBase);
-                    stack.Push(new(normalized, dimension, false, inputBase == null ? RebNumber(input.Value)
-                        : ConvertExpression(RebNumber(input.Value), input.Unit, inputBase)));
+                    var inputBase = UnitCatalog.BaseUnit(input.Unit)!;
+                    var normalized = UnitCatalog.Convert(input.Value, input.Unit, inputBase);
+                    stack.Push(new(normalized, UnitDimension(inputBase), false,
+                        ConvertExpression(RebNumber(input.Value), input.Unit, inputBase)));
                     continue;
                 }
                 var right = stack.Pop();
@@ -207,10 +210,10 @@ public static class QuantityFormula
                 {
                     if (left.Dimension != right.Dimension)
                     {
-                        if (left.LiteralOnly && right.Dimension == expectedDimension && resultBase != null)
+                        if (left.LiteralOnly && right.Dimension == expectedDimension && resultBase is not (null or "St" or "psch"))
                             left = left with { Number = UnitCatalog.Convert(left.Number, resultUnit, resultBase), Dimension = right.Dimension,
                                 Expression = ConvertExpression(left.Expression, resultUnit, resultBase) };
-                        else if (right.LiteralOnly && left.Dimension == expectedDimension && resultBase != null)
+                        else if (right.LiteralOnly && left.Dimension == expectedDimension && resultBase is not (null or "St" or "psch"))
                             right = right with { Number = UnitCatalog.Convert(right.Number, resultUnit, resultBase), Dimension = left.Dimension,
                                 Expression = ConvertExpression(right.Expression, resultUnit, resultBase) };
                         else throw new InvalidDataException("Formel-Dimensionen der Addition/Subtraktion stimmen nicht überein.");
@@ -234,6 +237,7 @@ public static class QuantityFormula
                 else throw new InvalidDataException("Unsupported formula operator.");
             }
             var output = stack.Pop();
+            if (declaredConstant) return output;
             if (output.Dimension != expectedDimension)
                 throw new InvalidDataException($"Formel-Dimension passt nicht zur Ergebniseinheit '{resultUnit}'. NUMBER/INTEGER hat keine verifizierbare physikalische Einheit.");
             return resultBase == null ? output : output with { Number = UnitCatalog.Convert(output.Number, resultBase, resultUnit),
@@ -286,7 +290,8 @@ public static class QuantityFormula
     private static bool IsValidName(string? name) =>
         !string.IsNullOrWhiteSpace(name) && name == name.Trim() && name.IndexOfAny(new[] { '[', ']' }) < 0;
 
-    private readonly record struct Instruction(char Operator, decimal Number = 0, string? Name = null);
+    private readonly record struct UnitTerm(Dimension Dimension, decimal Scale, bool Divide);
+    private readonly record struct Instruction(char Operator, decimal Number = 0, string? Name = null, UnitTerm[]? Units = null);
 
     private sealed class Parser
     {
@@ -430,7 +435,27 @@ public static class QuantityFormula
                 if (exact != number.ToString("0.############################", CultureInfo.InvariantCulture))
                     throw Error("REB91 literal precision exceeds the exact decimal range; refusing rounding or a fallback constant.");
             }
-            Emit(new Instruction('#', number));
+            Emit(new Instruction('#', number, Units: ParseLiteralUnits()));
+        }
+
+        private UnitTerm[]? ParseLiteralUnits()
+        {
+            // A bracket immediately after a decimal is a unit expression; [Name] alone is a parameter.
+            if (position == text.Length || text[position] != '[') return null;
+            position++;
+            var terms = new List<UnitTerm>();
+            var op = '*';
+            while (true)
+            {
+                var start = position;
+                while (position < text.Length && text[position] is not ('*' or '/' or ']')) position++;
+                if (position == text.Length) throw Error("Schließende Klammer für Einheitenliteral fehlt.");
+                var unit = text[start..position].Trim();
+                var baseUnit = UnitCatalog.BaseUnit(unit) ?? throw Error($"Unbekannte Einheit '{unit}' im Einheitenliteral.");
+                terms.Add(new(UnitDimension(baseUnit), UnitCatalog.Convert(1m, unit, baseUnit), op == '/'));
+                op = text[position++];
+                if (op == ']') return terms.ToArray();
+            }
         }
 
         private bool TakeIdentifierCharacter(bool first)

@@ -8,6 +8,8 @@ public sealed record AvaQuantityViewSettings
     public int SchemaVersion { get; init; } = 1;
     /// <summary>An empty list uses the window's default columns.</summary>
     public IReadOnlyList<AvaQuantityColumnSetting> Columns { get; init; } = [];
+    /// <summary>A captured layout uses independent column order, even when it matches an old default.</summary>
+    public bool UsesIndependentColumnOrder { get; init; }
     public IReadOnlyList<AvaQuantitySortSetting> Sorts { get; init; } = [];
     public string Grouping { get; init; } = "";
     public bool VisibleOnly { get; init; }

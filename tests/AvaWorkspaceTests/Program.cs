@@ -305,6 +305,57 @@ internal static class Program
                 Check(new AvaWorkspace(settings).LastTemplatePath == working && File.ReadAllBytes(working).SequenceEqual(original) && File.ReadAllBytes(imported).SequenceEqual(source), "copy operation overwrote source or persisted copy path");
                 Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => MessageBoxResult.No)); window.Close();
             });
+            Test("Save As and portable export require fresh consent to replace exact files", () => {
+                string working = Template("overwrite-working.json", "Working");
+                string target = Template("overwrite-target.json", "Previous");
+                string copy = Template("overwrite-copy.json", "Previous copy");
+                var workspace = new AvaWorkspace(Path.Combine(directory, "overwrite-settings.json")); workspace.Remember(working);
+                var window = Window(workspace);
+                Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => MessageBoxResult.No));
+                Hook(window, "DraftPrompt", (Func<int, bool>)(_ => true));
+                Hook(window, "SavePathSelector", (Func<string?>)(() => target));
+                Exception? error = null;
+                Hook(window, "ErrorReporter", (Action<Exception>)(ex => error = ex));
+                try
+                {
+                    int prompts = 0;
+                    string expected = target;
+                    bool confirm = false, changeDuringPrompt = false;
+                    var overwrite = window.GetType().GetProperty("OverwritePrompt", BindingFlags.Instance | BindingFlags.NonPublic);
+                    Check(overwrite != null, "Save As and portable export have no separate checked overwrite prompt");
+                    overwrite!.SetValue(window, (Func<string, bool>)(path => {
+                        Check(path == expected, "Overwrite did not identify exact target");
+                        prompts++;
+                        if (changeDuringPrompt) File.WriteAllText(path, "changed during confirmation");
+                        return confirm;
+                    }));
+                    ((TextBox)window.FindName("ProfileName")).Text = "Edited";
+                    Check(!Call<bool>(window, "Save", true) && prompts == 1 && error == null && TemplateJson.Load(target).Name == "Previous",
+                        "Declined Save As touched file or reported failure");
+                    Check(Field<TemplateEditor>(window, "editor").IsDirty && workspace.LastTemplatePath == working, "Decline updated editing state");
+                    confirm = true; changeDuringPrompt = true;
+                    Check(!Call<bool>(window, "Save", true) && error is IOException && File.ReadAllText(target) == "changed during confirmation",
+                        "Stale Save As overwrote a changed destination or hid its failure");
+                    error = null; changeDuringPrompt = false;
+                    Check(Call<bool>(window, "Save", true) && prompts == 3 && error == null && TemplateJson.Load(target).Name == "Edited",
+                        "Confirmed Save As did not persist edited JSON");
+                    Check(workspace.LastTemplatePath == target && !Field<TemplateEditor>(window, "editor").IsDirty && TemplateJson.Load(working).Name == "Working",
+                        "Save As did not update only the new working path");
+                    ((TextBox)window.FindName("ProfileName")).Text = "Copy edit";
+                    expected = copy; confirm = false;
+                    Call<object?>(window, "ExportPath", copy);
+                    Check(prompts == 4 && TemplateJson.Load(copy).Name == "Previous copy", "Declined export changed existing copy");
+                    confirm = true;
+                    Call<object?>(window, "ExportPath", copy);
+                    Check(prompts == 5 && TemplateJson.Load(copy).Name == "Copy edit" && TemplateJson.Load(target).Name == "Edited" &&
+                        workspace.LastTemplatePath == target && Field<TemplateEditor>(window, "editor").IsDirty, "Consent did not save only the portable copy");
+                    Reject(() => Call<object?>(window, "ExportPath", target));
+                    Check(prompts == 5, "Export prompted for the working template");
+                    Check(Call<bool>(window, "Save", false) && prompts == 5 && TemplateJson.Load(target).Name == "Copy edit",
+                        "Normal Save did not perform the intentional working-file update");
+                }
+                finally { window.Close(); }
+            });
             Test("failed Save As preserves working path baseline and last successful path", () => {
                 string working = Template("failed-save-working.json", "Before"); var workspace = new AvaWorkspace(Path.Combine(directory, "failed-save-settings.json")); workspace.Remember(working);
                 var window = Window(workspace); int errors = 0;
@@ -389,7 +440,8 @@ internal static class Program
                 {
                     var save = (Microsoft.Win32.SaveFileDialog)type!.GetMethod("SaveTemplate")!.Invoke(null, new object?[] { title, null })!;
                     CheckFilter(save.Filter, ".json");
-                    Check(save.Title == title && save.FilterIndex == 1 && "." + save.DefaultExt.TrimStart('.') == ".json" && save.AddExtension && save.OverwritePrompt && save.CheckPathExists, "unsafe JSON save/export dialog flags");
+                    Check(save.Title == title && save.FilterIndex == 1 && "." + save.DefaultExt.TrimStart('.') == ".json" && save.AddExtension &&
+                        !save.OverwritePrompt && !save.CheckFileExists && !save.CreateTestFile && !save.CreatePrompt && save.CheckPathExists, "unsafe JSON save/export dialog flags");
                 }
                 var named = (Microsoft.Win32.SaveFileDialog)type!.GetMethod("SaveTemplate")!.Invoke(null, new object?[] { "Save", Path.Combine(directory, "current.json") })!;
                 Check(named.FileName == "current.json", "Save As default lost editing filename");

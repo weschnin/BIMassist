@@ -57,7 +57,7 @@ internal static class BgkReferenceImportWorkflow
                 };
                 if (reportDialog.Show() == TaskDialogResult.Yes && isCurrent?.Invoke() != false)
                 {
-                    try { SaveSkippedReport(skipped, selectReport ?? ChooseReportPath); }
+                    try { SaveSkippedReport(skipped, selectReport ?? ChooseReportPath, activeDocument.PathName, reference.PathName); }
                     catch (Exception ex) { TaskDialog.Show("Bericht konnte nicht gespeichert werden", ex.Message); }
                 }
             }
@@ -155,7 +155,8 @@ internal static class BgkReferenceImportWorkflow
         return save.ShowDialog() == true ? save.FileName : null;
     }
 
-    private static void SaveSkippedReport(IReadOnlyList<BgkTransferDecision> skipped, Func<string?> selectReport)
+    private static void SaveSkippedReport(IReadOnlyList<BgkTransferDecision> skipped, Func<string?> selectReport,
+        string? targetProjectPath, string? referenceProjectPath)
     {
         var path = selectReport();
         if (path == null) return;
@@ -166,15 +167,20 @@ internal static class BgkReferenceImportWorkflow
         foreach (var entry in skipped)
             report.Append(Cell(entry.Target.FamilyName)).Append('\t').Append(Cell(entry.Target.TypeName)).Append('\t')
                 .Append(StatusText(entry)).Append("\r\n");
-        try
+        var destination = AvaExportDestination.Choose(path,
+            AvaExportDestination.UserSettingsPaths().Concat([targetProjectPath, referenceProjectPath]), target =>
         {
-            AvaExportDestination.NewFile(path).Save(path,
-                temporary => File.WriteAllText(temporary, report.ToString(), new UTF8Encoding(true)));
-        }
-        catch (IOException ex) when (File.Exists(path))
-        {
-            throw new IOException("Die gewählte Datei existiert bereits und wurde nicht überschrieben. Bitte einen neuen Dateinamen wählen.", ex);
-        }
+            var confirmation = new TaskDialog("BGK – Bericht ersetzen?")
+            {
+                MainInstruction = "Vorhandene Berichtsdatei ersetzen?",
+                MainContent = target,
+                CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
+                DefaultButton = TaskDialogResult.No
+            };
+            return confirmation.Show() == TaskDialogResult.Yes;
+        });
+        if (destination == null) return;
+        destination.Save(path, temporary => File.WriteAllText(temporary, report.ToString(), new UTF8Encoding(true)));
         TaskDialog.Show("BGK-Übernahme", "Bericht gespeichert: " + path);
     }
 

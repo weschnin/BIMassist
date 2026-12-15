@@ -205,6 +205,26 @@ public static class TemplateJson
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
+
+    internal static void SaveChecked(string path, AvaTemplate template, AvaExportDestination? destination,
+        IEnumerable<string?> protectedPaths)
+    {
+        var source = template.LvCatalog.Source;
+        var paths = AvaExportDestination.UserSettingsPaths().Concat(protectedPaths)
+            .Append(source != null && Path.IsPathFullyQualified(source.FileName) ? source.FileName : null)
+            .ToArray();
+        var bytes = new UTF8Encoding(false, true).GetBytes(Serialize(template));
+        (destination ?? AvaExportDestination.NewFile(path, paths)).SavePrepared(path, output =>
+        {
+            output.Write(bytes);
+            output.Flush();
+            output.Position = 0;
+            var saved = new UTF8Encoding(false, true).GetString(CatalogReaders.ReadBytes(output));
+            if (!string.Equals(saved, Encoding.UTF8.GetString(bytes), StringComparison.Ordinal))
+                throw new IOException("Die gespeicherte JSON-Datei stimmt nicht mit der geprüften Ausgabe überein.");
+            TemplateEditor.EnsureValid(Deserialize(saved));
+        }, paths, source);
+    }
     public static T Copy<T>(T value) => JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value, Options), Options)!;
     private static void CheckJson(JsonElement element, string name, bool allowNull = false)
     {
