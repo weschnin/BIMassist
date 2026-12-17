@@ -10,7 +10,12 @@ using BIMassist.Ava.Views;
 
 internal static class Program
 {
-    private enum TestBuiltInParameter { INVALID = -1, ASSEMBLY_CODE = 1, ALL_MODEL_TYPE_COMMENTS = 2, ALL_MODEL_DESCRIPTION = 3, HOST_VOLUME_COMPUTED = 4, UNVERIFIED_LENGTH = 5, NUM_BUILTIN_PARAMETERS = 6 }
+    private enum TestBuiltInParameter
+    {
+        INVALID = -1, ASSEMBLY_CODE = 1, ALL_MODEL_TYPE_COMMENTS, ALL_MODEL_DESCRIPTION, HOST_VOLUME_COMPUTED,
+        UNVERIFIED_LENGTH, NUM_BUILTIN_PARAMETERS, CURVE_ELEM_LENGTH, RBS_PIPE_DIAMETER_PARAM, RBS_PIPE_OUTER_DIAMETER,
+        RBS_PIPE_INNER_DIAM_PARAM, ALL_MODEL_FAMILY_NAME, ALL_MODEL_TYPE_NAME
+    }
     private static int passed;
     [STAThread]
     private static int Main(string[] args)
@@ -266,6 +271,32 @@ internal static class Program
                     && diagnostic.Message.Contains("Geltung", StringComparison.Ordinal)
                     && diagnostic.Message.Contains("nicht bestätigt", StringComparison.Ordinal),
                     "an unmapped BuiltIn was presented as fully validated instead of requiring a model read check");
+            });
+            Test("Native pipe measures require instance length and do not emit policy warnings", () => {
+                foreach (string id in new[] { "CURVE_ELEM_LENGTH", "RBS_PIPE_DIAMETER_PARAM", "RBS_PIPE_OUTER_DIAMETER", "RBS_PIPE_INNER_DIAM_PARAM" }) {
+                    var p = ValidTemplate();
+                    var quantity = p.Mappings[0].Positions[0].Quantity!;
+                    quantity.Unit = "m";
+                    quantity.Source = new() { Kind = ParameterKind.BuiltIn, BuiltInId = id, Name = "Rohrmaß", Spec = "LENGTH", Scope = ParameterScope.Instance };
+                    IReadOnlyList<Diagnostic> Validate() => TemplateValidator.Validate(p, typeof(TestBuiltInParameter));
+                    Check(!Validate().Any(item => item.Code.StartsWith("BUILTIN_", StringComparison.Ordinal)), id + ": instance length was not accepted as a known policy");
+                    quantity.Source.Scope = ParameterScope.Type;
+                    Check(Validate().Any(item => item.Code == "BUILTIN_SOURCE" && item.Severity == DiagnosticSeverity.Error), id + ": type scope accepted");
+                    quantity.Source.Scope = ParameterScope.Instance;
+                    quantity.Source.Spec = "NUMBER";
+                    Check(Validate().Any(item => item.Code == "BUILTIN_SOURCE" && item.Severity == DiagnosticSeverity.Error), id + ": wrong spec accepted");
+                }
+            });
+            Test("Native model family and type names are verified type text", () => {
+                foreach (string id in new[] { "ALL_MODEL_FAMILY_NAME", "ALL_MODEL_TYPE_NAME" }) {
+                    var p = ValidTemplate();
+                    var source = new ParameterSource { Kind = ParameterKind.BuiltIn, BuiltInId = id, Name = "Name", Spec = "TEXT", Scope = ParameterScope.Type };
+                    p.Mappings[0].Conditions.Add(new() { Source = source, Operand = OperandKind.Text, Operator = ConditionOperator.Equal, Text = "Revit" });
+                    IReadOnlyList<Diagnostic> Validate() => TemplateValidator.Validate(p, typeof(TestBuiltInParameter));
+                    Check(!Validate().Any(item => item.Code.StartsWith("BUILTIN_", StringComparison.Ordinal)), id + ": type text was not accepted as a known policy");
+                    source.Scope = ParameterScope.Instance;
+                    Check(Validate().Any(item => item.Code == "BUILTIN_SOURCE" && item.Severity == DiagnosticSeverity.Error), id + ": instance scope accepted");
+                }
             });
             Test("Local NUMBER is not silently replaced by shared INTEGER", () => {
                 var p = ValidTemplate();

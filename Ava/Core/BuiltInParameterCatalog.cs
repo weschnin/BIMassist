@@ -4,7 +4,9 @@ namespace BIMassist.Ava.Core;
 internal static class BuiltInParameterCatalog
 {
     private static readonly string[] FallbackNames =
-        ["ASSEMBLY_CODE", "ALL_MODEL_TYPE_COMMENTS", "ALL_MODEL_DESCRIPTION", "HOST_VOLUME_COMPUTED"];
+        ["ASSEMBLY_CODE", "ALL_MODEL_TYPE_COMMENTS", "ALL_MODEL_DESCRIPTION", "HOST_VOLUME_COMPUTED",
+         "ALL_MODEL_FAMILY_NAME", "ALL_MODEL_TYPE_NAME", "CURVE_ELEM_LENGTH", "RBS_PIPE_DIAMETER_PARAM",
+         "RBS_PIPE_OUTER_DIAMETER", "RBS_PIPE_INNER_DIAM_PARAM"];
 
     internal static readonly string[] Specifications =
         ["TEXT", "YESNO", "NUMBER", "INTEGER", "LENGTH", "AREA", "VOLUME", "ANGLE", "MASS_DENSITY"];
@@ -32,8 +34,11 @@ internal static class BuiltInParameterCatalog
     {
         (spec, scope) = identifier switch
         {
-            "ASSEMBLY_CODE" or "ALL_MODEL_TYPE_COMMENTS" or "ALL_MODEL_DESCRIPTION" => ("TEXT", ParameterScope.Type),
+            "ASSEMBLY_CODE" or "ALL_MODEL_TYPE_COMMENTS" or "ALL_MODEL_DESCRIPTION" or "ALL_MODEL_FAMILY_NAME" or "ALL_MODEL_TYPE_NAME"
+                => ("TEXT", ParameterScope.Type),
             "HOST_VOLUME_COMPUTED" => ("VOLUME", ParameterScope.Instance),
+            "CURVE_ELEM_LENGTH" or "RBS_PIPE_DIAMETER_PARAM" or "RBS_PIPE_OUTER_DIAMETER" or "RBS_PIPE_INNER_DIAM_PARAM"
+                => ("LENGTH", ParameterScope.Instance),
             _ => ("", ParameterScope.Instance)
         };
         return spec.Length > 0;
