@@ -88,23 +88,28 @@ internal static class FileViewerUiTests
             var replacement = run with { RunId = Guid.NewGuid(), TemplateJson = "new snapshot" };
             window.SetRun(replacement);
             Program.Check(ReferenceEquals(currentRun!.GetValue(window), replacement), "SetRun must refresh the snapshot offered to file viewers.");
-            var x31Button = buttons["X31 Viewer"]; var x82Button = buttons["X82 Viewer"];
+            var x31Button = buttons["X31-Format Viewer"]; var x82Button = buttons["X82-Format Viewer"];
             Program.Check(x31Button.IsEnabled && x82Button.IsEnabled && Descendants<DataGrid>(window).Single().SelectedItems.Count == 0, "File viewers must be available without selected rows, even on an empty run.");
-            var modelRow = buttons["Selektieren"].Parent;
-            var fileRow = buttons["X31 exportieren"].Parent;
+            var modelRow = buttons["Zeilen in Revit selektieren"].Parent;
+            var fileRow = buttons["X31 Mengen exportieren"].Parent;
             Program.Check(!ReferenceEquals(modelRow, fileRow)
-                && new[] { "Neu berechnen", "Selektieren", "Isolieren", "Fehlende selektieren", "Fehlende isolieren" }
+                && new[] { "Neu berechnen", "Zeilen in Revit selektieren", "Zeilen in Revit isolieren", "Revit-Auswahl markieren",
+                    "Fehlende Elemente selektieren", "Fehlende Elemente isolieren", "Nicht geprüfte Elemente isolieren" }
                     .All(label => ReferenceEquals(buttons[label].Parent, modelRow))
-                && new[] { "X31 Viewer", "X82 Viewer", "X82 exportieren", "Excel exportieren" }
+                && new[] { "X31-Format Viewer", "X82-Format Viewer", "X82 LV exportieren", "Excel exportieren" }
                     .All(label => ReferenceEquals(buttons[label].Parent, fileRow)),
                 "Model actions must live on the first toolbar row, with the file viewers by the exports on the second.");
             var templateButton = buttons["AVA-Vorlage öffnen"];
-            Program.Check(templateButton.Parent is StackPanel options && options.Children.IndexOf(templateButton) > 0
-                && options.Children[options.Children.IndexOf(templateButton) - 1] is CheckBox scope
-                && Equals(scope.Content, "Nur sichtbare Elemente"), "Template navigation belongs beside the scope checkbox.");
-            Program.Check(buttons.Values.Where(button => button != templateButton)
+            var clear = buttons["Filter zurücksetzen"];
+            var reset = buttons["Isolierung aufheben"];
+            Program.Check(templateButton.Parent is StackPanel options
+                && options.Children.OfType<CheckBox>().SingleOrDefault() is { Content: "Nur sichtbare Elemente" } scope
+                && options.Children.Cast<UIElement>().Skip(options.Children.IndexOf(scope) + 1).SequenceEqual([templateButton, clear, reset]),
+                "Template navigation and both reset actions belong immediately beside the scope checkbox.");
+            Program.Check(!reset.IsEnabled, "Without a Revit isolation-reset callback, the heading action must be disabled.");
+            Program.Check(buttons.Values.Where(button => button != templateButton && button != clear && button != reset)
                 .All(button => ReferenceEquals(button.Parent, modelRow) || ReferenceEquals(button.Parent, fileRow)),
-                "Every action other than heading navigation must be in one of the two toolbar rows.");
+                "Every action other than heading navigation and resets must be in one of the two toolbar rows.");
             foreach (var group in buttons.Values.GroupBy(button => button.Parent))
             {
                 Program.Check(group.Select(button => button.TranslatePoint(new Point(0, 0), layout).Y).Distinct().Count() == 1,

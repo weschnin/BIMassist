@@ -132,44 +132,88 @@ internal static class QuantityRunWindowTests
 
     internal static void MarksCurrentRevitSelection()
     {
-        var run = Run(Record("12") with { FamilyName = "Show" }, Record("00012") with { FamilyName = "Show" },
-            Record("12") with { FamilyName = "Hide" }, Record("9007199254740993") with { FamilyName = "Hide" },
-            Record("7") with { FamilyName = "Show" });
+        var records = new[] { Record("12") with { FamilyName = "Show", TypeName = "A" },
+            Record("00012") with { FamilyName = "Show", TypeName = "A" },
+            Record("12") with { FamilyName = "Hide", TypeName = "C" },
+            Record("9007199254740993") with { FamilyName = "Hide", TypeName = "C" },
+            Record("2") with { FamilyName = "Show", TypeName = "B" },
+            Record("1") with { FamilyName = "Show", TypeName = "A" },
+            Record("3") with { FamilyName = "Show", TypeName = "A", Unit = "" } }
+            .Concat(Enumerable.Range(20, 200).Reverse().Select(id => Record(id.ToString()) with { FamilyName = "Show", TypeName = "A" }));
+        var run = Run(records.ToArray());
         var requests = 0;
         var outbound = 0;
+        var settings = new List<AvaQuantityViewSettings>();
         var window = new AvaQuantityRunWindow(run, [], (_, _) => outbound++, () => { }, () => { }, _ => { }, _ => { },
-            postReadSelection: () => requests++);
+            postReadSelection: () => requests++, postSettings: settings.Add);
         try
         {
+            window.Height = window.MinHeight;
             window.Show();
             var button = Button(window, "Revit-Auswahl markieren");
             var grid = Grid(window);
+            var unit = OpenCellMenu(grid, "Unit");
+            Toggle(unit, "(Leer)");
+            Invoke(unit, "Anwenden");
             var family = OpenCellMenu(grid, "FamilyName");
             Toggle(family, "Hide");
             Invoke(family, "Anwenden");
             Choose(window, "Familie und Typ");
-            grid.SelectedItem = grid.Items[2];
+            Invoke(OpenCellMenu(grid, "Result"), "Absteigend sortieren");
+            var idColumn = grid.Columns.Single(column => Equals(column.Header, "Revit-ElementID"));
+            var leadingMatches = grid.Items.Cast<object>().Where(item => Value(item, "RevitElementId") is "12" or "00012").ToArray();
+            var farAway = grid.Items.Cast<object>().Single(item => Equals(Value(item, "RevitElementId"), "2"));
+            grid.SelectedItem = farAway;
+            grid.ScrollIntoView(farAway, idColumn);
+            grid.UpdateLayout();
+            Check(leadingMatches.All(item => !IsInGridViewport(grid, idColumn, item)), "The first matches must start outside the viewport.");
             Check(button.IsVisible && button.IsEnabled && requests == 0 && outbound == 0,
                 "Selecting rows must not read or write Revit selection without an explicit click.");
             button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Check(requests == 1 && outbound == 0 && grid.SelectedItems.Count == 1,
                 "The explicit click must post only a read request, without modifying table selection before the result.");
-            window.MarkRevitSelection([12, 12, 9007199254740993L, 99]);
+            window.MarkRevitSelection([12, 12, 9007199254740993L, 2, 999]);
+            window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             var selected = grid.SelectedItems.Cast<object>().Select(item => Value(item, "RevitElementId")).ToHashSet();
-            Check(selected.SetEquals(["12", "00012"]) && grid.SelectedItems.Count == 2 && outbound == 0,
-                "The result must replace stale selection with every matching visible row, including duplicate element rows.");
+            Check(selected.SetEquals(["12", "00012", "2", "9007199254740993"]) && grid.SelectedItems.Count == 5 && outbound == 0,
+                "The result must replace stale selection with every matching run row, including duplicates and previously hidden rows.");
+            var ids = GridIds(grid);
+            Check(ids[0] == "1" && ids[1..3].ToHashSet().SetEquals(["12", "00012"]) && ids[3] == "20"
+                && ids[^3..].SequenceEqual(["2", "12", "9007199254740993"])
+                && settings[^1].Sorts.SequenceEqual([new AvaQuantitySortSetting("RevitElementId", false)])
+                && settings[^1].Grouping == "Familie und Typ" && window.GroupingDescriptionCount == 1,
+                "Marking must sort numerically ascending within the preserved grouping and persist the normal ID sort.");
+            Check(IsInGridViewport(grid, idColumn, grid.Items[1]) && !IsInGridViewport(grid, idColumn, farAway),
+                "Marking must scroll to the first match in the displayed group order, not the lowest matched ID.");
             var status = Status(window);
-            Check(status.Text.Contains("2 Tabellenzeile(n) markiert") && status.Text.Contains("2 passende Zeile(n) ausgefiltert")
-                && status.Text.Contains("1 Revit-Element(e) ohne Datensatz"), "The result must distinguish filtered from unmatched IDs.");
-            Button(window, "Filter zurücksetzen").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            var clear = Button(window, "Filter zurücksetzen");
+            Check(status.Text.Contains("5 Tabellenzeile(n) markiert") && status.Text.Contains("Tabellenfilter zurückgesetzt") && status.Text.EndsWith("Familie.")
+                && status.Text.Contains("1 Revit-Element(e) ohne Datensatz") && !ids.Contains("3") && clear.IsEnabled,
+                "The result must disclose removing the conflicting filter and retain compatible filters.");
+            family = OpenCellMenu(grid, "FamilyName");
+            Toggle(family, "Hide");
+            Invoke(family, "Anwenden");
             window.MarkRevitSelection([9007199254740993L]);
-            Check(Equals(Value(grid.SelectedItems[0]!, "RevitElementId"), "9007199254740993"), "64-bit IDs must match without rounding.");
+            Check(grid.SelectedItems.Count == 1 && Equals(Value(grid.SelectedItems[0]!, "RevitElementId"), "9007199254740993")
+                && status.Text.Contains("Tabellenfilter zurückgesetzt"),
+                "A conflicting filter must refresh the visible rows even when the numeric ID sort is already in place.");
+            window.MarkRevitSelection([999]);
+            Check(grid.SelectedItems.Count == 0 && clear.IsEnabled && !GridIds(grid).Contains("3"),
+                "A nonmatching selection clears stale marks but does not clear unrelated filters.");
             window.MarkRevitSelection([]);
             Check(grid.SelectedItems.Count == 0 && status.Text.Contains("Keine Elemente in Revit ausgewählt") && outbound == 0,
                 "An empty Revit selection must clear stale row marks without writing back to Revit.");
         }
         finally { window.Close(); }
         Console.WriteLine("PASS: Revit-selection read button and filtered/grouped multi-row marking (real WPF).");
+    }
+
+    private static bool IsInGridViewport(DataGrid grid, DataGridColumn column, object item)
+    {
+        var content = column.GetCellContent(item);
+        if (content is not { IsVisible: true }) return false;
+        var y = content.TranslatePoint(new Point(0, content.ActualHeight / 2), grid).Y;
+        return y >= 0 && y <= grid.ActualHeight;
     }
 
     private static AvaQuantityRunWindow WithSettings(AvaQuantityRun run, AvaQuantityViewSettings settings,
@@ -329,22 +373,27 @@ internal static class QuantityRunWindowTests
                 && runOptions.Children.OfType<TextBlock>().Any(text => text.Text == "Gruppierung:")
                 && runOptions.Children.OfType<CheckBox>().Single().Content?.ToString() == "Nur sichtbare Elemente",
                 "Grouping and visible-only scope must remain together in the heading options row.");
-            Check(toolbars[0].Children.OfType<Button>().Take(3).Select(button => button.Content?.ToString())
-                .SequenceEqual(["Neu berechnen", "Selektieren", "Isolieren"]),
-                "The calculation/model row must start with recalculation, selection and isolation.");
-            Check(toolbars[0].Children.OfType<Button>().Last().Content?.ToString() == "Filter zurücksetzen"
-                && toolbars[1].Children.OfType<Button>().Select(button => button.Content?.ToString())
+            Check(toolbars[0].Children.OfType<Button>().Select(button => button.Content?.ToString())
+                .SequenceEqual(["Neu berechnen", "Zeilen in Revit selektieren", "Zeilen in Revit isolieren", "Revit-Auswahl markieren",
+                    "Fehlende Elemente selektieren", "Fehlende Elemente isolieren", "Nicht geprüfte Elemente isolieren"]),
+                "The calculation/model row must group recalculation and actions on selected, missing or unreviewed elements.");
+            Check(toolbars[1].Children.OfType<Button>().Select(button => button.Content?.ToString())
                     .SequenceEqual(["Alle Datensätze als geprüft markieren", "Alle Datensätze als geprüft demarkieren",
-                        "X31 exportieren", "X82 exportieren", "Excel exportieren", "X31 Viewer", "X82 Viewer"]),
-                "Model and filter actions stay in the first row; bulk status, exports and viewers are grouped in the second.");
+                        "X31 Mengen exportieren", "X82 LV exportieren", "Excel exportieren", "X31-Format Viewer", "X82-Format Viewer"]),
+                "Bulk status, exports and viewers are grouped in the second row.");
             Check(missing == null, "Initialization must not post missing actions.");
-            Button(window, "Fehlende selektieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            var selectMissing = Button(window, "Fehlende Elemente selektieren");
+            var isolateMissing = Button(window, "Fehlende Elemente isolieren");
+            selectMissing.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Check(missing == false, "Missing select must post false without any row selection.");
-            Button(window, "Fehlende isolieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            isolateMissing.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Check(missing == true, "Missing isolate must post true independently of row selection.");
-            Check(Button(window, "Fehlende selektieren").ToolTip?.ToString()?.Contains("aktiven Ansicht") == true
-                && Button(window, "Fehlende isolieren").ToolTip?.ToString()?.Contains("Kandidaten") == true,
-                "Missing action tooltips must explain candidate scope in the active view.");
+            Check(new[] { selectMissing, isolateMissing }.All(button => button.ToolTip is string help
+                    && help.Contains("aktiven Ansicht") && help.Contains("im aktuellen Lauf nicht enthalten"))
+                && Button(window, "Nicht geprüfte Elemente isolieren").ToolTip is string unreviewedHelp
+                && unreviewedHelp.Contains("aktiven Ansicht") && unreviewedHelp.Contains("im aktuellen Lauf enthalten")
+                && unreviewedHelp.Contains("noch nicht als geprüft markiert"),
+                "Tooltips must distinguish missing elements outside the run from unreviewed ones in the run, both scoped to the active view.");
             Check(((Grid)window.Content).Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<TextBlock>())
                 .Any(text => text.Text.Contains("Kandidaten") && text.Text.Contains("aktiven Ansicht")),
                 "The heading must explain missing candidates within the active view.");
@@ -457,8 +506,8 @@ internal static class QuantityRunWindowTests
             Check(exported.Rows.Select(row => row[idIndex]).SequenceEqual(GridIds(grid)), "Excel must use the filtered view order and rows.");
             Check(window.CurrentRun.Records.SequenceEqual(records), "Filtering must not alter the run used by the source exports.");
             grid.SelectedItem = grid.Items[1];
-            Button(window, "Selektieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Button(window, "Isolieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Button(window, "Zeilen in Revit selektieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Button(window, "Zeilen in Revit isolieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Check(actions.SequenceEqual([("2", false), ("2", true)]), "Selection and isolation must remain distinct explicit actions on selected rows.");
 
             family = OpenCellMenu(grid, "FamilyName");

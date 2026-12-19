@@ -32,7 +32,7 @@ Check(computedSave.Contains("X31ReviewTransactionRecovery.Resolve(", StringCompa
     && computedSave.Contains("!recovery.CanDispose", StringComparison.Ordinal)
     && computedSave.Contains("RetainPendingIsolation(app, transaction", StringComparison.Ordinal),
     "An unconfirmed computed-ID transaction must use terminal recovery and remain retained, never Dispose during unknown status or rollback failure.");
-var isolation = handler.Split("var transaction = new Transaction(document, \"AVA – X31 temporär isolieren\");", StringSplitOptions.None)[1]
+var isolation = handler.Split("var transaction = new Transaction(document,", StringSplitOptions.None)[1]
     .Split("private void SaveComputedElementIds(", StringSplitOptions.None)[0];
 var reset = handler.Split("private bool ClearPreviousTemporaryIsolation(", StringSplitOptions.None)[1]
     .Split("private void RetainPendingIsolation(", StringSplitOptions.None)[0];

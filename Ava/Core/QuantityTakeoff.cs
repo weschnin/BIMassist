@@ -29,11 +29,12 @@ public sealed record TakeoffLine(string LvItemId, decimal Value, string Unit, st
     public Guid? MatchedRuleId { get; init; }
 }
 /// <summary>Only successfully calculated rows are returned, ordered by input element, mapping, then position.
-/// Unmapped counts marked elements without an exact BGK/type rule, not elements whose conditions are false.</summary>
+/// Unmarked and Unmapped count incomplete and unmatched BGK/type identifications, not read errors.</summary>
 public sealed record TakeoffResult(IReadOnlyList<TakeoffLine> Rows, IReadOnlyList<TakeoffIssue> Errors,
     int Examined, int Unmarked, int Unmapped, IReadOnlyList<TakeoffSkip> Skipped)
 {
     public int MatchedElements { get; init; }
+    public int ConditionExcludedElements { get; init; }
     public int SkippedTotal { get; init; }
     public int MeasuredElements => Rows.Select(row => row.ElementId).Distinct(StringComparer.Ordinal).Count();
 }
@@ -52,7 +53,7 @@ public static class QuantityTakeoff
         var rows = new List<TakeoffLine>();
         var errors = new List<TakeoffIssue>();
         var skipped = new List<TakeoffSkip>();
-        int skippedTotal = 0, matchedElements = 0;
+        int skippedTotal = 0, matchedElements = 0, conditionExcludedElements = 0;
         void Skip(TakeoffElement element, string reason)
         {
             skippedTotal++;
@@ -187,11 +188,14 @@ public static class QuantityTakeoff
                 }
             }
             if (rows.Count == rowsBefore && errors.Count == errorsBefore && conditionReasons.Count > 0)
+            {
+                conditionExcludedElements++;
                 Skip(element, $"BGK '{bgk}' / Typ '{type}' zugeordnet, aber keine Bedingung erfüllt. "
                     + string.Join(" | ", conditionReasons.Take(3)));
+            }
         }
         return new(rows.AsReadOnly(), errors.AsReadOnly(), examined, unmarked, unmapped, skipped.AsReadOnly())
-            { MatchedElements = matchedElements, SkippedTotal = skippedTotal };
+            { MatchedElements = matchedElements, SkippedTotal = skippedTotal, ConditionExcludedElements = conditionExcludedElements };
     }
 
     internal static bool MatchesConditionExpression(IReadOnlyList<RuleCondition> conditions, IReadOnlyList<bool> matches)

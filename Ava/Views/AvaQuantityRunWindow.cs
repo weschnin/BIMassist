@@ -76,7 +76,8 @@ internal sealed class AvaQuantityRunWindow : Window
         Action<bool>? postMissing = null, Action<AvaQuantityTable>? postExcel = null,
         Action? openX31Viewer = null, Action? openX82Viewer = null, Action? openTemplate = null,
         Action? postReadSelection = null, Action<IReadOnlyList<string>, bool>? postSetComputed = null,
-        IReadOnlySet<long>? initiallyComputedElementIds = null, Action? postUncomputedIsolation = null)
+        IReadOnlySet<long>? initiallyComputedElementIds = null, Action? postUncomputedIsolation = null,
+        Action? postResetIsolation = null)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
         Resources[typeof(Button)] = FindResource("OutlineButton");
@@ -144,20 +145,34 @@ internal sealed class AvaQuantityRunWindow : Window
         runOptions.Children.Add(visibleOnly);
         if (openTemplate != null)
             runOptions.Children.Add(Button("AVA-Vorlage öffnen", openTemplate));
+        clearFiltersButton = Button("Filter zurücksetzen", ClearFilters);
+        clearFiltersButton.IsEnabled = false;
+        clearFiltersButton.ToolTip = "Setzt alle Tabellenfilter zurück. Gruppierung, Sortierung und Revit-Ansicht bleiben unverändert.";
+        runOptions.Children.Add(clearFiltersButton);
+        var resetIsolation = selectionActionsEnabled ? postResetIsolation : null;
+        var resetIsolationButton = Button("Isolierung aufheben", () => resetIsolation?.Invoke());
+        resetIsolationButton.IsEnabled = resetIsolation != null;
+        resetIsolationButton.ToolTip = "Beendet in der aktiven Revit-Ansicht den Modus zum temporären Ausblenden/Isolieren.";
+        runOptions.Children.Add(resetIsolationButton);
         heading.Children.Add(runOptions);
 
         var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true));
-        var selectButton = Button("Selektieren", () => ApplySelection(false));
-        var isolateButton = Button("Isolieren", () => ApplySelection(true));
+        var selectButton = Button("Zeilen in Revit selektieren", () => ApplySelection(false));
+        selectButton.ToolTip = "Selektiert die Revit-Elemente der ausgewählten Tabellenzeilen.";
+        AutomationProperties.SetName(selectButton, "Ausgewählte Zeilen in Revit selektieren");
+        var isolateButton = Button("Zeilen in Revit isolieren", () => ApplySelection(true));
+        isolateButton.ToolTip = "Isoliert die Revit-Elemente der ausgewählten Tabellenzeilen temporär in der aktiven Ansicht.";
+        AutomationProperties.SetName(isolateButton, "Ausgewählte Zeilen in Revit isolieren");
         var markSelectionButton = Button("Revit-Auswahl markieren", () => postReadSelection?.Invoke());
         markSelectionButton.IsEnabled = selectionActionsEnabled && postReadSelection != null;
-        markSelectionButton.ToolTip = "Markiert alle passenden, nicht ausgefilterten Zeilen. Die Revit-Auswahl und -Ansicht bleiben unverändert.";
-        var x31Button = Button("X31 exportieren", this.postX31);
+        markSelectionButton.ToolTip = "Markiert alle zur Revit-Auswahl passenden Zeilen, sortiert die Revit-ElementID numerisch aufsteigend und springt zur ersten passenden Zeile in der Tabelle. "
+            + "Bei Bedarf werden Tabellenfilter zurückgesetzt. Die Revit-Auswahl und -Ansicht bleiben unverändert.";
+        var x31Button = Button("X31 Mengen exportieren", this.postX31);
         x31Button.ToolTip = "Die X31-Bemerkung enthält die unveränderte Revit-ElementID (maximal neun Ziffern).";
-        var x82Button = Button("X82 exportieren", this.postX82);
+        var x82Button = Button("X82 LV exportieren", this.postX82);
         x82Button.ToolTip = "Ermittelte LV-Positionen und Mengen als X82 ohne eingebettetes Aufmaß exportieren.";
-        var selectMissing = Button("Fehlende selektieren", () => postMissing?.Invoke(false));
-        var isolateMissing = Button("Fehlende isolieren", () => postMissing?.Invoke(true));
+        var selectMissing = Button("Fehlende Elemente selektieren", () => postMissing?.Invoke(false));
+        var isolateMissing = Button("Fehlende Elemente isolieren", () => postMissing?.Invoke(true));
         selectMissing.ToolTip = missingExplanation;
         isolateMissing.ToolTip = missingExplanation;
         selectMissing.IsEnabled = selectionActionsEnabled && postMissing != null;
@@ -167,9 +182,9 @@ internal sealed class AvaQuantityRunWindow : Window
         markComputedButton.IsEnabled = unmarkComputedButton.IsEnabled = this.postSetComputed != null;
         markComputedButton.ToolTip = unmarkComputedButton.ToolTip =
             "Gilt für alle ElementIDs des aktuellen Mengenermittlungslaufs, auch für ausgefilterte Zeilen.";
-        var isolateUncomputedButton = Button("Noch nicht geprüfte Elemente isolieren", () => postUncomputedIsolation?.Invoke());
+        var isolateUncomputedButton = Button("Nicht geprüfte Elemente isolieren", () => postUncomputedIsolation?.Invoke());
         isolateUncomputedButton.IsEnabled = selectionActionsEnabled && postUncomputedIsolation != null;
-        isolateUncomputedButton.ToolTip = "Isoliert physische Modellkandidaten im aktiven Ansichtsbereich, deren ElementID im Projekt noch nicht als geprüft markiert ist.";
+        isolateUncomputedButton.ToolTip = "Isoliert in der aktiven Ansicht Elemente, die im aktuellen Lauf enthalten und noch nicht als geprüft markiert sind (Ansichtsbereich, nicht zwingend sichtbar).";
         toolbar.Children.Add(recalculateButton);
         toolbar.Children.Add(ToolbarDivider());
         toolbar.Children.Add(selectButton);
@@ -179,10 +194,7 @@ internal sealed class AvaQuantityRunWindow : Window
         toolbar.Children.Add(selectMissing);
         toolbar.Children.Add(isolateMissing);
         toolbar.Children.Add(isolateUncomputedButton);
-        clearFiltersButton = Button("Filter zurücksetzen", ClearFilters);
-        clearFiltersButton.IsEnabled = false;
-        toolbar.Children.Add(ToolbarDivider());
-        toolbar.Children.Add(clearFiltersButton);
+
         var files = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         files.Children.Add(markComputedButton);
         files.Children.Add(unmarkComputedButton);
@@ -214,8 +226,8 @@ internal sealed class AvaQuantityRunWindow : Window
         Grid.SetRow(toolbar, 1);
         layout.Children.Add(toolbar);
         files.Children.Add(ToolbarDivider());
-        var x31Viewer = Button("X31 Viewer", () => openX31Viewer?.Invoke());
-        var x82Viewer = Button("X82 Viewer", () => openX82Viewer?.Invoke());
+        var x31Viewer = Button("X31-Format Viewer", () => openX31Viewer?.Invoke());
+        var x82Viewer = Button("X82-Format Viewer", () => openX82Viewer?.Invoke());
         x31Viewer.IsEnabled = openX31Viewer != null;
         x82Viewer.IsEnabled = openX82Viewer != null;
         x31Viewer.ToolTip = "X31-Datei ohne Modellprüfung öffnen; keine Zeilenauswahl erforderlich.";
@@ -773,20 +785,37 @@ internal sealed class AvaQuantityRunWindow : Window
     internal void MarkRevitSelection(IReadOnlyCollection<long> elementIds)
     {
         var ids = elementIds.ToHashSet();
-        var matched = new HashSet<long>();
-        var matchesInRun = 0;
-        foreach (var row in rows)
+        if (ids.Count == 0)
         {
-            if (row.RevitElementIdNumber is not { } id || !ids.Contains(id)) continue;
-            matched.Add(id);
-            matchesInRun++;
+            grid.ReplaceSelectedRows([]);
+            ShowStatus("Keine Elemente in Revit ausgewählt. Die Tabellenmarkierung wurde aufgehoben.");
+            return;
         }
-        var visibleMatches = rowsView.Cast<RunRow>()
-            .Where(row => row.RevitElementIdNumber is { } id && ids.Contains(id)).ToArray();
+
+        var matches = rows.Where(row => row.RevitElementIdNumber is { } id && ids.Contains(id)).ToHashSet();
+        var removedFilters = columnFilters.Where(filter => matches.Any(row => !filter.Value.Contains(FilterValue(row, filter.Key))))
+            .Select(filter => filter.Key).ToArray();
+        foreach (var column in removedFilters) columnFilters.Remove(column);
+
+        var idSort = new SortDescription(nameof(RunRow.RevitElementIdNumber), ListSortDirection.Ascending);
+        if (matches.Count > 0 && !rowsView.SortDescriptions.SequenceEqual([idSort]))
+            ApplySorts([idSort]); // Refreshes the view, including any removed filters.
+        else if (removedFilters.Length > 0)
+            rowsView.Refresh();
+        if (removedFilters.Length > 0)
+        {
+            cellMenu.IsOpen = false;
+            UpdateFilterMarkers();
+            RefreshFinancialTotals();
+        }
+
+        // Grid.Items enumerates the displayed group order, not a global ID order across groups.
+        var visibleMatches = grid.Items.Cast<RunRow>().Where(matches.Contains).ToArray();
         grid.ReplaceSelectedRows(visibleMatches);
-        ShowStatus(ids.Count == 0 ? "Keine Elemente in Revit ausgewählt. Die Tabellenmarkierung wurde aufgehoben."
-            : $"{visibleMatches.Length} Tabellenzeile(n) markiert. {matchesInRun - visibleMatches.Length} passende Zeile(n) ausgefiltert. "
-                + $"{ids.Count - matched.Count} Revit-Element(e) ohne Datensatz.");
+        if (visibleMatches.Length > 0) grid.ScrollIntoView(visibleMatches[0]);
+        var matchedIds = matches.Select(row => row.RevitElementIdNumber).Distinct().Count();
+        ShowStatus($"{visibleMatches.Length} Tabellenzeile(n) markiert. {ids.Count - matchedIds} Revit-Element(e) ohne Datensatz."
+            + (removedFilters.Length == 0 ? "" : $" Tabellenfilter zurückgesetzt, damit alle passenden Zeilen sichtbar sind: {string.Join(", ", removedFilters.Select(column => column.Header))}."));
     }
 
     internal void SetComputedElementIds(IReadOnlyCollection<long> elementIds)
@@ -955,7 +984,7 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private static Button Button(string text, Action click)
     {
-        var button = new Button { Content = text, MinHeight = 30, Margin = new Thickness(0, 0, 4, 0), Padding = new Thickness(5, 2, 5, 2) };
+        var button = new Button { Content = text, MinHeight = 30, Margin = new Thickness(0, 0, 3, 0), Padding = new Thickness(3, 2, 3, 2) };
         button.Click += (_, _) => click();
         return button;
     }

@@ -232,6 +232,72 @@ internal static class ExecuteTests
             Contains("vorhanden, aber leer", notice);
             Equal(0, Transaction.StartCount);
         });
+        Test("empty same-name identification candidates count as unmarked, not as a read failure", f =>
+        {
+            var template = f.Template();
+            template.BgkIdentification = new() { Kind = ParameterKind.ByName, Name = "Projekt-BGK", Spec = "TEXT", Scope = ParameterScope.Instance };
+            f.Instance.Parameters.Add(new("Projekt-BGK", SpecTypeId.String.Text, "001", StorageType.String));
+            var absent = new FamilyInstance { Id = new(101), TypeId = f.Type.Id };
+            var blank = new FamilyInstance { Id = new(102), TypeId = f.Type.Id };
+            blank.Parameters.Add(new("Projekt-BGK", SpecTypeId.String.Text, null, StorageType.String) { Id = new(71) });
+            blank.Parameters.Add(new("Projekt-BGK", SpecTypeId.String.Text, " ", StorageType.String) { Id = new(72) });
+            var unmatched = new FamilyInstance { Id = new(103), TypeId = f.Type.Id };
+            unmatched.Parameters.Add(new("Projekt-BGK", SpecTypeId.String.Text, "999", StorageType.String));
+            f.Document.Elements.AddRange([absent, blank, unmatched]);
+            f.Remember(template);
+
+            Equal(Result.Succeeded, f.Recalculate(false, _ => { }));
+            var run = AvaQuantityRunStorage.LastRun!;
+            Equal("429496", run.Records.Single().RevitElementId);
+            Equal(2m, run.Records.Single().Result);
+            Check(!run.ScopeDescription.Contains("Teilergebnis"), "Skipped identifications turned a successful measurement into a partial result");
+            var diagnostic = TaskDialog.ShownDialogs.Single();
+            Equal("Berechnungsstatistik", diagnostic.MainInstruction);
+            Check(diagnostic.CommandLinks.Count == 0, "Informational identification skips offered an error report");
+            Contains("2 ohne vollständige BGK-/Typkennzeichnung", f.Message);
+            Contains("1 ohne passende BGK-/Typzuordnung", f.Message);
+            Contains("Ohne vollständige BGK-/Typkennzeichnung: 2", diagnostic.ExpandedContent);
+            Contains("Ohne passende BGK-/Typzuordnung: 1", diagnostic.ExpandedContent);
+            Contains("HasValue=false", diagnostic.ExpandedContent);
+            Contains("vorhanden, aber leer", diagnostic.ExpandedContent);
+            Equal(0, BIMassist.Ava.Views.ParameterChoiceWindow.Shown);
+        });
+        foreach (var otherValue in new[] { "999", null })
+        Test("a populated same-name BGK is not silently selected over a conflicting or unset candidate: " + otherValue, f =>
+        {
+            var template = f.Template();
+            template.BgkIdentification = new() { Kind = ParameterKind.ByName, Name = "Projekt-BGK", Spec = "TEXT", Scope = ParameterScope.Instance };
+            f.Instance.Parameters.Add(new("Projekt-BGK", SpecTypeId.String.Text, "001", StorageType.String));
+            var ambiguous = new FamilyInstance { Id = new(101), TypeId = f.Type.Id };
+            ambiguous.Parameters.Add(new("Projekt-BGK", SpecTypeId.String.Text, "001", StorageType.String) { Id = new(71) });
+            ambiguous.Parameters.Add(new("Projekt-BGK", SpecTypeId.String.Text, otherValue, StorageType.String) { Id = new(72) });
+            f.Document.Elements.Add(ambiguous);
+
+            // Without a choice callback the real reader cannot resolve the conflicting values.
+            var result = QuantityTakeoff.Calculate(template, RevitQuantityReader.Elements(f.Document, template));
+            Equal("429496", result.Rows.Single().ElementId);
+            Equal("101", result.Errors.Single().ElementId);
+            Contains(otherValue == null ? "nicht zuverlässig verglichen" : "unterschiedliche Werte", result.Errors.Single().Message);
+            Equal(0, result.Unmarked);
+            Equal(0, result.Unmapped);
+        });
+        Test("an unbound shared BGK counts as unmarked even if a different GUID supplies the same name", f =>
+        {
+            var template = f.Template();
+            var (source, bgk) = AddShared(template, f.Instance, "Projekt-BGK", "TEXT", SpecTypeId.String.Text, StorageType.String);
+            template.BgkIdentification = source;
+            bgk.ReplaceValue("001");
+            var unbound = new FamilyInstance { Id = new(101), TypeId = f.Type.Id };
+            unbound.Parameters.Add(new("Projekt-BGK", SpecTypeId.String.Text, "001", StorageType.String, Guid.NewGuid()));
+            f.Document.Elements.Add(unbound);
+
+            var result = QuantityTakeoff.Calculate(template, RevitQuantityReader.Elements(f.Document, template));
+            Equal("429496", result.Rows.Single().ElementId);
+            Equal(0, result.Errors.Count);
+            Equal(1, result.Unmarked);
+            Equal(0, result.Unmapped);
+            Contains("Parameter im gewählten Geltungsbereich nicht vorhanden", result.Skipped.Single().Message);
+        });
         Test("successful diagnostics reconcile distinct elements versus rows and disclose capped skips", f =>
         {
             var template = f.Template();
@@ -253,6 +319,7 @@ internal static class ExecuteTests
             Contains("Ermittelte Mengenzeilen: 2", notice);
             Contains("Elemente ohne Mengenzeile: 102", notice);
             Contains("Ohne vollständige BGK-/Typkennzeichnung: 101", notice);
+            Contains("Ohne erfüllte Bedingung: 1", notice);
             Contains("Diagnosedetails: 100 von 102", notice);
             Contains("2 weitere Elemente ohne Mengenzeile nicht angezeigt", notice);
             Contains("Ein Element kann mehrere Mengenzeilen erzeugen", notice);
@@ -929,6 +996,30 @@ internal static class ExecuteTests
             Contains("Elemente außerhalb des Zuschneidebereichs können dennoch enthalten sein", details);
             Contains("keine pixelgenaue Sichtbarkeits- oder Verdeckungsprüfung", details);
             Equal(0, CommonDialog.Shown.Count);
+        });
+        Test("a recalculation containing only missing and unmatched marks reports neutral statistics and preserves the previous run", f =>
+        {
+            f.Remember(f.Template());
+            Equal(Result.Succeeded, f.Execute());
+            var previous = AvaQuantityRunStorage.LastRun;
+            f.Type.BuiltIns[BuiltInParameter.ASSEMBLY_CODE].ReplaceValue("999");
+            f.Document.Elements.Add(new FamilyInstance { Id = new(101) });
+
+            Equal(Result.Cancelled, f.Recalculate(false, _ => throw new Exception("A zero-row run was presented")));
+            Equal(previous, AvaQuantityRunStorage.LastRun);
+            Equal(1, AvaQuantityRunStorage.SaveCount);
+            Equal(1, Transaction.StartCount);
+            var diagnostic = TaskDialog.ShownDialogs.Single();
+            Equal("Keine Mengen ermittelt", diagnostic.MainInstruction);
+            Equal(0, diagnostic.CommandLinks.Count);
+            foreach (var summary in new[] { diagnostic.MainContent, f.Message })
+            {
+                Contains("Keine Mengen ermittelt", summary);
+                Contains("1 ohne vollständige BGK-/Typkennzeichnung", summary);
+                Contains("1 ohne passende BGK-/Typzuordnung", summary);
+                Contains("Lauf bleibt unverändert", summary);
+                Check(!summary.Contains("Fehler") && !summary.Contains("abgebrochen"), "No-result statistics were reported as an error or cancellation");
+            }
         });
         Test("missing and unmatched marks are counted independently; types and annotations excluded", f =>
         {

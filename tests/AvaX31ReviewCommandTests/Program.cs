@@ -197,25 +197,25 @@ internal static class Program
             Check(runWindow.GroupingDescriptionCount == 0, "Selecting no grouping must remove the local grouping view.");
             grouping.SelectedIndex = 1;
             Check(runWindow.GroupingDescriptionCount == 1, "Selecting a saved grouping parameter must regroup locally.");
-            Check(runButtons["Selektieren"].IsEnabled && runButtons["Isolieren"].IsEnabled,
+            Check(runButtons["Zeilen in Revit selektieren"].IsEnabled && runButtons["Zeilen in Revit isolieren"].IsEnabled,
                 "Select and Isolate must remain available when recalculation and exports are not yet connected.");
-            Check(!runButtons["Neu berechnen"].IsEnabled && runButtons["X31 exportieren"].IsEnabled
-                && runButtons["X82 exportieren"].IsEnabled,
+            Check(!runButtons["Neu berechnen"].IsEnabled && runButtons["X31 Mengen exportieren"].IsEnabled
+                && runButtons["X82 LV exportieren"].IsEnabled,
                 "Implemented exports must be available while unimplemented recalculation stays disabled.");
             runGrid.SelectedItem = runGrid.Items[0];
-            runButtons["Selektieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            runButtons["Zeilen in Revit selektieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(requestedIds?.SequenceEqual(["12"]) == true && requestedIsolation == false,
                 "Select must post only the selected row's Revit IDs without isolation.");
-            runButtons["Isolieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            runButtons["Zeilen in Revit isolieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(requestedIds?.SequenceEqual(["12"]) == true && requestedIsolation == true,
                 "Isolate must be a separate action using the selected row's Revit IDs.");
             runWindow.Show();
             runWindow.UpdateLayout();
             Check(QuantityRunWindowTests.Toolbars(runWindow).OrderBy(Grid.GetRow).ElementAt(1).Children.OfType<ComboBox>().Count() == 0,
                 "The X31 export toolbar must not offer an identity choice, even with default legacy settings.");
-            runButtons["X31 exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            runButtons["X31 Mengen exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(requestedX31, "X31 must post through its independent callback without an identity argument.");
-            runButtons["X82 exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            runButtons["X82 LV exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(requestedX82, "X82 export must post through its independent callback.");
         }
         finally { runWindow.Close(); }

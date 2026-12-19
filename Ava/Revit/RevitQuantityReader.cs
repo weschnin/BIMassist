@@ -9,6 +9,7 @@ public static class RevitQuantityReader
 {
     private const int MaxCandidateDiagnostics = 6;
     private const int MaxCandidateDiagnosticLength = 220;
+    private const string UnsetTextState = "Parameter vorhanden, aber ohne Wert (HasValue=false)";
 
     private sealed record CandidateIdentityInfo(string Key, string Description);
 
@@ -352,9 +353,10 @@ public static class RevitQuantityReader
                 var candidate = nameCandidates[index];
                 try
                 {
-                    var value = ReadParameterValue(document, candidate.Parameter, source, unit);
+                    var value = ReadParameterValue(document, candidate.Parameter, source, unit, allowMissingText);
                     var option = new AvaParameterCandidate(candidate.Identity,
-                        BoundCandidateDiagnostic(candidate.Description + "; Auswahlwert: " + FormatCandidateValue(value, unit)), value);
+                        BoundCandidateDiagnostic(candidate.Description + "; " + (value.TextState.Length > 0
+                            ? value.TextState : "Auswahlwert: " + FormatCandidateValue(value, unit))), value);
                     options.Add(option);
                     candidateDiagnostics.Add(option.Description);
                 }
@@ -363,8 +365,17 @@ public static class RevitQuantityReader
                     candidateDiagnostics.Add(DescribeCandidateReadFailure(candidate.Parameter, candidate.Description, ex));
                 }
             }
+            // Correctly typed identification candidates that are all unset/blank cannot supply a mark.
+            // Do not turn unreadable candidates or conflicting populated values into statistics.
+            if (allowMissingText && source.Spec == "TEXT" && options.Count == nameCandidates.Count
+                && options.All(option => string.IsNullOrWhiteSpace(option.Value.Text)))
+            {
+                var states = options.Select(option => option.Value.TextState.Length > 0
+                    ? option.Value.TextState : "vorhanden, aber leer").Distinct(StringComparer.Ordinal);
+                return new(Text: "") { TextState = "Mehrere gleichnamige Parameter: " + string.Join(" / ", states) };
+            }
             var candidateSummary = FormatCandidateDiagnostics(candidateDiagnostics);
-            if (options.Count != nameCandidates.Count)
+            if (options.Count != nameCandidates.Count || (source.Spec == "TEXT" && options.Any(option => option.Value.Text == null)))
                 throw Invalid(source, "Mehrere gleichnamige Parameter konnten nicht zuverlässig verglichen werden; mindestens ein Kandidat ist nicht lesbar. "
                     + "Treffer: " + candidateSummary);
             if (options.All(option => option.Value == options[0].Value))
@@ -416,7 +427,7 @@ public static class RevitQuantityReader
         if (!parameter.HasValue)
         {
             if (allowMissingText && source.Spec == "TEXT")
-                return new(Text: "") { TextState = "Parameter vorhanden, aber ohne Wert (HasValue=false)" };
+                return new(Text: "") { TextState = UnsetTextState };
             throw MissingSource(document, instance, source, unit, true);
         }
         return ReadParameterValue(document, parameter, source, unit);
@@ -466,7 +477,8 @@ public static class RevitQuantityReader
             && (actual.Equals(SpecTypeId.PipeSize) || actual.Equals(SpecTypeId.PipeDimension)));
     }
 
-    private static TakeoffValue ReadParameterValue(Document document, Parameter parameter, ParameterSource source, string unit)
+    private static TakeoffValue ReadParameterValue(Document document, Parameter parameter, ParameterSource source, string unit,
+        bool allowMissingText = false)
     {
         var expected = source.Spec switch
         {
@@ -481,7 +493,11 @@ public static class RevitQuantityReader
         if (source.Spec == "TEXT")
         {
             if (unit.Length != 0 || parameter.StorageType != StorageType.String) throw Invalid(source, "TEXT erwartet eine Zeichenfolge ohne Einheit.");
-            if (!parameter.HasValue) throw Invalid(source, "Parameter enthält keinen Wert.");
+            if (!parameter.HasValue)
+            {
+                if (allowMissingText) return new() { TextState = UnsetTextState };
+                throw Invalid(source, "Parameter enthält keinen Wert.");
+            }
             return new(Text: parameter.AsString() ?? "");
         }
         if (source.Spec == "YESNO")

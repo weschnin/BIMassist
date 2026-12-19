@@ -76,7 +76,7 @@ internal static class Program
             postMissing: isolate => actions.Add($"missing:{isolate}"), postExcel: table => actions.Add($"excel:{table.Rows.Count}"),
             openX31Viewer: () => actions.Add("viewer:X31"), openX82Viewer: () => actions.Add("viewer:X82"),
             openTemplate: () => actions.Add("template"), postReadSelection: () => actions.Add("read-selection"),
-            postUncomputedIsolation: () => actions.Add("uncomputed"));
+            postUncomputedIsolation: () => actions.Add("uncomputed"), postResetIsolation: () => actions.Add("reset-isolation"));
         var previousTheme = BIMassist.UI.Services.ThemeService.Current;
         try
         {
@@ -97,7 +97,7 @@ internal static class Program
                     Equals(button.Background, Brushes.Transparent)), "Enabled quantity actions must not use a filled accent background.");
                 Check(toolbarButtons.Where(button => !button.IsEnabled).All(button =>
                     Equals(button.Foreground, window.FindResource("Brush.TextPrimary"))), "Disabled actions must retain readable foreground on the neutral disabled surface.");
-                Check(toolbarButtons.Where(button => !Equals(button.Content, "AVA-Vorlage öffnen"))
+                Check(toolbarButtons.Where(button => button.Parent is StackPanel parent && ReferenceEquals(parent.Parent, layout))
                     .Select(button => button.TranslatePoint(new Point(), layout).Y).Distinct().Count() == 2,
                     "Toolbar actions below the heading must occupy exactly two rows at minimum width.");
                 foreach (var button in toolbarButtons)
@@ -114,17 +114,36 @@ internal static class Program
             var buttons = toolbarButtons.ToDictionary(button => (string)button.Content);
             var scope = Descendants(window).OfType<CheckBox>().Single(box => Equals(box.Content, "Nur sichtbare Elemente"));
             var options = (StackPanel)scope.Parent;
-            Check(options.Children[options.Children.IndexOf(scope) + 1] == buttons["AVA-Vorlage öffnen"],
-                "Template button must be immediately to the right of the visible-only option.");
-            string[] firstActions = ["X31 Viewer", "X82 Viewer", "AVA-Vorlage öffnen", "X31 exportieren", "X82 exportieren", "Excel exportieren",
-                "Neu berechnen", "Revit-Auswahl markieren", "Fehlende selektieren", "Fehlende isolieren", "Noch nicht geprüfte Elemente isolieren"];
+            Check(options.Children.Cast<UIElement>().Skip(options.Children.IndexOf(scope) + 1)
+                    .SequenceEqual([buttons["AVA-Vorlage öffnen"], buttons["Filter zurücksetzen"], buttons["Isolierung aufheben"]]),
+                "Template, table-filter reset and view-isolation reset must be adjacent, in that order, after the scope checkbox.");
+            var clear = buttons["Filter zurücksetzen"];
+            var reset = buttons["Isolierung aufheben"];
+            Check(actions.Count == 0 && !clear.IsEnabled && reset.IsEnabled,
+                "Only a click posts an action; isolation reset is available even without table filters or selected rows.");
+            Check(reset.ToolTip is string resetHelp && resetHelp.Contains("aktiven Revit-Ansicht") && resetHelp.Contains("temporär")
+                && buttons["Revit-Auswahl markieren"].ToolTip is string markHelp
+                && markHelp.Contains("Tabellenfilter zurückgesetzt") && markHelp.Contains("Revit-Auswahl und -Ansicht bleiben unverändert"),
+                "Tooltips must distinguish a Revit isolation reset from the table-only marking and filter changes.");
+            string[] firstActions = ["X31-Format Viewer", "X82-Format Viewer", "AVA-Vorlage öffnen", "Isolierung aufheben", "X31 Mengen exportieren", "X82 LV exportieren", "Excel exportieren",
+                "Neu berechnen", "Revit-Auswahl markieren", "Fehlende Elemente selektieren", "Fehlende Elemente isolieren", "Nicht geprüfte Elemente isolieren"];
             foreach (var caption in firstActions) buttons[caption].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var grid = Descendants(window).OfType<DataGrid>().Single();
             grid.SelectedItem = grid.Items[0];
-            foreach (var caption in new[] { "Selektieren", "Isolieren" }) buttons[caption].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(actions.SequenceEqual(new[] { "viewer:X31", "viewer:X82", "template", "export:X31", "export:X82", "excel:3",
+            foreach (var caption in new[] { "Zeilen in Revit selektieren", "Zeilen in Revit isolieren" })
+                buttons[caption].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(actions.SequenceEqual(new[] { "viewer:X31", "viewer:X82", "template", "reset-isolation", "export:X31", "export:X82", "excel:3",
                 "calculate:False", "read-selection", "missing:False", "missing:True", "uncomputed", "model:1:False", "model:1:True" }),
                 "Calculation, model, export and viewer buttons must each invoke their own action once.");
+            typeof(AvaQuantityRunWindow).GetMethod("SetColumnFilter", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(window, [grid.Columns.Single(column => Equals(column.Header, "OZ")), new HashSet<object> { "1" }]);
+            actions.Clear();
+            reset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(grid.Items.Count == 1 && clear.IsEnabled && actions.SequenceEqual(["reset-isolation"]),
+                "Isolation reset must only post to Revit and must not clear table filters.");
+            clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(grid.Items.Count == 3 && !clear.IsEnabled && actions.SequenceEqual(["reset-isolation"]),
+                "Table-filter reset must restore rows without posting a Revit action.");
         }
         finally { window.Close(); BIMassist.UI.Services.ThemeService.SetTheme(previousTheme); Pump(); }
     }

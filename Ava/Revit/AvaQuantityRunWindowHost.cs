@@ -79,7 +79,8 @@ internal static class AvaQuantityRunWindowHost
                 openTemplate: () => Post(handler.SetTemplateRequest),
                 postSetComputed: (ids, isComputed) => Post(() => handler.SetComputedRequest(ids, isComputed)),
                 initiallyComputedElementIds: computedIds,
-                postUncomputedIsolation: () => Post(handler.SetUncomputedIsolationRequest));
+                postUncomputedIsolation: () => Post(handler.SetUncomputedIsolationRequest),
+                postResetIsolation: () => Post(handler.SetResetIsolationRequest));
             fileViewers = new AvaFileViewerSession(window, window.ShowStatus,
                 templateSnapshot: () => window.CurrentRun.TemplateJson);
             handler.RunWindow = window;

@@ -122,8 +122,9 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                     ShowCalculationError(application, "Mengenermittlung abgebrochen", errorSummary, context, result, fullSkips, issues);
                     return Result.Failed;
                 }
-                var summary = $"Keine Mengen ermittelt. {result.Examined} Bauteil(e) geprüft. Prüfen Sie BGK-/Typkennzeichnung, Zuordnung und Bedingungen.";
-                ShowDiagnostic(DialogTitle, "Keine Mengen ermittelt", summary, context + "\n" + SkipDiagnostics(result));
+                message = "Keine Mengen ermittelt. Ein vorhandener Lauf bleibt unverändert."
+                    + (result.SkippedTotal > 0 ? " " + ExclusionStatistics(result) : $" {result.Examined} Bauteil(e) geprüft.");
+                ShowDiagnostic(DialogTitle, "Keine Mengen ermittelt", message, context + "\n" + SkipDiagnostics(result));
                 // Revit would undo the ribbon command's committed defaults if it returned Cancelled.
                 // A condition evaluating to the newly stored false/zero can legitimately emit no rows.
                 return defaults.InitializedAny ? Result.Succeeded : Result.Cancelled;
@@ -150,16 +151,19 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             {
                 var summary = $"{result.Rows.Count} gültige {(result.Rows.Count == 1 ? "Mengenzeile" : "Mengenzeilen")} angezeigt und gespeichert. "
                     + IssueSummary(issues);
+                if (result.SkippedTotal > 0)
+                    message = $"Teilergebnis: {result.Rows.Count} Mengenzeile(n), {issues.Count} Fehler. " + ExclusionStatistics(result);
                 ShowCalculationError(application, "Mengenermittlung – Teilergebnis", summary, context, result, fullSkips, issues);
             }
-            else if (warnings.Count > 0 || result.Skipped.Count > 0)
+            else if (warnings.Count > 0 || result.SkippedTotal > 0)
             {
-                var summary = "Berechnung abgeschlossen";
+                message = $"{result.Rows.Count} {(result.Rows.Count == 1 ? "Mengenzeile ermittelt" : "Mengenzeilen ermittelt")}.";
                 if (result.SkippedTotal > 0)
-                    summary += $": {result.SkippedTotal} Element(e) ohne Mengenzeile. Prüfen Sie BGK-/Typkennzeichnung, Zuordnung oder Bedingungen.";
+                    message += " " + ExclusionStatistics(result);
                 if (warnings.Count > 0)
-                    summary += $" {warnings.Count} Vorlagenhinweis(e); Vorlage prüfen.";
-                ShowDiagnostic("AVA – Mengenermittlung Hinweise", "Berechnung mit Hinweisen", summary, context + "\n" + SkipDiagnostics(result));
+                    message += $" {warnings.Count} Vorlagenhinweis(e); Vorlage prüfen.";
+                ShowDiagnostic(DialogTitle, warnings.Count > 0 ? "Berechnung mit Vorlagenhinweisen" : "Berechnungsstatistik",
+                    message, context + "\n" + SkipDiagnostics(result));
             }
             return Result.Succeeded;
         }
@@ -371,7 +375,12 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         + "\nElemente ohne Mengenzeile: " + (result.Examined - result.MeasuredElements)
         + "\nOhne vollständige BGK-/Typkennzeichnung: " + result.Unmarked
         + "\nOhne passende BGK-/Typzuordnung: " + result.Unmapped
+        + "\nOhne erfüllte Bedingung: " + result.ConditionExcludedElements
         + "\nEin Element kann mehrere Mengenzeilen erzeugen (mehrere Regeln/LV-Positionen); Mengenzeilen sind keine Elementanzahl.";
+
+    private static string ExclusionStatistics(TakeoffResult result) =>
+        $"BGK-Statistik: {result.Unmarked} ohne vollständige BGK-/Typkennzeichnung, {result.Unmapped} ohne passende BGK-/Typzuordnung."
+        + (result.ConditionExcludedElements > 0 ? $" {result.ConditionExcludedElements} ohne erfüllte Bedingung." : "");
 
     private static string SkipDiagnostics(TakeoffResult result) =>
         "Elemente ohne Mengenzeile – Diagnosedetails: " + result.Skipped.Count + " von " + result.SkippedTotal

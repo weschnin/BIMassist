@@ -89,7 +89,7 @@ internal static class AvaTemplateWindowHost
     {
         private const string DialogTitle = "AVA – Mengenermittlung";
         private const string InactiveProject = "Das ursprüngliche Revit-Projekt ist nicht aktiv. Öffnen Sie den Vorlageneditor im gewünschten Projekt erneut.";
-        private const string MissingOwner = "Das ursprüngliche Mengenfenster ist geschlossen. Öffnen Sie den Vorlageneditor über das Ribbon erneut.";
+        private const string MissingOwner = "Das ursprüngliche Mengenfenster wurde geschlossen. Klicken Sie erneut auf „Zur Mengenermittlung“.";
         private AvaTemplateWindow? window;
         private Origin? origin;
         private Document? activeBgkTarget;
@@ -143,11 +143,10 @@ internal static class AvaTemplateWindowHost
                 || externalEvent is not { } signal || origin is not { } target) return;
             bool followsActive = bgk is BgkRevitRequest.Assign or BgkRevitRequest.Clear;
             if (followsActive ? activeBgkTarget == null : target.Document == null) return;
+            // A new click after the old quantity window closed may reopen it in the same project.
+            // Do not change the editor binding or transfer a request queued while that window was live.
             if (bgk == null && !target.HasLiveQuantityOwner)
-            {
-                editor.ShowStatus(MissingOwner);
-                return;
-            }
+                target = target with { QuantityOwner = null };
 
             pending = new Request(target, bgk, followsActive ? activeBgkTarget : null);
             void Status(string message)

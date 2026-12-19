@@ -114,13 +114,37 @@ Check(request.DisposeCalls == 1 && editor.PostTakeoffNavigation == null && AvaQu
 
 BgkTransferBoundaryTests.Run(app);
 
+// The Revit-owned editor stays open independently of the quantity window it was opened from.
+app.ActiveUIDocument = new(new Document(7));
+var closingOwner = new AvaQuantityRunWindow();
+editor = OpenEditor(closingOwner);
+request = ExternalEvent.LastCreated!;
+closingOwner.IsVisible = false;
+var opensBeforeRetry = AvaQuantityTakeoffCommand.OpenCalls;
+Post(editor);
+Check(request.RaiseCalls == 1 && editor.IsVisible && editor.ClosePrompts == 0,
+    "A fresh click after closing the old quantity window must reach Revit without reopening the editor from the ribbon.");
+app.ActiveUIDocument = new(new Document(8));
+request.Dispatch(app);
+Check(editor.IsVisible && editor.ClosePrompts == 0 && editor.Status?.Contains("nicht aktiv") == true
+    && AvaQuantityTakeoffCommand.OpenCalls == opensBeforeRetry,
+    "A new click without a live quantity window must still reject a different project.");
+app.ActiveUIDocument = new(new Document(7)); // Distinct wrapper for the same project.
+Post(editor);
+request.Dispatch(app);
+editor.Dispatcher.Drain();
+Check(!editor.IsVisible && editor.ClosePrompts == 1 && request.DisposeCalls == 1
+    && AvaQuantityTakeoffCommand.OpenCalls == opensBeforeRetry + 1,
+    "A new click must open Mengenermittlung in the same project even after the old quantity window closed.");
+Console.WriteLine("PASS AVA return navigation after the originating quantity window closes");
+
 editor = OpenEditor();
 request = ExternalEvent.LastCreated!;
 Post(editor);
 AvaTemplateWindowHost.CloseForShutdown();
 request.Dispatch(app);
 Check(!editor.IsVisible && editor.IsStopping && editor.ClosePrompts == 0 && request.DisposeCalls == 1
-    && AvaQuantityTakeoffCommand.OpenCalls == 1 && AvaTemplateCommand.Open(app) == Result.Cancelled,
+    && AvaQuantityTakeoffCommand.OpenCalls == opensBeforeRetry + 1 && AvaTemplateCommand.Open(app) == Result.Cancelled,
     "App shutdown must close silently, dispose, and reject pending callbacks and new openings.");
 
 AvaTemplateWindow OpenEditor(AvaQuantityRunWindow? origin = null)
@@ -222,7 +246,7 @@ if (!reviewCommand.Contains("TransactionStatus.Pending", StringComparison.Ordina
     || !reviewCommand.Contains("transaction.GetStatus, transaction.RollBack", StringComparison.Ordinal)
     || !reviewCommand.Contains("X31ReviewTransactionRecovery.Resolve(", StringComparison.Ordinal))
     throw new Exception("Pending Revit failure handling cannot be reported as a final failure; failed isolation must roll back explicitly.");
-int transactionCreate = reviewCommand.IndexOf("var transaction = new Transaction(document, \"AVA – X31 temporär isolieren\")", StringComparison.Ordinal);
+int transactionCreate = reviewCommand.IndexOf("var transaction = new Transaction(document,", StringComparison.Ordinal);
 int pendingTransactionEnd = transactionCreate >= 0
     ? reviewCommand.IndexOf("private bool ClearPreviousTemporaryIsolation", transactionCreate, StringComparison.Ordinal)
     : -1;

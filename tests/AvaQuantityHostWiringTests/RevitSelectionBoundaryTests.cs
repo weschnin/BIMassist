@@ -45,10 +45,18 @@ internal static class RevitSelectionBoundaryTests
                             new AvaQuantityRecord(Guid.NewGuid(), "", "a", "01", "X", "St", id, "", "", "", "", "", "", 1)).ToArray() };
                         AvaComputedElementStorage.Reset();
                     }
+                    else if (action.StartsWith("uncomputed", StringComparison.Ordinal) || action.StartsWith("missing-", StringComparison.Ordinal))
+                    {
+                        var uncheckedId = action.Contains("pending", StringComparison.Ordinal) ? "9007199254740993" : "43";
+                        run = run with { Records = new[] { "42", uncheckedId, uncheckedId }.Select(id =>
+                            new AvaQuantityRecord(Guid.NewGuid(), "", "a", "01", "X", "St", id, "", "", "", "", "", "", 1)).ToArray() };
+                        AvaComputedElementStorage.Reset();
+                    }
                     handler.UpdateRun(run);
                     handler.RunWindow = window;
                     var pending = action.StartsWith("uncomputed-pending", StringComparison.Ordinal) || action.StartsWith("computed-pending", StringComparison.Ordinal);
-                    Transaction.DeferCommit = pending;
+                    var pendingReset = action.StartsWith("reset-pending", StringComparison.Ordinal);
+                    Transaction.DeferCommit = pending || pendingReset;
                     if (pending) view.UncomputedId = 9007199254740993L;
                     if (action == "read")
                     {
@@ -67,6 +75,25 @@ internal static class RevitSelectionBoundaryTests
                         if (action == "uncomputed-rejected") view.RejectIsolation = true;
                         handler.SetUncomputedIsolationRequest();
                     }
+                    else if (action.StartsWith("missing-", StringComparison.Ordinal))
+                    {
+                        if (action == "missing-select-inactive") view.TemporaryActive = false;
+                        if (action == "missing-select-pending") Transaction.DeferRollback = true;
+                        handler.SetMissingRequest(action == "missing-isolate");
+                    }
+                    else if (action.StartsWith("statistics-", StringComparison.Ordinal))
+                    {
+                        AvaQuantityTakeoffCommand.ZeroRows = action == "statistics-empty";
+                        handler.SetRecalculateRequest(false);
+                    }
+                    else if (action.StartsWith("reset", StringComparison.Ordinal))
+                    {
+                        if (action == "reset-inactive") view.TemporaryActive = false;
+                        var reset = handler.GetType().GetMethod("SetResetIsolationRequest");
+                        if (reset == null) throw new Exception("No queued standalone temporary-isolation reset");
+                        reset.Invoke(handler, null);
+                        if (view.Resets != 0 || Transaction.Commits != 0) throw new Exception("Reset ran outside Execute");
+                    }
                     else if (computed)
                     {
                         var request = handler.GetType().GetMethod("SetComputedRequest", [typeof(IEnumerable<string>), typeof(bool)]);
@@ -84,7 +111,23 @@ internal static class RevitSelectionBoundaryTests
                     app.InCallback = true;
                     handler.Execute(app);
                     handler.Execute(app); // Consumed or cancelled requests may not run a second time.
-                    if (pending && computed)
+                    if (action == "missing-select-pending")
+                    {
+                        app.RaiseIdling();
+                        if (selection.Writes != 0 || Transaction.Disposals != 0 || window.Status.Contains("selektiert", StringComparison.Ordinal))
+                            throw new Exception("A Pending view rollback must not update selection, report success or dispose early.");
+                        Transaction.CompleteCommit(TransactionStatus.RolledBack);
+                        app.RaiseIdling();
+                    }
+                    else if (pendingReset)
+                    {
+                        app.RaiseIdling();
+                        if (selection.Writes != 0 || Transaction.Disposals != 0 || window.Status.Contains("ist ausgeschaltet", StringComparison.Ordinal))
+                            throw new Exception("A Pending reset must not change selection, report success or dispose early.");
+                        Transaction.CompleteCommit(action == "reset-pending-rollback" ? TransactionStatus.RolledBack : TransactionStatus.Committed);
+                        app.RaiseIdling();
+                    }
+                    else if (pending && computed)
                     {
                         app.RaiseIdling();
                         if (window.Marked.Length != 0 || Transaction.Disposals != 0)
@@ -174,7 +217,48 @@ internal static class RevitSelectionBoundaryTests
         var uncomputed = Exercise("uncomputed");
         Check(((long[])uncomputed[2]).SequenceEqual([43L]) && (int)uncomputed[3] == 1
             && (int)uncomputed[4] == 1 && (int)uncomputed[5] == 1,
-            "Uncomputed isolation must reset, collect and isolate the computed-ID complement in one transaction.");
+            "Uncomputed isolation must include only run IDs without a review marker, never the missing ID 44.");
+        var missingRows = Exercise("missing-isolate");
+        Check(((long[])missingRows[2]).SequenceEqual([44L]) && (int)missingRows[3] == 1
+            && (int)missingRows[4] == 1 && (int)missingRows[5] == 1,
+            "Missing isolation must include only candidates absent from the run, even after prior temporary isolation.");
+        var selectMissing = Exercise("missing-select");
+        Check(((long[])selectMissing[2]).SequenceEqual((long[])missingRows[2]) && (int)selectMissing[1] == 1
+            && (int)selectMissing[3] == 1 && (int)selectMissing[4] == 0 && (int)selectMissing[5] == 0
+            && (bool)selectMissing[9] && (int)selectMissing[10] == 1,
+            "Missing selection must find the same absent IDs as isolation while rolling back the temporary-view change before selecting.");
+        var selectRegular = Exercise("missing-select-inactive");
+        Check(((long[])selectRegular[2]).SequenceEqual([44L]) && (int)selectRegular[1] == 1 && (int)selectRegular[3] == 0
+            && (int)selectRegular[5] == 0 && !(bool)selectRegular[9] && (int)selectRegular[11] == 0,
+            "Missing selection must be transaction-free if the view is already unfiltered.");
+        var selectPending = Exercise("missing-select-pending");
+        Check(((long[])selectPending[2]).SequenceEqual([15L]) && (int)selectPending[1] == 0
+            && (bool)selectPending[9] && (int)selectPending[11] == 1
+            && ((string)selectPending[7]).Contains("Bitte erneut versuchen", StringComparison.Ordinal),
+            "An unresolved rollback restores the original view on confirmation but needs a fresh selection request.");
+        var reset = Exercise("reset");
+        Check(((long[])reset[2]).SequenceEqual([15L]) && (int)reset[1] == 0 && (int)reset[3] == 1
+            && (int)reset[4] == 0 && (int)reset[5] == 1 && !(bool)reset[9],
+            "Standalone reset must disable temporary isolation in one transaction while preserving selection.");
+        foreach (var untouched in new[] { Exercise("reset-inactive"), Exercise("reset", same: false), Exercise("reset", closed: true) })
+            Check((int)untouched[1] == 0 && (int)untouched[3] == 0 && (int)untouched[5] == 0,
+                "Inactive, mismatched and closed contexts must not change the view or selection.");
+        foreach (bool rollback in new[] { false, true })
+        {
+            var completedReset = Exercise(rollback ? "reset-pending-rollback" : "reset-pending");
+            Check((bool)completedReset[9] == rollback && (int)completedReset[1] == 0 && (int)completedReset[11] == 1
+                && ((string)completedReset[7]).Contains(rollback ? "nicht aufgehoben" : "ist ausgeschaltet", StringComparison.Ordinal),
+                "A standalone reset must report only the confirmed terminal result and preserve selection.");
+        }
+        Check(host.Contains("postResetIsolation: () => Post(handler.SetResetIsolationRequest)", StringComparison.Ordinal),
+            "Standalone reset must run through the modeless ExternalEvent.");
+        foreach (var action in new[] { "statistics-measured", "statistics-empty" })
+        {
+            var report = Exercise(action);
+            Check(((string)report[7]).Contains("BGK-Statistik: 2 ohne Kennzeichnung, 1 ohne Zuordnung.", StringComparison.Ordinal)
+                && !((string)report[7]).Contains("abgebrochen", StringComparison.Ordinal),
+                "Informational BGK counts must remain visible after recalculation, including zero-row outcomes.");
+        }
         var pendingCommit = Exercise("uncomputed-pending");
         Check((int)pendingCommit[1] == 1 && ((long[])pendingCommit[2]).SequenceEqual([9007199254740993L]),
             "Confirmed Pending uncomputed isolation must select its original 64-bit complement exactly once.");
@@ -323,8 +407,9 @@ internal static class RevitSelectionBoundaryTests
         static class X31ReviewViewCandidates
         {
             public static ElementId[] Find(Document d, View v, IEnumerable<long> ids) =>
-                (v.TemporaryActive || !v.AddUncomputed ? new long[] { 42 }
-                    : Transaction.Regenerations == 0 ? throw new Exception("View collector used before regeneration") : [42, v.UncomputedId])
+                (v.TemporaryActive ? new long[] { 42 }
+                    : v.Resets > 0 && Transaction.Regenerations == 0 ? throw new Exception("View collector used before regeneration")
+                    : v.AddUncomputed ? [42, 44, v.UncomputedId] : [42, 44])
                     .Where(id => !ids.Contains(id)).Select(id => new ElementId(id)).ToArray();
         }
         static class AvaComputedElementStorage
@@ -353,6 +438,7 @@ internal static class RevitSelectionBoundaryTests
             public static int Disposals;
             public static bool Unreadable;
             public static bool DeferCommit;
+            public static bool DeferRollback;
             private static Transaction? pending;
             private TransactionStatus status;
             public static Action? Restore;
@@ -377,7 +463,13 @@ internal static class RevitSelectionBoundaryTests
                 Restore = null;
             }
             public TransactionStatus GetStatus() => Unreadable ? throw new Exception("Status unavailable") : status;
-            public TransactionStatus RollBack() { Restore?.Invoke(); Restore = null; Open = false; Rollbacks++; return status = TransactionStatus.RolledBack; }
+            public TransactionStatus RollBack()
+            {
+                Rollbacks++;
+                if (DeferRollback) { DeferRollback = false; pending = this; return status = TransactionStatus.Pending; }
+                Restore?.Invoke(); Restore = null; Open = false;
+                return status = TransactionStatus.RolledBack;
+            }
             public Transaction GetFailureHandlingOptions() => this;
             public Transaction SetForcedModalHandling(bool modal) => this;
             public void SetFailureHandlingOptions(Transaction transaction) { }
@@ -399,7 +491,12 @@ internal static class RevitSelectionBoundaryTests
         enum Result { Succeeded, Cancelled, Failed }
         static class AvaQuantityTakeoffCommand
         {
-            public static Result Recalculate(UIApplication app, bool visibleOnly, Action<AvaQuantityRun> updated, out string message) => throw new Exception("Unexpected recalc");
+            public static bool ZeroRows;
+            public static Result Recalculate(UIApplication app, bool visibleOnly, Action<AvaQuantityRun> updated, out string message)
+            {
+                message = "BGK-Statistik: 2 ohne Kennzeichnung, 1 ohne Zuordnung.";
+                return ZeroRows ? Result.Cancelled : Result.Succeeded;
+            }
         }
         """;
 }
