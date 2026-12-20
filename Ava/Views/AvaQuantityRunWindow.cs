@@ -57,7 +57,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private readonly TextBlock runHeading;
     private readonly TextBlock attemptStatus;
     private readonly Button saveAttemptButton;
-    private Action<string>? saveAttempt;
+    private Func<string, Func<string, bool>, bool>? saveAttempt;
     private string? attemptReportText;
     private AvaQuantityAttemptReportWindow? attemptReportWindow;
     private readonly IReadOnlyList<GroupingParameterOption> groupingOptions;
@@ -72,6 +72,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private bool presentationClosed;
     private AvaTemplate? currentTemplate;
     private HashSet<long> computedElementIds = [];
+    internal IReadOnlySet<long>? ComputedElementIds => postSetComputed == null ? null : computedElementIds.ToHashSet();
     private DispatcherOperation? columnOrderCapture;
     private readonly List<(DependencyPropertyDescriptor Descriptor, DataGridColumn Column, EventHandler Handler)> columnObservers = [];
     private readonly HashSet<DataGridColumn> manuallySizedColumns = [];
@@ -160,7 +161,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         saveAttemptButton = Button("Ergebnisbericht speichern …", () => SaveAttemptReport());
         saveAttemptButton.Name = "SaveQuantityAttemptReport";
         saveAttemptButton.IsEnabled = false;
-        saveAttemptButton.ToolTip = "Erstellt auf Wunsch eine neue Textdatei zum letzten Berechnungsversuch, auch wenn keine Mengen übernommen wurden.";
+        saveAttemptButton.ToolTip = "Speichert den Bericht zum letzten Berechnungsversuch; vorhandene Dateien werden nur nach Bestätigung ersetzt.";
         if (actionsEnabled) runOptions.Children.Add(saveAttemptButton);
         heading.Children.Add(runOptions);
         attemptStatus = ThemedText(new TextBlock { Name = "QuantityAttemptStatus", Visibility = Visibility.Collapsed,
@@ -414,7 +415,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
 
     // Independent of SetRun: a failed, cancelled or empty attempt does not replace the table.
     // The writer is file-only; it must not retain or query Revit objects from this WPF action.
-    internal void SetAttemptReport(string summary, string text, Action<string> save)
+    internal void SetAttemptReport(string summary, string text, Func<string, Func<string, bool>, bool> save)
     {
         if (presentationClosed) return;
         saveAttempt = save ?? throw new ArgumentNullException(nameof(save));
@@ -449,13 +450,14 @@ internal sealed class AvaQuantityRunWindow : UserControl
         reportWindow.Show();
     }
 
-    internal void SaveAttemptReport(Func<Window, Microsoft.Win32.SaveFileDialog, bool?>? choose = null)
+    internal void SaveAttemptReport(Func<Window, Microsoft.Win32.SaveFileDialog, bool?>? choose = null,
+        Func<Window, string, bool>? confirmOverwrite = null)
     {
         var save = saveAttempt;
         if (save == null || Window.GetWindow(this) is not { } owner) return;
         var picker = new Microsoft.Win32.SaveFileDialog
         {
-            Title = "Ergebnisbericht als neue Datei speichern", Filter = "Textdatei (*.txt)|*.txt",
+            Title = "Ergebnisbericht speichern", Filter = "Textdatei (*.txt)|*.txt",
             DefaultExt = ".txt", FileName = "Mengenermittlung-Ergebnisbericht.txt", FilterIndex = 1,
             AddExtension = true, CheckPathExists = true, CheckFileExists = false,
             CreatePrompt = false, CreateTestFile = false, OverwritePrompt = false
@@ -464,7 +466,16 @@ internal sealed class AvaQuantityRunWindow : UserControl
         {
             var accepted = choose != null ? choose(owner, picker) : picker.ShowDialog(owner);
             if (accepted != true || presentationClosed) return;
-            save(picker.FileName);
+            bool ConfirmOverwrite(string path) => confirmOverwrite?.Invoke(owner, path)
+                ?? MessageBox.Show(owner,
+                    "Die vorhandene Datei wird durch den aktuellen Ergebnisbericht ersetzt.\n\n" + path,
+                    "Ergebnisbericht überschreiben?", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                    MessageBoxResult.No) == MessageBoxResult.Yes;
+            if (!save(picker.FileName, ConfirmOverwrite))
+            {
+                ShowStatus("Speichern des Ergebnisberichts abgebrochen; die vorhandene Datei blieb unverändert.");
+                return;
+            }
             ShowStatus("Ergebnisbericht gespeichert: " + picker.FileName);
         }
         catch (Exception ex) { ShowStatus("Ergebnisbericht konnte nicht gespeichert werden: " + ex.Message); }

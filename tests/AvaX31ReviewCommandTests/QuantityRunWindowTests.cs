@@ -84,7 +84,8 @@ internal static class QuantityRunWindowTests
             var status = Descendants<TextBlock>((Grid)window.Content).Single(text => text.Name == "QuantityAttemptStatus");
             Check(!button.IsEnabled, "Opening a quantity table is not a new calculation attempt.");
             var paths = new List<string>();
-            window.SetAttemptReport("Keine Mengen ermittelt.", "Geprüfte Elemente: 4\nKeine Mengenzeilen.", paths.Add);
+            window.SetAttemptReport("Keine Mengen ermittelt.", "Geprüfte Elemente: 4\nKeine Mengenzeilen.",
+                (path, _) => { paths.Add(path); return true; });
             Check(button.IsEnabled && status.Text.Contains("Keine Mengen ermittelt."), "A zero-result attempt must offer a report.");
             var reportWindow = owner.OwnedWindows.OfType<Window>().Single(report => report.Title == "Mengenermittlung – Ergebnisbericht");
             var reportText = Descendants<TextBox>(reportWindow).Single(text => text.Name == "AttemptReportDetails");
@@ -122,10 +123,19 @@ internal static class QuantityRunWindowTests
             window.SetRun(null);
             Check(button.IsEnabled && status.Text.Contains("Keine Mengen ermittelt."),
                 "Clearing the last saved run must leave the latest report available.");
-            window.SetAttemptReport("Vorlage konnte nicht geladen werden.", "Fehler: Vorlage konnte nicht geladen werden.", paths.Add);
-            window.SaveAttemptReport((_, picker) => { picker.FileName = "Versuch.txt"; return true; });
-            Check(paths.SequenceEqual(["Versuch.txt"]) && status.Text.Contains("Vorlage konnte nicht geladen werden."),
-                "Only explicit save invokes the writer; the new attempt supersedes the zero result.");
+            var overwriteTargets = new List<string>();
+            window.SetAttemptReport("Vorlage konnte nicht geladen werden.", "Fehler: Vorlage konnte nicht geladen werden.",
+                (path, confirm) => { if (!confirm(path)) return false; paths.Add(path); return true; });
+            window.SaveAttemptReport((_, picker) => { picker.FileName = "Versuch.txt"; return true; },
+                (_, path) => { overwriteTargets.Add(path); return false; });
+            Check(overwriteTargets.SequenceEqual(["Versuch.txt"]) && paths.Count == 0
+                && Status(window).Text.Contains("abgebrochen; die vorhandene Datei blieb unverändert"),
+                "A declined overwrite must reach the writer as an exact target and report cancellation without saving: targets="
+                + string.Join(",", overwriteTargets) + "; paths=" + string.Join(",", paths) + "; status=" + Status(window).Text);
+            window.SaveAttemptReport((_, picker) => { picker.FileName = "Versuch.txt"; return true; },
+                (_, path) => { overwriteTargets.Add(path); return true; });
+            Check(paths.SequenceEqual(["Versuch.txt"]) && Status(window).Text.Contains("Ergebnisbericht gespeichert: Versuch.txt"),
+                "Confirmed overwrite must invoke the writer; the new attempt supersedes the zero result.");
             Check(reportText.Text.Contains("Fehler: Vorlage konnte nicht geladen werden."), "An open report must refresh to the latest attempt.");
             reportWindow.Close();
             status.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)

@@ -608,10 +608,11 @@ internal static class RevitSelectionBoundaryTests
             public bool IsVisible => true;
             public long[] Marked = [];
             public IReadOnlySet<long> DisplayedComputedIds = new HashSet<long>();
+            public IReadOnlySet<long>? ComputedElementIds => DisplayedComputedIds;
             public string Status = "";
             public string Attempt = "";
             public List<string> PresentationSteps = [];
-            public void SetAttemptReport(string summary, string text, Action<string> save) { Attempt = summary; PresentationSteps.Add("attempt"); }
+            public void SetAttemptReport(string summary, string text, Func<string, Func<string, bool>, bool> save) { Attempt = summary; PresentationSteps.Add("attempt"); }
             public void MarkRevitSelection(IReadOnlyCollection<long> ids) => Marked = ids.ToArray();
             public bool IsComputedElementId(long id) => DisplayedComputedIds.Contains(id);
             public void SetComputedElementIds(IReadOnlyCollection<long> ids) { Marked = ids.ToArray(); DisplayedComputedIds = ids.ToHashSet(); }
@@ -624,7 +625,7 @@ internal static class RevitSelectionBoundaryTests
         {
             public string Summary => summary;
             public string Text => summary;
-            public void Save(string path) => throw new Exception("Unexpected automatic report save");
+            public bool Save(string path, Func<string, bool> confirmOverwrite) => throw new Exception("Unexpected automatic report save");
             public static AvaQuantityAttemptReport NotStarted(AvaQuantityRun? run, bool visibleOnly, string reason)
                 => new("Neuberechnung nicht gestartet: " + reason);
         }
@@ -635,7 +636,8 @@ internal static class RevitSelectionBoundaryTests
             public static AvaQuantityRun UpdatedRun = null!;
             public static AvaTakeoffTemplateSnapshot? ReceivedTemplate;
             public static Result Recalculate(UIApplication app, bool visibleOnly, Action<AvaQuantityRun> updated, out string message,
-                out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? template = null)
+                out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? template = null,
+                IReadOnlySet<long>? computedElementIds = null)
             {
                 Calls++;
                 ReceivedTemplate = template;

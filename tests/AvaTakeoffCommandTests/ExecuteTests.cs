@@ -874,11 +874,13 @@ internal static class ExecuteTests
             var oldRun = AvaQuantityRunStorage.LastRun;
             var template = f.Template();
             template.Mappings[0].Positions[0].Quantity!.ConstantValue = 7;
+            template.Mappings[0].Positions.Add(new() { LvItemId = "FirstItem", Quantity = new()
+                { Kind = QuantityKind.Constant, ConstantValue = 8m, Source = null, Unit = "m" } });
             f.Remember(template);
             var exportsBefore = Directory.GetFiles(f.Directory);
 
             var result = AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => { },
-                out _, out var report);
+                out _, out var report, computedElementIds: new HashSet<long> { 429496 });
 
             Equal(Result.Succeeded, result);
             Check(oldRun!.RunId != AvaQuantityRunStorage.LastRun!.RunId, "Expected the newly committed quantities");
@@ -887,14 +889,34 @@ internal static class ExecuteTests
             var path = Path.Combine(f.Directory, "Ergebnis.txt");
             report.Save(path);
             var text = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(path));
-            Contains("Erfolgreich berechnete LV-Positionen (1 Mengenzeile", text);
+            Contains("Erfolgreich berechnete LV-Positionen (2 Mengenzeilen; 1 Element)", text);
+            Contains("2 Mengenzeilen / 1 Element (ElementIDs: 429496)", text);
+            Contains("In der Mengenermittlung enthalten und geprüft (1 Element)", text);
+            Contains("ElementIDs: 429496", text);
+            Contains("In der Mengenermittlung enthalten, aber nicht geprüft (0 Elemente)", text);
             Contains("0010", text);
-            Contains("429496", text);
-            Contains("7 m", text);
             Contains("Fehler (0)", text);
             Contains(f.TemplatePath, text);
             Contains("Umfang: alle Modellelement-Instanzen", text);
             Contains("im Revit-Projekt bestätigt", text);
+        });
+        Test("a condition exclusion lists only an element for which no rule condition matches", f =>
+        {
+            var template = f.Template();
+            f.Instance.Parameters.Add(new("Gate", SpecTypeId.Length, 1d, StorageType.Double));
+            template.Mappings[0].Conditions = [new RuleCondition
+            {
+                Source = new() { Kind = ParameterKind.LocalFamily, Name = "Gate", Spec = "LENGTH", Scope = ParameterScope.Instance },
+                Operator = ConditionOperator.Equal, Operand = OperandKind.Numeric, Number = 900, Unit = "m"
+            }];
+            f.Remember(template);
+
+            Equal(Result.Cancelled, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => { },
+                out _, out var report, computedElementIds: new HashSet<long>()));
+            var text = string.Join("\n", report.Lines());
+            var unmetSectionStart = text.IndexOf("Nicht erfüllte Bedingungen (1, kein Fehler)", StringComparison.Ordinal);
+            Check(unmetSectionStart >= 0 && text[unmetSectionStart..].Contains("Element 429496", StringComparison.Ordinal),
+                "A genuinely unmatched element must remain in the unmet-conditions group.");
         });
         Test("a mixed recalculation exports all grouped diagnostics including failed rules of measured elements", f =>
         {
@@ -925,15 +947,23 @@ internal static class ExecuteTests
             f.Remember(template);
 
             Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => { },
-                out _, out var report));
+                out _, out var report, computedElementIds: new HashSet<long>()));
             var path = Path.Combine(f.Directory, "Gemischtes-Ergebnis.txt");
             report.Save(path);
             var text = File.ReadAllText(path, Encoding.UTF8);
-            Contains("Erfolgreich berechnete LV-Positionen (1 Mengenzeile", text);
+            Contains("Erfolgreich berechnete LV-Positionen", text);
+            Contains("1 Mengenzeile / 1 Element (ElementIDs: 429496)", text);
+            Contains("In der Mengenermittlung enthalten und geprüft", text);
+            Contains("In der Mengenermittlung enthalten, aber nicht geprüft", text);
+            Contains("ElementIDs: 429496", text);
             Contains("Fehlende BGK-/Typkennzeichnung (101, kein Fehler)", text);
             Contains("Keine passende BGK-/Typzuordnung (1, kein Fehler)", text);
-            Contains("Nicht erfüllte Bedingungen (je Regel) (1, kein Fehler)", text);
-            Contains("Element 600100", text);
+            Contains("Nicht erfüllte Bedingungen (0, kein Fehler)", text);
+            var unmetSectionStart = text.IndexOf("Nicht erfüllte Bedingungen", StringComparison.Ordinal);
+            var errorSectionStart = text.IndexOf("Fehler (", unmetSectionStart, StringComparison.Ordinal);
+            Check(unmetSectionStart >= 0 && errorSectionStart > unmetSectionStart
+                && !text[unmetSectionStart..errorSectionStart].Contains("429496", StringComparison.Ordinal),
+                "A successfully included element must not appear in the unmet-conditions group just because another rule did not match.");
             Contains("Falscher Grenzwert 5", text);
             Contains("Fehler (24)", text);
             Contains("Eingabefehler (1)", text);
@@ -991,6 +1021,14 @@ internal static class ExecuteTests
                 catch (Exception ex) when (ex is IOException or InvalidDataException) { }
             }
             Check(File.ReadAllBytes(source).SequenceEqual(original) && !File.Exists(absent), "Existing or reserved bytes were changed");
+
+            var target = Path.Combine(f.Directory, "existing-report.txt");
+            byte[] previous = [4, 8, 15, 16, 23, 42];
+            File.WriteAllBytes(target, previous);
+            Check(!report.Save(target, approvedPath => { Equal(target, approvedPath); return false; })
+                && previous.SequenceEqual(File.ReadAllBytes(target)), "Declined report replacement changed the existing file");
+            Check(report.Save(target, approvedPath => approvedPath == target), "Explicitly confirmed report replacement did not publish");
+            Contains(report.Summary, File.ReadAllText(target, Encoding.UTF8));
         });
         foreach (var saveReport in new[] { false, true })
         Test("error report picker cancellation or confirmed full UTF-8 content; confirmed=" + saveReport, f =>

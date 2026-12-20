@@ -35,16 +35,18 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         => ExecuteCore(application, visibleOnly, present, out message, false, out _);
 
     internal static Result Recalculate(UIApplication application, bool visibleOnly, Action<AvaQuantityRun> present,
-        out string message, out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? snapshot = null)
+        out string message, out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? snapshot = null,
+        IReadOnlySet<long>? computedElementIds = null)
     {
-        var outcome = ExecuteCore(application, visibleOnly, present, out message, true, out var attempt, snapshot);
+        var outcome = ExecuteCore(application, visibleOnly, present, out message, true, out var attempt, snapshot, computedElementIds);
         report = attempt!;
         return outcome;
     }
 
     // A supplied scope requests a fresh calculation; only ribbon execution reopens the saved run.
     private static Result ExecuteCore(UIApplication application, bool? requestedVisibleOnly, Action<AvaQuantityRun>? present,
-        out string message, bool captureReport, out AvaQuantityAttemptReport? report, AvaTakeoffTemplateSnapshot? snapshot = null)
+        out string message, bool captureReport, out AvaQuantityAttemptReport? report, AvaTakeoffTemplateSnapshot? snapshot = null,
+        IReadOnlySet<long>? computedElementIds = null)
     {
         message = "";
         report = null;
@@ -148,8 +150,8 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 skip =>
                 {
                     if (!captureReport) fullSkips.Add(skip);
-                    else if (skip.Kind != TakeoffSkipKind.UnmetCondition) reportSkips.Add(skip);
-                }, issues.Add, captureReport ? reportSkips.Add : null, captureReport ? reportRows.Add : null);
+                    else reportSkips.Add(skip);
+                }, issues.Add, null, captureReport ? reportRows.Add : null);
             if (captureReport) warningContext = WarningContext(template);
             var context = templateDiagnostics + "\n\n" + ResultDiagnostics(result) + "\n\nUmfang: " + scopeDescription
                 + "\nVerknüpfte Modelle werden nicht ausgewertet.";
@@ -240,7 +242,8 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                         ? $"{reportRows.Count} Mengenzeile(n) ermittelt." : message,
                     attemptedAt, storageStatus ?? "Dieser Versuch hat keinen neuen Mengenlauf gespeichert.",
                     projectTitle, projectPath, scopeDescription ?? (requestedVisibleOnly == true ? "aktive Ansicht (angefordert)" : "gesamtes Hauptmodell (angefordert)"),
-                    selectedTemplatePath, context, template, result, reportRows, reportSkips, issues, attemptFailure);
+                    selectedTemplatePath, context, template, result, reportRows, reportSkips, issues, attemptFailure,
+                    computedElementIds);
             }
         }
     }

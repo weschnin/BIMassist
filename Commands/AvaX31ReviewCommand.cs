@@ -405,7 +405,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     {
                         UpdateRun(updated);
                         RunWindow?.SetRun(updated);
-                    }, out _, out var report, template);
+                    }, out _, out var report, template, RunWindow?.ComputedElementIds);
                     RunWindow?.SetAttemptReport(report.Summary, report.Text, report.Save);
                     return;
                 }

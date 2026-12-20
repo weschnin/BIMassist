@@ -120,6 +120,7 @@ namespace BIMassist.Ava.Views
     {
         internal AvaQuantityRun? CurrentRun { get; private set; } = run;
         internal IReadOnlySet<long>? ComputedIds { get; private set; } = initiallyComputedElementIds;
+        internal IReadOnlySet<long>? ComputedElementIds => ComputedIds;
         internal List<string> RefreshSteps { get; } = [];
         internal bool ActionsEnabled => actionsEnabled;
         internal Action<bool> Recalculate => postRecalculate;
@@ -131,7 +132,7 @@ namespace BIMassist.Ava.Views
         internal bool PresentationClosed { get; private set; }
         internal string? Status { get; private set; }
         internal string? Attempt { get; private set; }
-        internal Action<string>? SaveAttempt { get; private set; }
+        internal Func<string, Func<string, bool>, bool>? SaveAttempt { get; private set; }
         internal void ShowStatus(string message) => Status = message;
         internal void SetRun(AvaQuantityRun? next) { CurrentRun = next; RefreshSteps.Add("run"); }
         internal void SetComputedElementIds(IReadOnlySet<long> ids) { ComputedIds = ids; RefreshSteps.Add("computed"); }
@@ -142,7 +143,7 @@ namespace BIMassist.Ava.Views
             if (SettledOnClose is { } settle) postSettings?.Invoke(settle());
             PresentationClosed = true;
         }
-        internal void SetAttemptReport(string summary, string text, Action<string> save) { Attempt = summary; SaveAttempt = save; }
+        internal void SetAttemptReport(string summary, string text, Func<string, Func<string, bool>, bool> save) { Attempt = summary; SaveAttempt = save; }
     }
     public sealed class AvaTemplateWindow
     {
@@ -324,6 +325,7 @@ namespace BIMassist.Ava.Core
         internal string Text => Summary;
         internal static AvaQuantityAttemptReport NotStarted(AvaQuantityRun? run, bool visibleOnly, string reason) => new(reason);
         internal void Save(string path) => throw new InvalidOperationException("Unexpected report save");
+        internal bool Save(string path, Func<string, bool> confirmOverwrite) => throw new InvalidOperationException("Unexpected report save");
     }
 }
 namespace BIMassist.Views

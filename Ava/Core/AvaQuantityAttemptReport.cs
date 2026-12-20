@@ -11,8 +11,11 @@ namespace BIMassist.Ava.Core;
 internal sealed class AvaQuantityAttemptReport(string summary, DateTimeOffset attemptedAt, string storage,
     string? projectTitle, string? projectPath, string scope, string? templatePath, string? templateContext,
     AvaTemplate? template, TakeoffResult? result, IReadOnlyList<TakeoffLine> rows,
-    IReadOnlyList<TakeoffSkip> skips, IReadOnlyList<TakeoffIssue> issues, string? failure)
+    IReadOnlyList<TakeoffSkip> skips, IReadOnlyList<TakeoffIssue> issues, string? failure,
+    IReadOnlySet<long>? computedElementIds = null)
 {
+    private const string SectionRule = "────────────────────────────────────────────────────────";
+
     internal string Summary { get; } = summary;
     internal string Text => string.Join(Environment.NewLine, Lines());
 
@@ -45,39 +48,59 @@ internal sealed class AvaQuantityAttemptReport(string summary, DateTimeOffset at
         if (result != null)
         {
             yield return $"Geprüfte Elemente: {result.Examined}; passende BGK-/Typzuordnung: {result.MatchedElements}; Elemente mit Mengenzeile: {result.MeasuredElements}.";
-            yield return "Mengenzeilen und Bedingungsdetails sind keine Elementanzahlen; mehrere Zeilen/Regeln pro Element sind möglich.";
         }
         else yield return "Keine vollständige Berechnungsstatistik verfügbar.";
 
-        yield return "";
-        yield return $"Erfolgreich berechnete LV-Positionen ({rows.Count} Mengenzeile(n) in diesem Versuch)";
+        foreach (var line in Section($"Erfolgreich berechnete LV-Positionen ({CountLabel(rows.Count, "Mengenzeile", "Mengenzeilen")}; {CountLabel(MeasuredElementIds().Count, "Element", "Elemente")})"))
+            yield return line;
         if (rows.Count > 0)
         {
             var lv = template?.EffectiveLvEntries.ToLookup(entry => entry.Id, StringComparer.Ordinal);
-            var culture = CultureInfo.GetCultureInfo("de-DE");
-            foreach (var row in rows)
+            foreach (var position in rows.GroupBy(row => row.LvItemId, StringComparer.Ordinal))
             {
-                var entry = lv?[row.LvItemId].FirstOrDefault();
-                yield return $"LV {entry?.Ordinal ?? row.LvItemId} {entry?.Text}: {row.Value.ToString(culture)} {row.Unit} | {row.Explanation}";
+                var entry = lv?[position.Key].FirstOrDefault();
+                var elementIds = CompactIds(position.Select(row => row.ElementId));
+                yield return $"LV {entry?.Ordinal ?? position.Key} {entry?.Text}: {CountLabel(position.Count(), "Mengenzeile", "Mengenzeilen")} / {CountLabel(elementIds.Count, "Element", "Elemente")} (ElementIDs: {string.Join(", ", elementIds)})";
             }
+        }
+        else yield return "Keine Mengenzeilen.";
+
+        var measuredIds = MeasuredElementIds();
+        if (computedElementIds != null)
+        {
+            var checkedIds = measuredIds.Where(id => long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var numericId)
+                && computedElementIds.Contains(numericId)).ToArray();
+            var uncheckedIds = measuredIds.Except(checkedIds, StringComparer.Ordinal).ToArray();
+            foreach (var line in Section($"In der Mengenermittlung enthalten und geprüft ({CountLabel(checkedIds.Length, "Element", "Elemente")})")) yield return line;
+            yield return checkedIds.Length == 0 ? "Keine Elemente." : "ElementIDs: " + string.Join(", ", checkedIds);
+            foreach (var line in Section($"In der Mengenermittlung enthalten, aber nicht geprüft ({CountLabel(uncheckedIds.Length, "Element", "Elemente")})")) yield return line;
+            yield return uncheckedIds.Length == 0 ? "Keine Elemente." : "ElementIDs: " + string.Join(", ", uncheckedIds);
+        }
+        else
+        {
+            foreach (var line in Section("In der Mengenermittlung enthalten und geprüft")) yield return line;
+            yield return "Prüfstatus nicht verfügbar.";
+            foreach (var line in Section("In der Mengenermittlung enthalten, aber nicht geprüft")) yield return line;
+            yield return "Prüfstatus nicht verfügbar.";
         }
 
         foreach (var kind in new[] { TakeoffSkipKind.Unmarked, TakeoffSkipKind.Unmapped, TakeoffSkipKind.UnmetCondition })
         {
             var details = skips.Where(skip => skip.Kind == kind).ToArray();
-            yield return "";
             var label = kind switch
             {
                 TakeoffSkipKind.Unmarked => "Fehlende BGK-/Typkennzeichnung",
                 TakeoffSkipKind.Unmapped => "Keine passende BGK-/Typzuordnung",
-                _ => "Nicht erfüllte Bedingungen (je Regel)"
+                _ => "Nicht erfüllte Bedingungen"
             };
-            yield return $"{label} ({details.Length}, kein Fehler)";
-            foreach (var skip in details) yield return skip.Message;
+            foreach (var line in Section($"{label} ({details.Length}, kein Fehler)")) yield return line;
+            if (kind == TakeoffSkipKind.Unmarked)
+                yield return details.Length == 0 ? "Keine Elemente." : "ElementIDs: " + string.Join(", ", CompactIds(details.Select(skip => skip.ElementId)));
+            else if (details.Length == 0) yield return "Keine Elemente.";
+            else foreach (var skip in details) yield return skip.Message;
         }
 
-        yield return "";
-        yield return $"Fehler ({issues.Count + (failure == null ? 0 : 1)})";
+        foreach (var line in Section($"Fehler ({issues.Count + (failure == null ? 0 : 1)})")) yield return line;
         if (failure != null)
         {
             yield return "Abbruchursache / Ablauf:";
@@ -97,8 +120,7 @@ internal sealed class AvaQuantityAttemptReport(string summary, DateTimeOffset at
             foreach (var issue in details) yield return issue.Message;
         }
 
-        yield return "";
-        yield return "Nächste Schritte";
+        foreach (var line in Section("Nächste Schritte")) yield return line;
         if (skips.Count > 0) yield return "Bei erwarteten, aber fehlenden Positionen: BGK-/Typkennzeichnung, exakte Zuordnung und Bedingungen prüfen.";
         if (issues.Count > 0 || failure != null) yield return "Genannte Eingaben, Vorlage oder Revit-Status prüfen; danach erneut berechnen.";
         yield return "X31/X82/Excel verwenden weiterhin den im Mengenfenster angezeigten Lauf, nicht diesen Bericht.";
@@ -106,21 +128,49 @@ internal sealed class AvaQuantityAttemptReport(string summary, DateTimeOffset at
 
     internal void Save(string path)
     {
+        if (!Save(path, _ => false))
+            throw new IOException("Die vorhandene Berichtsdatei wurde nicht überschrieben, weil keine Überschreibungsbestätigung vorliegt.");
+    }
+
+    internal bool Save(string path, Func<string, bool> confirmOverwrite)
+    {
+        ArgumentNullException.ThrowIfNull(confirmOverwrite);
         if (!string.Equals(Path.GetExtension(path), ".txt", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Für Ergebnisberichte einen neuen Dateinamen mit der Erweiterung .txt wählen.");
 
-        // New-file only: even a source not known to this attempt (e.g. after changing templates) cannot be overwritten.
+        // Existing files need exact, one-shot consent; source and settings files remain protected.
         IEnumerable<string?> ProtectedPaths() => AvaExportDestination.UserSettingsPaths()
             .Append(projectPath).Append(templatePath).Append(new AvaWorkspace().LastTemplatePath)
             .Concat(new[] { template?.LvCatalog.Source.FileName, template?.BgkCatalog.Source.FileName }
                 .Where(file => file != null && Path.IsPathFullyQualified(file)));
         var paths = ProtectedPaths().ToArray();
-        var destination = AvaExportDestination.NewFile(path, paths);
+        var sources = new[] { template?.LvCatalog.Source, template?.BgkCatalog.Source }.OfType<SourceStamp>().ToArray();
+        var destination = AvaExportDestination.Choose(path, paths, confirmOverwrite, ProtectedPaths, sources);
+        if (destination == null) return false;
         destination.SavePrepared(path, output =>
         {
             using var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true);
             foreach (var line in Lines()) writer.WriteLine(line);
         }, ProtectedPaths());
+        return true;
+    }
+
+    private IReadOnlyList<string> MeasuredElementIds() => CompactIds(rows.Select(row => row.ElementId));
+
+    private static IReadOnlyList<string> CompactIds(IEnumerable<string> ids) => ids
+        .Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal)
+        .OrderBy(id => long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var numericId) ? numericId : long.MaxValue)
+        .ThenBy(id => id, StringComparer.Ordinal).ToArray();
+
+    private static string CountLabel(int count, string singular, string plural) =>
+        count.ToString(CultureInfo.InvariantCulture) + " " + (count == 1 ? singular : plural);
+
+    private static IEnumerable<string> Section(string title)
+    {
+        yield return "";
+        yield return SectionRule;
+        yield return title;
+        yield return SectionRule;
     }
 
     private static string SourceDescription(string label, SourceStamp stamp) =>
