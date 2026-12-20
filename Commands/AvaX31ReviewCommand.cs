@@ -310,7 +310,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     if (recalculate && RunWindow is { } window)
                     {
                         var report = AvaQuantityAttemptReport.NotStarted(quantityRun, visibleOnly, reason);
-                        window.SetAttemptReport(report.Summary, report.Save);
+                        window.SetAttemptReport(report.Summary, report.Text, report.Save);
                     }
                     else ReportIsolationStatus(reason);
                 }
@@ -406,7 +406,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                         UpdateRun(updated);
                         RunWindow?.SetRun(updated);
                     }, out _, out var report, template);
-                    RunWindow?.SetAttemptReport(report.Summary, report.Save);
+                    RunWindow?.SetAttemptReport(report.Summary, report.Text, report.Save);
                     return;
                 }
                 if (exportX31)
@@ -631,7 +631,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 if (recalculate && RunWindow is { } window)
                 {
                     var report = AvaQuantityAttemptReport.NotStarted(quantityRun, visibleOnly, ex.Message);
-                    window.SetAttemptReport(report.Summary, report.Save);
+                    window.SetAttemptReport(report.Summary, report.Text, report.Save);
                     return;
                 }
                 ReportIsolationStatus(saveComputed != null

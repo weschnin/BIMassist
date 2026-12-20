@@ -159,7 +159,7 @@ internal sealed class AvaQuantityRunWindowHost : IDisposable
             if (recalculation is { } visibleOnly)
             {
                 var report = AvaQuantityAttemptReport.NotStarted(Pane.CurrentRun, visibleOnly, message);
-                Pane.SetAttemptReport(report.Summary, report.Save);
+                Pane.SetAttemptReport(report.Summary, report.Text, report.Save);
             }
             else Pane.ShowStatus(message);
         }

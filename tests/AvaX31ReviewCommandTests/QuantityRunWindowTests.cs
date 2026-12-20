@@ -2,6 +2,7 @@ using BIMassist.Ava.Core;
 using BIMassist.Ava.Views;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 
 internal static class QuantityRunWindowTests
 {
@@ -83,8 +84,12 @@ internal static class QuantityRunWindowTests
             var status = Descendants<TextBlock>((Grid)window.Content).Single(text => text.Name == "QuantityAttemptStatus");
             Check(!button.IsEnabled, "Opening a quantity table is not a new calculation attempt.");
             var paths = new List<string>();
-            window.SetAttemptReport("Keine Mengen ermittelt.", paths.Add);
+            window.SetAttemptReport("Keine Mengen ermittelt.", "Geprüfte Elemente: 4\nKeine Mengenzeilen.", paths.Add);
             Check(button.IsEnabled && status.Text.Contains("Keine Mengen ermittelt."), "A zero-result attempt must offer a report.");
+            var reportWindow = owner.OwnedWindows.OfType<Window>().Single(report => report.Title == "Mengenermittlung – Ergebnisbericht");
+            var reportText = Descendants<TextBox>(reportWindow).Single(text => text.Name == "AttemptReportDetails");
+            Check(reportWindow.IsVisible && reportText.Text.Contains("Geprüfte Elemente: 4"),
+                "Every completed recalculation must immediately show the detailed report, not only a one-line status.");
             Window? pickerOwner = null;
             bool noncreatingPicker = false;
             window.SaveAttemptReport((actualOwner, picker) =>
@@ -117,10 +122,17 @@ internal static class QuantityRunWindowTests
             window.SetRun(null);
             Check(button.IsEnabled && status.Text.Contains("Keine Mengen ermittelt."),
                 "Clearing the last saved run must leave the latest report available.");
-            window.SetAttemptReport("Vorlage konnte nicht geladen werden.", paths.Add);
+            window.SetAttemptReport("Vorlage konnte nicht geladen werden.", "Fehler: Vorlage konnte nicht geladen werden.", paths.Add);
             window.SaveAttemptReport((_, picker) => { picker.FileName = "Versuch.txt"; return true; });
             Check(paths.SequenceEqual(["Versuch.txt"]) && status.Text.Contains("Vorlage konnte nicht geladen werden."),
                 "Only explicit save invokes the writer; the new attempt supersedes the zero result.");
+            Check(reportText.Text.Contains("Fehler: Vorlage konnte nicht geladen werden."), "An open report must refresh to the latest attempt.");
+            reportWindow.Close();
+            status.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+            Check(owner.OwnedWindows.OfType<Window>().Any(report =>
+                    report.Title == "Mengenermittlung – Ergebnisbericht" && report.IsVisible),
+                "The visible attempt summary must reopen its full report after the report window is closed.");
         }
         finally { window.ClosePresentation(); owner.Close(); }
         Console.WriteLine("PASS: separate recalculation report survives tab changes and uses the real workspace as picker owner (real WPF).");

@@ -14,6 +14,7 @@ internal sealed class AvaQuantityAttemptReport(string summary, DateTimeOffset at
     IReadOnlyList<TakeoffSkip> skips, IReadOnlyList<TakeoffIssue> issues, string? failure)
 {
     internal string Summary { get; } = summary;
+    internal string Text => string.Join(Environment.NewLine, Lines());
 
     internal static AvaQuantityAttemptReport NotStarted(AvaQuantityRun? displayedRun, bool visibleOnly, string reason) => new(
         "Neuberechnung nicht gestartet: " + reason, DateTimeOffset.UtcNow,

@@ -58,6 +58,8 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private readonly TextBlock attemptStatus;
     private readonly Button saveAttemptButton;
     private Action<string>? saveAttempt;
+    private string? attemptReportText;
+    private AvaQuantityAttemptReportWindow? attemptReportWindow;
     private readonly IReadOnlyList<GroupingParameterOption> groupingOptions;
     private bool initializingGrouping;
     private readonly bool actionsEnabled;
@@ -162,7 +164,9 @@ internal sealed class AvaQuantityRunWindow : UserControl
         if (actionsEnabled) runOptions.Children.Add(saveAttemptButton);
         heading.Children.Add(runOptions);
         attemptStatus = ThemedText(new TextBlock { Name = "QuantityAttemptStatus", Visibility = Visibility.Collapsed,
-            TextTrimming = TextTrimming.CharacterEllipsis }, "Brush.TextSecondary");
+            TextTrimming = TextTrimming.CharacterEllipsis, Cursor = Cursors.Hand,
+            ToolTip = "Klicken, um den vollständigen Bericht erneut anzuzeigen." }, "Brush.TextSecondary");
+        attemptStatus.MouseLeftButtonUp += (_, _) => ShowAttemptReport();
         heading.Children.Add(attemptStatus);
 
         var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true));
@@ -398,6 +402,8 @@ internal sealed class AvaQuantityRunWindow : UserControl
         cellMenu.Opened -= BuildCellMenu;
         cellMenu.IsOpen = columnMenu.IsOpen = false;
         saveAttempt = null;
+        attemptReportWindow?.Close();
+        attemptReportWindow = null;
         foreach (var observer in columnObservers)
             observer.Descriptor.RemoveValueChanged(observer.Column, observer.Handler);
         columnObservers.Clear();
@@ -408,14 +414,39 @@ internal sealed class AvaQuantityRunWindow : UserControl
 
     // Independent of SetRun: a failed, cancelled or empty attempt does not replace the table.
     // The writer is file-only; it must not retain or query Revit objects from this WPF action.
-    internal void SetAttemptReport(string summary, Action<string> save)
+    internal void SetAttemptReport(string summary, string text, Action<string> save)
     {
         if (presentationClosed) return;
         saveAttempt = save ?? throw new ArgumentNullException(nameof(save));
+        attemptReportText = text ?? throw new ArgumentNullException(nameof(text));
         attemptStatus.Text = "Letzte Neuberechnung: " + summary;
         attemptStatus.ToolTip = attemptStatus.Text;
         attemptStatus.Visibility = Visibility.Visible;
         saveAttemptButton.IsEnabled = true;
+        ShowAttemptReport();
+    }
+
+    private void ShowAttemptReport()
+    {
+        if (presentationClosed || attemptReportText == null || Window.GetWindow(this) is not { } owner) return;
+        if (attemptReportWindow is { IsVisible: true } existing)
+        {
+            existing.UpdateReport(attemptStatus.Text, attemptReportText, () => SaveAttemptReport());
+            existing.Activate();
+            return;
+        }
+        var reportWindow = new AvaQuantityAttemptReportWindow(attemptStatus.Text, attemptReportText, () => SaveAttemptReport())
+        {
+            Owner = owner,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        BIMassist.UI.Services.ThemeService.Apply(reportWindow);
+        attemptReportWindow = reportWindow;
+        reportWindow.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(attemptReportWindow, reportWindow)) attemptReportWindow = null;
+        };
+        reportWindow.Show();
     }
 
     internal void SaveAttemptReport(Func<Window, Microsoft.Win32.SaveFileDialog, bool?>? choose = null)
@@ -1165,5 +1196,62 @@ internal sealed class AvaQuantityRunWindow : UserControl
             try { return RoundPrice(quantity * price.Value); }
             catch (OverflowException) { return null; }
         }
+    }
+}
+
+internal sealed class AvaQuantityAttemptReportWindow : Window
+{
+    private readonly TextBlock summary;
+    private readonly TextBox details;
+    private Action saveReport;
+
+    internal AvaQuantityAttemptReportWindow(string summaryText, string reportText, Action save)
+    {
+        Title = "Mengenermittlung – Ergebnisbericht";
+        Width = 1040;
+        Height = 720;
+        MinWidth = 720;
+        MinHeight = 420;
+        ShowInTaskbar = false;
+        saveReport = save ?? throw new ArgumentNullException(nameof(save));
+
+        var root = new Grid { Margin = new Thickness(14) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        summary = new TextBlock { FontSize = 16, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
+        root.Children.Add(summary);
+        details = new TextBox
+        {
+            Name = "AttemptReportDetails",
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.NoWrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            Padding = new Thickness(8)
+        };
+        Grid.SetRow(details, 1);
+        root.Children.Add(details);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+        var saveButton = new Button { Content = "Bericht als Datei speichern …", MinWidth = 190, MinHeight = 32, Margin = new Thickness(0, 0, 8, 0) };
+        saveButton.Click += (_, _) => saveReport();
+        actions.Children.Add(saveButton);
+        var close = new Button { Content = "Schließen", MinWidth = 100, MinHeight = 32, IsCancel = true };
+        close.Click += (_, _) => Close();
+        actions.Children.Add(close);
+        Grid.SetRow(actions, 2);
+        root.Children.Add(actions);
+        Content = root;
+        UpdateReport(summaryText, reportText, saveReport);
+    }
+
+    internal void UpdateReport(string summaryText, string reportText, Action save)
+    {
+        summary.Text = summaryText;
+        details.Text = reportText;
+        details.ScrollToHome();
+        saveReport = save ?? throw new ArgumentNullException(nameof(save));
     }
 }

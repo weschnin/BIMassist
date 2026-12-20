@@ -611,7 +611,7 @@ internal static class RevitSelectionBoundaryTests
             public string Status = "";
             public string Attempt = "";
             public List<string> PresentationSteps = [];
-            public void SetAttemptReport(string summary, Action<string> save) { Attempt = summary; PresentationSteps.Add("attempt"); }
+            public void SetAttemptReport(string summary, string text, Action<string> save) { Attempt = summary; PresentationSteps.Add("attempt"); }
             public void MarkRevitSelection(IReadOnlyCollection<long> ids) => Marked = ids.ToArray();
             public bool IsComputedElementId(long id) => DisplayedComputedIds.Contains(id);
             public void SetComputedElementIds(IReadOnlyCollection<long> ids) { Marked = ids.ToArray(); DisplayedComputedIds = ids.ToHashSet(); }
@@ -623,6 +623,7 @@ internal static class RevitSelectionBoundaryTests
         sealed class AvaQuantityAttemptReport(string summary)
         {
             public string Summary => summary;
+            public string Text => summary;
             public void Save(string path) => throw new Exception("Unexpected automatic report save");
             public static AvaQuantityAttemptReport NotStarted(AvaQuantityRun? run, bool visibleOnly, string reason)
                 => new("Neuberechnung nicht gestartet: " + reason);

@@ -142,7 +142,7 @@ namespace BIMassist.Ava.Views
             if (SettledOnClose is { } settle) postSettings?.Invoke(settle());
             PresentationClosed = true;
         }
-        internal void SetAttemptReport(string summary, Action<string> save) { Attempt = summary; SaveAttempt = save; }
+        internal void SetAttemptReport(string summary, string text, Action<string> save) { Attempt = summary; SaveAttempt = save; }
     }
     public sealed class AvaTemplateWindow
     {
@@ -321,6 +321,7 @@ namespace BIMassist.Ava.Core
     internal sealed record X31SelectionPlan(IReadOnlyList<string> Ids, bool SelectionIncomplete);
     internal sealed record AvaQuantityAttemptReport(string Summary)
     {
+        internal string Text => Summary;
         internal static AvaQuantityAttemptReport NotStarted(AvaQuantityRun? run, bool visibleOnly, string reason) => new(reason);
         internal void Save(string path) => throw new InvalidOperationException("Unexpected report save");
     }
