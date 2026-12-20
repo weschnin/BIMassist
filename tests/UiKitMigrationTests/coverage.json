@@ -4,8 +4,9 @@
     "baseline_ad_hoc_visible_windows": 3,
     "baseline_winforms_forms": 2,
     "baseline_visual_basic_input_boxes": 9,
-    "current_wpf_named_window_classes": 31,
+    "current_wpf_named_window_classes": 30,
     "current_dock_roots": 2,
+    "current_embedded_ava_panes": 1,
     "current_ad_hoc_wpf_window_sites": 3,
     "migrated_wpf_prompt_call_sites": 9,
     "remaining_winforms_forms": 0,
@@ -17,7 +18,7 @@
     {
       "surface": "AvaQuantityRunWindow",
       "path": "Ava/Views/AvaQuantityRunWindow.cs",
-      "kind": "code-window",
+      "kind": "embedded-pane",
       "root": "this"
     },
     {

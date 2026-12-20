@@ -6,6 +6,8 @@ using System.Text.Json.Serialization;
 
 namespace BIMassist.Ava.Core;
 
+internal sealed record AvaTakeoffTemplateSnapshot(string Json, string? Path, bool IsDirty);
+
 public sealed record AvaQuantityRun(
     int SchemaVersion,
     Guid RunId,

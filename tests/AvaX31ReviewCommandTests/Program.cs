@@ -25,10 +25,12 @@ internal static class Program
         if (failures.Count > 0) throw new AggregateException(failures);
         QuantityRunWindowTests.GroupingAlwaysReflectsCurrentChoice();
         QuantityRunWindowTests.SettingsRoundTripAndRefresh();
+        QuantityRunWindowTests.CloseCapturesSettledColumnOrder();
         QuantityRunWindowTests.SortByHeader();
         QuantityRunWindowTests.TwoActionRowsAndMissingCallbacks();
         QuantityRunWindowTests.ExcelCapturesCurrentPresentation();
         QuantityRunWindowTests.ExcelEmptyStateIsVisible();
+        QuantityRunWindowTests.LatestAttemptRemainsSeparateFromTheTable();
         QuantityRunWindowTests.DisplayRoundsWithoutChangingStoredValues();
         var document = new Document();
         var rollbackCalls = 0;
@@ -169,7 +171,7 @@ internal static class Program
             Check(rowPlan?.ElementIds.SequenceEqual(["1"]) == true, "Existing row-select action changed.");
         }
         finally { window.Close(); }
-        QuantityRunWindowTests.OpensTemplateOnExplicitClick();
+
         var runRecord = new AvaQuantityRecord(Guid.NewGuid(), "B0000001", "Item1", "0010", "Menge", "m",
             "12", "Length", "Length=3", "Teilbereich (Instanz)", "Raum A", "Familie", "Typ", 3m);
         var savedRun = new AvaQuantityRun(AvaQuantityRunCodec.CurrentSchemaVersion, Guid.NewGuid(), DateTimeOffset.UtcNow,
@@ -209,7 +211,7 @@ internal static class Program
             runButtons["Zeilen in Revit isolieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(requestedIds?.SequenceEqual(["12"]) == true && requestedIsolation == true,
                 "Isolate must be a separate action using the selected row's Revit IDs.");
-            runWindow.Show();
+            QuantityRunWindowTests.ShowPane(runWindow);
             runWindow.UpdateLayout();
             Check(QuantityRunWindowTests.Toolbars(runWindow).OrderBy(Grid.GetRow).ElementAt(1).Children.OfType<ComboBox>().Count() == 0,
                 "The X31 export toolbar must not offer an identity choice, even with default legacy settings.");
@@ -218,7 +220,7 @@ internal static class Program
             runButtons["X82 LV exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(requestedX82, "X82 export must post through its independent callback.");
         }
-        finally { runWindow.Close(); }
+        finally { QuantityRunWindowTests.ClosePane(runWindow); }
         bool? requestedVisibility = null;
         var calculatingWindow = new AvaQuantityRunWindow(savedRun, [], (_, _) => { }, () => { }, () => { },
             _ => { }, visible => requestedVisibility = visible);
@@ -241,7 +243,7 @@ internal static class Program
             var selector = QuantityRunWindowTests.Grouping(calculatingWindow);
             Check(selector.Items.Count == 3, "After recalculation no grouping parameter from the previous run may remain offered.");
         }
-        finally { calculatingWindow.Close(); }
+        finally { QuantityRunWindowTests.ClosePane(calculatingWindow); }
         var snapshotRecord = runRecord with
         {
             GroupingValues = new Dictionary<string, string> { ["Teilbereich (Instanz)"] = "Raum A", ["Gewerk (Typ)"] = "Rohbau" }
@@ -262,7 +264,7 @@ internal static class Program
             Check(snapshotWindow.CaptureSettings().Grouping == "Gewerk (Typ)",
                 "Presentation settings must identify the currently selected grouping parameter.");
         }
-        finally { snapshotWindow.Close(); }
+        finally { QuantityRunWindowTests.ClosePane(snapshotWindow); }
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "Commands", "AvaX31ReviewCommand.cs")))
             root = root.Parent;
@@ -281,12 +283,14 @@ internal static class Program
         var runHost = File.ReadAllText(Path.Combine(root.FullName, "Ava", "Revit", "AvaQuantityRunWindowHost.cs"));
         Check(!runHost.Contains("MatchesProject(", StringComparison.Ordinal),
             "A run loaded from project storage must remain openable after first Save, Save As or moving the RVT.");
-        Check(runHost.Contains("currentWindow?.Close()", StringComparison.Ordinal)
-            && runHost.Contains("currentWindow = window", StringComparison.Ordinal)
-            && runHost.Contains("currentHandler?.IsForDocument(document) == true", StringComparison.Ordinal)
-            && runHost.Contains("currentWindow.SetRun(run)", StringComparison.Ordinal)
-            && runHost.Contains("currentWindow.Activate()", StringComparison.Ordinal),
-            "Repeated ribbon execution must refresh the same-document window and retire a different-document window.");
+        var editorHost = File.ReadAllText(Path.Combine(root.FullName, "Ava", "Revit", "AvaTemplateWindowHost.cs"));
+        Check(runHost.Contains("handler?.IsForDocument(document) == true", StringComparison.Ordinal)
+            && runHost.Contains("Pane.SetRun(run)", StringComparison.Ordinal)
+            && System.Text.RegularExpressions.Regex.IsMatch(editorHost, @"quantity\.Reload\(\s*document\s*,\s*run\s*[,)]")
+            && editorHost.Contains("editor.SetQuantityContent(replacement.Pane)", StringComparison.Ordinal)
+            && editorHost.Contains("CloseQuantity(previous)", StringComparison.Ordinal)
+            && !runHost.Contains("WpfOwner.ShowModeless(", StringComparison.Ordinal),
+            "Same-document refresh and project switching must reuse the editor, not open a second window.");
         Check(runHost.Contains("SetRecalculateRequest", StringComparison.Ordinal)
             && command.Contains("AvaQuantityTakeoffCommand.Recalculate(", StringComparison.Ordinal)
             && command.Contains("RunWindow?.SetRun(", StringComparison.Ordinal)
@@ -300,10 +304,10 @@ internal static class Program
             && command.Contains("AvaQuantityRunExport.SaveX82(", StringComparison.Ordinal)
             && runHost.Contains("new AvaX31ReviewCommand.X31ReviewExternalEventHandler(", StringComparison.Ordinal)
             && runHost.Contains("ExternalEvent.Create(handler)", StringComparison.Ordinal)
-            && runHost.Contains("handler.SetRequest(new X31SelectionPlan(elementIds, SelectionIncomplete: false), isolate)", StringComparison.Ordinal)
-            && runHost.Contains("Post(handler.SetX31Request)", StringComparison.Ordinal)
-            && runHost.Contains("Post(handler.SetX82Request)", StringComparison.Ordinal),
-            "The persisted-run window must route Select/Isolate and measured GAEB exports through the checked ExternalEvent handler.");
+            && runHost.Contains("Post(h => h.SetRequest(new X31SelectionPlan(ids, SelectionIncomplete: false), isolate))", StringComparison.Ordinal)
+            && runHost.Contains("Post(h => h.SetX31Request())", StringComparison.Ordinal)
+            && runHost.Contains("Post(h => h.SetX82Request())", StringComparison.Ordinal),
+            "The embedded pane must route Select/Isolate and measured GAEB exports through the checked ExternalEvent handler.");
         var measuredX31 = command[command.IndexOf("private void ExportMeasuredX31", StringComparison.Ordinal)..
             command.IndexOf("private void ExportMeasuredX82", StringComparison.Ordinal)];
         Check(measuredX31.IndexOf("CreateExportPicker(", StringComparison.Ordinal) >
@@ -312,11 +316,13 @@ internal static class Program
             && measuredX31.Contains("AvaQuantityRunExport.SaveX31(", StringComparison.Ordinal),
             "The fixed numeric X31 path must preflight exact Revit IDs before creating the picker and save exclusively in Revit ID mode.");
 
-        Check(command.IndexOf("X31ReviewViewCandidates.Find(document, uiDocument.ActiveView, includedIds)", StringComparison.Ordinal)
-                < command.IndexOf("if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)) return;", StringComparison.Ordinal),
+        const string resetGuard = "if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)";
+        int legacyCollection = command.IndexOf("X31ReviewViewCandidates.Find(document, uiDocument.ActiveView, includedIds)", StringComparison.Ordinal);
+        Check(legacyCollection >= 0 && legacyCollection < command.IndexOf(resetGuard, StringComparison.Ordinal),
             "Legacy missing candidates must honor the original temporary visibility.");
         Check(!command.Contains("using var transaction = new Transaction(document, \"AVA – vorherige", StringComparison.Ordinal)
-            && command.Contains("if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)) return;", StringComparison.Ordinal)
+            && System.Text.RegularExpressions.Regex.IsMatch(command, System.Text.RegularExpressions.Regex.Escape(resetGuard)
+                + @"\s*\|\| AvaIdlingSubscription\.IsStopping \|\| \(Window == null && RunWindow == null\)\) return;")
             && command.Contains("pendingReset", StringComparison.Ordinal)
             && command.Contains("X31ReviewTransactionRecovery.Resolve(", StringComparison.Ordinal),
             "A Pending reset must retain its transaction and stop this request before another transaction starts.");

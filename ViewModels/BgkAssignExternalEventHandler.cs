@@ -40,7 +40,7 @@ namespace BIMassist
 
         public bool TrySetRequest(BgkAssignRequest req)
         {
-            if (_req != null || HasPendingProjectWrite) return false;
+            if (_req != null || HasPendingProjectWrite || (req.AvaProjectTypeOnly && AvaIdlingSubscription.IsStopping)) return false;
             _req = req;
             return true;
         }
@@ -56,6 +56,7 @@ namespace BIMassist
         {
             if (_req == null) return;
 
+            if (_req.AvaProjectTypeOnly && AvaIdlingSubscription.IsStopping) { CancelRequest(_req); return; }
             UIDocument uidoc = app.ActiveUIDocument;
             Document doc = uidoc?.Document;
             if (CanContinue?.Invoke() == false || doc == null || _req.TargetDocument == null || !_req.TargetDocument.IsValidObject
@@ -85,6 +86,7 @@ namespace BIMassist
                                 "Elemente für BGK-Übertragung wählen und mit ENTER bestätigen")
                                 .Select(reference => reference.ElementId).Distinct().ToList();
                     }
+                    if (_req.AvaProjectTypeOnly && AvaIdlingSubscription.IsStopping) return;
                     if (CanContinue?.Invoke() == false || !doc.IsValidObject || !doc.Equals(app.ActiveUIDocument?.Document))
                         throw new InvalidOperationException("Das aktive Revit-Projekt hat sich während der Auswahl geändert.");
                     if (_req.AvaProjectTypeOnly && ids.Count > 0)
@@ -157,13 +159,15 @@ namespace BIMassist
                 }
             }
 
-            if (new TaskDialog("AVA – BGK zuweisen")
+            var answer = new TaskDialog("AVA – BGK zuweisen")
             {
                 MainInstruction = "BGK-Daten den ausgewählten Projekttypen zuweisen?",
                 MainContent = $"Betroffene Projekttypen: {types.Count}\n\nDie Werte gelten für alle Instanzen dieser Typen.",
                 CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
                 DefaultButton = TaskDialogResult.No
-            }.Show() != TaskDialogResult.Yes)
+            }.Show();
+            if (AvaIdlingSubscription.IsStopping) return;
+            if (answer != TaskDialogResult.Yes)
                 throw new InvalidOperationException("BGK-Zuweisung abgebrochen. Keine Daten geändert.");
             if (CanContinue?.Invoke() == false || !document.IsValidObject
                 || !document.Equals(app.ActiveUIDocument?.Document)
@@ -174,7 +178,10 @@ namespace BIMassist
             var terminal = TransactionStatus.Uninitialized;
             string? failure = null;
             var ready = false;
-            app.Idling += OnIdling;
+            // This delegate owns the local transaction even after AVA drops the handler.
+            // Register before Start, so shutdown can detach and retain it without recovery.
+            AvaIdlingSubscription? idling = null;
+            idling = new AvaIdlingSubscription(app, OnIdling);
             HasPendingProjectWrite = true;
             try
             {
@@ -194,7 +201,7 @@ namespace BIMassist
             catch (Exception ex) { failure = ex.Message; }
 
             Complete();
-            if (HasPendingProjectWrite)
+            if (!AvaIdlingSubscription.IsStopping && HasPendingProjectWrite)
                 Report?.Invoke("BGK-Zuweisung noch nicht bestätigt; Revit verarbeitet die Transaktion.");
 
             ElementType GetType(ElementId id) => document.GetElement(id) as ElementType
@@ -219,6 +226,7 @@ namespace BIMassist
 
             void Complete()
             {
+                if (AvaIdlingSubscription.IsStopping) return;
                 ready = false;
                 try
                 {
@@ -227,12 +235,12 @@ namespace BIMassist
                         var recovery = X31ReviewTransactionRecovery.Resolve(current.GetStatus, current.RollBack,
                             TransactionStatus.Started, TransactionStatus.Pending,
                             s => s is TransactionStatus.Uninitialized or TransactionStatus.Committed or TransactionStatus.RolledBack);
-                        if (!recovery.CanDispose) return;
+                        if (AvaIdlingSubscription.IsStopping || !recovery.CanDispose) return;
                         terminal = recovery.Status;
                         current.Dispose();
                         transaction = null;
                     }
-                    app.Idling -= OnIdling;
+                    if (AvaIdlingSubscription.IsStopping || idling?.TryDetach() != true) return;
                     HasPendingProjectWrite = false;
                     if (terminal != TransactionStatus.Committed)
                         Report?.Invoke("BGK-Typwerte nicht gespeichert: " + (failure ?? "Revit hat die Transaktion zurückgenommen."));

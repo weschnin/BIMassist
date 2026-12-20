@@ -93,6 +93,7 @@ public sealed class Document
     public TransactionStatus CommitResult = TransactionStatus.Committed, StartResult = TransactionStatus.Started;
     public bool CorruptAfterCommit, CorruptFamilyAfterCommit, ThrowRollback, ThrowDispose, ForcedModal;
     public Transaction? LastTransaction;
+    public Action? DuringCommit;
     public override bool Equals(object? obj) => obj is Document other && ReferenceEquals(Identity, other.Identity);
     public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Identity);
     public Element? GetElement(ElementId id) { ApiContext.Require(); return Types.Cast<Element>().Concat(Instances).SingleOrDefault(s => s.Id == id); }
@@ -122,6 +123,7 @@ public sealed class Transaction : IDisposable
     private Dictionary<FamilyType, Dictionary<FamilyParameter, string?>> familySnapshot = [];
     public TransactionStatus Status;
     public bool Disposed;
+    public (int Status, int RollBack, int Dispose) Calls;
     public Transaction(Document document, string name) { this.document = document; document.LastTransaction = this; }
     public TransactionStatus Start()
     {
@@ -135,6 +137,7 @@ public sealed class Transaction : IDisposable
     public TransactionStatus Commit()
     {
         Status = document.CommitResult;
+        document.DuringCommit?.Invoke();
         if (Status == TransactionStatus.Committed && document.CorruptAfterCommit) foreach (var p in snapshot.Keys) p.Value = "corrupt";
         if (Status == TransactionStatus.Committed && document.CorruptFamilyAfterCommit)
             foreach (var type in familySnapshot.Keys)
@@ -143,9 +146,10 @@ public sealed class Transaction : IDisposable
         if (Status == TransactionStatus.RolledBack) foreach (var (type, values) in familySnapshot) type.Values = new(values);
         document.IsModifiable = Status is TransactionStatus.Started or TransactionStatus.Pending; return Status;
     }
-    public TransactionStatus GetStatus() { ApiContext.Require(); return Status; }
+    public TransactionStatus GetStatus() { Calls.Status++; ApiContext.Require(); return Status; }
     public TransactionStatus RollBack()
     {
+        Calls.RollBack++;
         if (document.ThrowRollback) throw new InvalidOperationException("rollback failed");
         foreach (var pair in snapshot) pair.Key.Value = pair.Value;
         foreach (var (type, values) in familySnapshot) type.Values = new(values);
@@ -153,6 +157,7 @@ public sealed class Transaction : IDisposable
     }
     public void Dispose()
     {
+        Calls.Dispose++;
         if (document.ThrowDispose) throw new InvalidOperationException("dispose failed");
         if (Status == TransactionStatus.Started) RollBack();
         Disposed = true;

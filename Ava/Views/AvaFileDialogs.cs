@@ -16,6 +16,7 @@ public static class AvaFileDialogs
     public static OpenFileDialog OpenCatalog(string kind) => kind switch
     {
         "lv" => Open("LV X82 importieren", "GAEB DA82/3.3", ".x82"),
+        "lv-supplements" => Open("LV-Ergänzungen aus X82 importieren", "GAEB DA82/3.3", ".x82"),
         "parameters" => Open("Gemeinsame Parameter importieren", "Gemeinsame Parameter", ".txt"),
         _ => throw new ArgumentException("Unbekannter AVA-Katalogtyp.", nameof(kind))
     };

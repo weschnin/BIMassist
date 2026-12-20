@@ -33,7 +33,7 @@ internal static class Program
          new("u", "b", ["3"], "3", "Missing", "", "m")]) };
     private static AvaQuantityRun Run(AvaTemplate template) => new(1, Guid.NewGuid(), DateTimeOffset.UtcNow, "Project", "", "Model", TemplateJson.Serialize(template),
         new[] { "p", "z", "u" }.Select((id, i) => new AvaQuantityRecord(Guid.NewGuid(), AvaQuantityRunCodec.CreateBimassistId(i+1), id, (i+1).ToString(), id, "m", (i+1).ToString(), "x", "2", "", "", "", "", 2m)).ToArray());
-    private static AvaQuantityRunWindow Window(AvaQuantityRun run, Action<IReadOnlyList<string>, bool>? mark = null,
+    private static AvaQuantityRunWindow Window(AvaQuantityRun run, Action<IReadOnlyList<string>, bool, bool>? mark = null,
         IReadOnlySet<long>? computed = null) =>
         new(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { }, postSetComputed: mark, initiallyComputedElementIds: computed);
     private static void RestorePreviousDefaults()
@@ -49,7 +49,7 @@ internal static class Program
             var window = new AvaQuantityRunWindow(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { }, settings: old);
             try
             {
-                window.Show(); Pump(); var state = window.CaptureSettings();
+                ShowPane(window); Pump(); var state = window.CaptureSettings();
                 Check(state.Columns.Skip(5).Take(4).Select(col => col.Key).SequenceEqual(["Result", "Unit", "UnitPrice", "LinePrice"]),
                     "Projects still carrying an exact previous standard layout must show Ergebnis, Einheit, EP, GP in that order.");
                 Check(state.Columns[0].Key == "RevitElementId" && state.Columns[1] is { Key: "Ordinal", Width: 147, ManuallySized: true }
@@ -63,9 +63,9 @@ internal static class Program
                 var reopened = new AvaQuantityRunWindow(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { }, settings: custom);
                 try { Check(reopened.CaptureSettings().Columns.Select(col => col.Key).SequenceEqual(oldOrder),
                     "An explicitly rearranged layout remains untouched even when it matches the former default order."); }
-                finally { reopened.Close(); }
+                finally { ClosePane(reopened); }
             }
-            finally { window.Close(); Pump(); }
+            finally { ClosePane(window); Pump(); }
         }
     }
     private static void QuantityToolbar()
@@ -75,13 +75,13 @@ internal static class Program
             () => actions.Add("export:X31"), () => actions.Add("export:X82"), _ => { }, visible => actions.Add($"calculate:{visible}"),
             postMissing: isolate => actions.Add($"missing:{isolate}"), postExcel: table => actions.Add($"excel:{table.Rows.Count}"),
             openX31Viewer: () => actions.Add("viewer:X31"), openX82Viewer: () => actions.Add("viewer:X82"),
-            openTemplate: () => actions.Add("template"), postReadSelection: () => actions.Add("read-selection"),
+            postReadSelection: () => actions.Add("read-selection"),
             postUncomputedIsolation: () => actions.Add("uncomputed"), postResetIsolation: () => actions.Add("reset-isolation"));
         var previousTheme = BIMassist.UI.Services.ThemeService.Current;
         try
         {
             window.Width = window.MinWidth;
-            window.Show(); Pump();
+            ShowPane(window); Pump();
             var layout = (Grid)window.Content;
             var toolbarButtons = Descendants(window).OfType<Button>().Where(button => button.Content is string).ToArray();
             Check(toolbarButtons.Length >= 14, "All quantity actions must remain individually visible.");
@@ -115,8 +115,8 @@ internal static class Program
             var scope = Descendants(window).OfType<CheckBox>().Single(box => Equals(box.Content, "Nur sichtbare Elemente"));
             var options = (StackPanel)scope.Parent;
             Check(options.Children.Cast<UIElement>().Skip(options.Children.IndexOf(scope) + 1)
-                    .SequenceEqual([buttons["AVA-Vorlage öffnen"], buttons["Filter zurücksetzen"], buttons["Isolierung aufheben"]]),
-                "Template, table-filter reset and view-isolation reset must be adjacent, in that order, after the scope checkbox.");
+                    .SequenceEqual([buttons["Filter zurücksetzen"], buttons["Isolierung aufheben"], buttons["Ergebnisbericht speichern …"]]),
+                "Table-filter reset, view-isolation reset and report must be adjacent, in that order, after the scope checkbox.");
             var clear = buttons["Filter zurücksetzen"];
             var reset = buttons["Isolierung aufheben"];
             Check(actions.Count == 0 && !clear.IsEnabled && reset.IsEnabled,
@@ -125,14 +125,14 @@ internal static class Program
                 && buttons["Revit-Auswahl markieren"].ToolTip is string markHelp
                 && markHelp.Contains("Tabellenfilter zurückgesetzt") && markHelp.Contains("Revit-Auswahl und -Ansicht bleiben unverändert"),
                 "Tooltips must distinguish a Revit isolation reset from the table-only marking and filter changes.");
-            string[] firstActions = ["X31-Format Viewer", "X82-Format Viewer", "AVA-Vorlage öffnen", "Isolierung aufheben", "X31 Mengen exportieren", "X82 LV exportieren", "Excel exportieren",
+            string[] firstActions = ["X31-Format Viewer", "X82-Format Viewer", "Isolierung aufheben", "X31 Mengen exportieren", "X82 LV exportieren", "Excel exportieren",
                 "Neu berechnen", "Revit-Auswahl markieren", "Fehlende Elemente selektieren", "Fehlende Elemente isolieren", "Nicht geprüfte Elemente isolieren"];
             foreach (var caption in firstActions) buttons[caption].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var grid = Descendants(window).OfType<DataGrid>().Single();
             grid.SelectedItem = grid.Items[0];
             foreach (var caption in new[] { "Zeilen in Revit selektieren", "Zeilen in Revit isolieren" })
                 buttons[caption].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(actions.SequenceEqual(new[] { "viewer:X31", "viewer:X82", "template", "reset-isolation", "export:X31", "export:X82", "excel:3",
+            Check(actions.SequenceEqual(new[] { "viewer:X31", "viewer:X82", "reset-isolation", "export:X31", "export:X82", "excel:3",
                 "calculate:False", "read-selection", "missing:False", "missing:True", "uncomputed", "model:1:False", "model:1:True" }),
                 "Calculation, model, export and viewer buttons must each invoke their own action once.");
             typeof(AvaQuantityRunWindow).GetMethod("SetColumnFilter", BindingFlags.NonPublic | BindingFlags.Instance)!
@@ -145,7 +145,7 @@ internal static class Program
             Check(grid.Items.Count == 3 && !clear.IsEnabled && actions.SequenceEqual(["reset-isolation"]),
                 "Table-filter reset must restore rows without posting a Revit action.");
         }
-        finally { window.Close(); BIMassist.UI.Services.ThemeService.SetTheme(previousTheme); Pump(); }
+        finally { ClosePane(window); BIMassist.UI.Services.ThemeService.SetTheme(previousTheme); Pump(); }
     }
     private static void FinancialColumnsAndFilters()
     {
@@ -156,7 +156,7 @@ internal static class Program
         var window = Window(run);
         try
         {
-            window.Show(); Pump();
+            ShowPane(window); Pump();
             var grid = Descendants(window).OfType<DataGrid>().Single();
             DataGridColumn Column(string caption) => grid.Columns.SingleOrDefault(column => Equals(column.Header, caption))
                 ?? throw new Exception($"Missing money column: {caption}");
@@ -179,14 +179,14 @@ internal static class Program
             window.SetRun(run with { Records = [run.Records[0] with { Result = 1m }] }); Pump();
             Check(grid.Items.Count == 1 && net.Text == "10,01 €", "Recalculation must refresh the new view and its rounded total.");
         }
-        finally { window.Close(); Pump(); }
+        finally { ClosePane(window); Pump(); }
     }
     private static void FinancialFooter()
     {
         var template = Template(); var window = Window(Run(template));
         try
         {
-            window.Show(); Pump();
+            ShowPane(window); Pump();
             var footer = Descendants(window).OfType<TextBlock>().SingleOrDefault(t => t.Name == "QuantityFinancialTotals");
             Check(footer != null, "Missing bottom net/gross totals");
             var rate = Descendants(window).OfType<TextBox>().SingleOrDefault(t => t.Name == "QuantityVatPercent");
@@ -234,7 +234,7 @@ internal static class Program
             foreach (var amount in new[] { net!, vat!, gross! })
                 Check(!Equals(amount.Foreground, window.FindResource("Brush.Error")), "Complete totals must clear the error color");
         }
-        finally { window.Close(); Pump(); }
+        finally { ClosePane(window); Pump(); }
     }
     private static void SetAllComputed()
     {
@@ -244,11 +244,11 @@ internal static class Program
             run.Records[0] with { RecordId = Guid.NewGuid(), RevitElementId = "0" },
             run.Records[0] with { RecordId = Guid.NewGuid(), RevitElementId = "-5" },
             run.Records[0] with { RecordId = Guid.NewGuid(), RevitElementId = "+7" }] };
-        var requests = new List<(IReadOnlyList<string> Ids, bool Value)>();
-        var window = Window(run, (ids, value) => requests.Add((ids, value)));
+        var requests = new List<(IReadOnlyList<string> Ids, bool Value, bool FromCheckbox)>();
+        var window = Window(run, (ids, value, fromCheckbox) => requests.Add((ids, value, fromCheckbox)));
         try
         {
-            window.Show(); Pump();
+            ShowPane(window); Pump();
             var grid = Descendants(window).OfType<DataGrid>().Single();
             var buttons = Descendants(window).OfType<Button>().Where(button => button.Content is string)
                 .ToDictionary(button => (string)button.Content);
@@ -262,13 +262,13 @@ internal static class Program
             buttons[MarkAll].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             buttons[UnmarkAll].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(requests.Count == 2 && requests[0].Value && !requests[1].Value
-                && requests.All(request => request.Ids.SequenceEqual(new[] { "1", "2", "3" })),
-                "Each bulk button must post one request for every valid distinct ElementID in the unfiltered run.");
+                && requests.All(request => !request.FromCheckbox && request.Ids.SequenceEqual(new[] { "1", "2", "3" })),
+                "Each bulk button must post one explicit request for every valid distinct ElementID in the unfiltered run.");
             window.SetRun(run with { Records = [run.Records[1]] }); Pump();
             buttons[MarkAll].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(requests.Count == 3 && requests[2].Ids.SequenceEqual(new[] { "2" }), "Bulk actions must use the current run after refresh.");
         }
-        finally { window.Close(); Pump(); }
+        finally { ClosePane(window); Pump(); }
     }
 
     private static void MenuClick(ContextMenu menu, string caption) => menu.Items.OfType<MenuItem>()
@@ -298,11 +298,11 @@ internal static class Program
         run = run with { Records = [.. run.Records, run.Records[0] with { RecordId = Guid.NewGuid(), RevitElementId = "001" },
             run.Records[0] with { RecordId = Guid.NewGuid(), RevitElementId = "not-an-id" },
             .. Enumerable.Range(4, 146).Select(id => run.Records[0] with { RecordId = Guid.NewGuid(), RevitElementId = id.ToString() })] };
-        var requests = new List<(IReadOnlyList<string> Ids, bool Value)>();
-        var window = Window(run, (ids, value) => requests.Add((ids, value)), new HashSet<long> { 2 });
+        var requests = new List<(IReadOnlyList<string> Ids, bool Value, bool FromCheckbox)>();
+        var window = Window(run, (ids, value, fromCheckbox) => requests.Add((ids, value, fromCheckbox)), new HashSet<long> { 2 });
         try
         {
-            window.Show(); Pump();
+            ShowPane(window); Pump();
             var grid = Descendants(window).OfType<DataGrid>().Single();
             var computed = grid.Columns.Single(column => Equals(column.Header, "geprüft"));
             var first = grid.Items[0]; var second = grid.Items[1]; var third = grid.Items[2]; var alias = grid.Items[3];
@@ -315,7 +315,7 @@ internal static class Program
                 grid.SelectedItems.Clear();
                 foreach (var item in items) grid.SelectedItems.Add(item);
             }
-            void AssertLast(bool desired, params string[] ids) => Check(requests[^1].Value == desired
+            void AssertLast(bool desired, params string[] ids) => Check(requests[^1].FromCheckbox && requests[^1].Value == desired
                 && requests[^1].Ids.ToHashSet().SetEquals(ids) && requests[^1].Ids.Count == ids.Length,
                 $"Expected {desired} for {string.Join(',', ids)}, got {requests[^1].Value} for {string.Join(',', requests[^1].Ids)}.");
 
@@ -375,7 +375,7 @@ internal static class Program
             window.SetRun(run); Pump();
             Check(requests.Count == 4, "Refreshing bindings for a new snapshot must not post writes.");
         }
-        finally { window.Close(); Pump(); }
+        finally { ClosePane(window); Pump(); }
     }
 
     private static void MouseClick(CheckBox check, Action mutateSelection)
@@ -404,7 +404,7 @@ internal static class Program
         var window = Window(run);
         try
         {
-            window.Show(); Pump(); var grid = Descendants(window).OfType<DataGrid>().Single();
+            ShowPane(window); Pump(); var grid = Descendants(window).OfType<DataGrid>().Single();
             var defaultHeaders = grid.Columns.OrderBy(column => column.DisplayIndex)
                 .Select(column => column.Header?.ToString()).ToArray();
             Check(defaultHeaders.SequenceEqual(new[] { "Revit-ElementID", "OZ", "Kurztext", "Formel mit Parametern",
@@ -443,12 +443,12 @@ internal static class Program
             var reopened = new AvaQuantityRunWindow(narrowRun, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { }, settings: saved);
             try
             {
-                reopened.Show(); Pump();
+                ShowPane(reopened); Pump();
                 var resized = Descendants(reopened).OfType<DataGrid>().Single().Columns.Single(column => column.Header.ToString() == "Ergebnis");
                 reopened.SetRun(narrowRun); Pump();
                 Check(resized.Width.Value == 222, "A project-saved manual width must survive reopening and recalculation.");
             }
-            finally { reopened.Close(); Pump(); }
+            finally { ClosePane(reopened); Pump(); }
 
             var legacy = new AvaQuantityViewSettings { Columns = [new("Ordinal", 0, true, 181, true),
                 new("Unit", 1, true, 91, true), new("FamilyName", 2, false, 155, true),
@@ -458,7 +458,7 @@ internal static class Program
                 settings: legacy, postSettings: posts.Add);
             try
             {
-                restored.Show(); Pump();
+                ShowPane(restored); Pump();
                 var rg = Descendants(restored).OfType<DataGrid>().Single();
                 var expected = new[] { "Ordinal", "Unit", "FamilyName", "FormulaWithValues", "Kurztext", "Result" };
                 Check(rg.Columns.OrderBy(column => column.DisplayIndex).Take(expected.Length).Select(column => column.SortMemberPath).SequenceEqual(expected),
@@ -484,13 +484,13 @@ internal static class Program
                 var customOrderWindow = new AvaQuantityRunWindow(narrowRun, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { }, settings: custom);
                 try
                 {
-                    customOrderWindow.Show(); Pump();
+                    ShowPane(customOrderWindow); Pump();
                     var reopenedOrder = Descendants(customOrderWindow).OfType<DataGrid>().Single().Columns.OrderBy(column => column.DisplayIndex)
                         .Select(column => column.SortMemberPath).ToArray();
                     Check(reopenedOrder[0] == "Bgk" && reopenedOrder[^1] == "UnitPrice",
                         "Independently moved columns must retain their order after reopening.");
                 }
-                finally { customOrderWindow.Close(); Pump(); }
+                finally { ClosePane(customOrderWindow); Pump(); }
                 var rgUnit = rg.Columns.Single(column => column.SortMemberPath == "Unit");
                 rgUnit.DisplayIndex = 7;
                 typeof(DataGrid).GetMethod("OnColumnReordered", BindingFlags.NonPublic | BindingFlags.Instance)!
@@ -499,10 +499,23 @@ internal static class Program
                 Check(rgUnit.DisplayIndex == 7 && posts[^1].Columns.Single(column => column.Key == "Unit").DisplayIndex == 7,
                     "Dragging Einheit must retain its independent user-selected position.");
             }
-            finally { restored.Close(); Pump(); }
+            finally { ClosePane(restored); Pump(); }
         }
-        finally { window.Close(); Pump(); }
+        finally { ClosePane(window); Pump(); }
     }
+    private static void ShowPane(AvaQuantityRunWindow pane) => new Window
+    {
+        Content = pane, Width = double.IsNaN(pane.Width) ? 1560 : pane.Width + 32, Height = 760,
+        ShowInTaskbar = false
+    }.Show();
+
+    private static void ClosePane(AvaQuantityRunWindow pane)
+    {
+        var owner = System.Windows.Window.GetWindow(pane);
+        pane.ClosePresentation();
+        owner?.Close();
+    }
+
     private static void SupplementPriceDraft()
     {
         var editor = new TemplateEditor();

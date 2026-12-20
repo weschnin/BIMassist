@@ -40,12 +40,14 @@ Read-only inventory of **every tracked production C# and XAML source**. Test/gen
 
 Counts distinguish 28 named Window classes from three visible ad-hoc Window sites and one hidden native-dialog owner. Add one Page and one UserControl for 34 WPF root definitions/sites including hidden plumbing. These are source definitions/sites, not simultaneously open runtime instances.
 
+The counts above describe the historical snapshot. The current migration manifest also tracks the embedded quantity pane: LV/AVA now has one modeless workspace, and `AvaQuantityRunWindow` is a `UserControl`, not another top-level window.
+
 ## Every declared WPF root
 
 | Class | Path / line | Construction and integration |
 |---|---|---|
-| `AvaQuantityRunWindow` (Window) | `Ava/Views/AvaQuantityRunWindow.cs:17` | Modeless singleton; AvaQuantityRunWindowHost + X31ReviewExternalEventHandler + settings session; Revit HWND owner. **Integrate:** Attach local theme in constructor and host reuse; preserve QuantityGrid, mandatory columns, numeric-ID sort, grouping, filters/context menus, ordered XLSX snapshot, settings observers and close flush; toolbar remains two rows. |
-| `AvaTemplateWindow` (Window) | `Ava/Views/AvaTemplateWindow.cs:11` | Modeless singleton; AvaTemplateWindowHost.Session; Revit HWND ownership deliberately independent of quantity owner; dirty-close guard. **Integrate:** Attach local theme before composing controls; centralize EditorUi factories without changing actions, dialog contracts, dirty navigation guards, catalog expansion/restore or host callbacks. |
+| `AvaQuantityRunWindow` (UserControl) | `Ava/Views/AvaQuantityRunWindow.cs` | Embedded in **8 Mengenermittlung**; owns no HWND. The project-bound quantity host wires the Revit ExternalEvent, settings session and file viewers. Preserve local theming, mandatory columns, numeric-ID sort, grouping, filters/context menus, ordered XLSX snapshot and settings cleanup; toolbar remains two rows. |
+| `AvaTemplateWindow` (Window) | `Ava/Views/AvaTemplateWindow.cs` | Single modeless **LV/AVA** workspace, Revit HWND-owned through AvaTemplateWindowHost. Owns the quantity pane and file viewer windows. Tab changes do not invoke the dirty-close guard; actual workspace close still does. |
 | `BgkEntryEditorWindow` (Window) | `Ava/Views/BgkEntryEditorWindow.cs:10` | Modal child of AvaTemplateWindow; edits catalog snapshot. **Integrate:** Theme local editor root; retain per-type editing, accept/cancel and validation. |
 | `LvPositionDetailsWindow` (Window) | `Ava/Views/LvPositionDetailsWindow.cs:8` | Modeless owned child from AvaTemplateWindow catalog double-click. **Integrate:** Theme its own Window; preserve read-only full plain-text description and parent ownership. |
 | `LvPositionPickerWindow` (Window) | `Ava/Views/LvPositionPickerWindow.cs:9` | Legacy multi-select picker; no production constructor call found (tests still construct it); owns ad-hoc longtext child. **Integrate:** Include in kit coverage despite no production caller; preserve tests/checkbox behavior; do not restore obsolete picker into current single-position workflow. |

@@ -27,7 +27,7 @@ internal static class BgkReferenceImportWorkflow
             if (references.Length == 0)
                 throw new InvalidOperationException("Es ist kein weiteres geöffnetes Projekt als Referenz verfügbar.");
             var reference = selectReference?.Invoke(uiapp, references);
-            if (reference == null) return Result.Cancelled;
+            if (reference == null || isCurrent?.Invoke() == false) return Result.Cancelled;
             if (!reference.IsValidObject || reference.IsFamilyDocument || !references.Contains(reference))
                 throw new InvalidOperationException("Das Referenzprojekt wurde geschlossen oder ist nicht mehr verfügbar.");
 
@@ -57,13 +57,17 @@ internal static class BgkReferenceImportWorkflow
                 };
                 if (reportDialog.Show() == TaskDialogResult.Yes && isCurrent?.Invoke() != false)
                 {
-                    try { SaveSkippedReport(skipped, selectReport ?? ChooseReportPath, activeDocument.PathName, reference.PathName); }
-                    catch (Exception ex) { TaskDialog.Show("Bericht konnte nicht gespeichert werden", ex.Message); }
+                    try { SaveSkippedReport(skipped, selectReport ?? ChooseReportPath, activeDocument.PathName, reference.PathName, isCurrent); }
+                    catch (Exception ex)
+                    {
+                        if (isCurrent?.Invoke() != false) TaskDialog.Show("Bericht konnte nicht gespeichert werden", ex.Message);
+                    }
                 }
             }
             if (!hasChanges)
             {
                 ShowResult();
+                if (isCurrent?.Invoke() == false) return Result.Cancelled;
                 report?.Invoke("BGK-Abgleich abgeschlossen. Keine BGK-Typwerte geändert.");
                 return Result.Succeeded;
             }
@@ -156,10 +160,10 @@ internal static class BgkReferenceImportWorkflow
     }
 
     private static void SaveSkippedReport(IReadOnlyList<BgkTransferDecision> skipped, Func<string?> selectReport,
-        string? targetProjectPath, string? referenceProjectPath)
+        string? targetProjectPath, string? referenceProjectPath, Func<bool>? isCurrent)
     {
         var path = selectReport();
-        if (path == null) return;
+        if (path == null || isCurrent?.Invoke() == false) return;
         if (!string.Equals(Path.GetExtension(path), ".txt", StringComparison.OrdinalIgnoreCase))
             throw new IOException("Für den BGK-Bericht bitte eine TXT-Datei auswählen.");
         static string Cell(string value) => value.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
@@ -177,9 +181,9 @@ internal static class BgkReferenceImportWorkflow
                 CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
                 DefaultButton = TaskDialogResult.No
             };
-            return confirmation.Show() == TaskDialogResult.Yes;
+            return confirmation.Show() == TaskDialogResult.Yes && isCurrent?.Invoke() != false;
         });
-        if (destination == null) return;
+        if (destination == null || isCurrent?.Invoke() == false) return;
         destination.Save(path, temporary => File.WriteAllText(temporary, report.ToString(), new UTF8Encoding(true)));
         TaskDialog.Show("BGK-Übernahme", "Bericht gespeichert: " + path);
     }

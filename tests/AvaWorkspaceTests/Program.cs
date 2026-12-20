@@ -124,7 +124,28 @@ internal static class Program
                 }
                 finally { window.Close(); }
             });
-            Test("template navigation is modeless and uses the actual save/close guard", TestTakeoffNavigation);
+            Test("LV/AVA hosts Mengenermittlung as register 8 without closing the editing workspace", () => {
+                var window = Window(new AvaWorkspace(Path.Combine(directory, "unified-settings.json")));
+                int closePrompts = 0;
+                Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => { closePrompts++; return MessageBoxResult.No; }));
+                try
+                {
+                    window.Show();
+                    var tabs = (TabControl)window.FindName("EditorTabs");
+                    Check(tabs.Items.Count == 8 && ((TabItem)tabs.Items[7]).Header.ToString() == "8 Mengenermittlung", "Expected a dedicated real register 8 in LV/AVA");
+                    Check(window.Title.StartsWith("LV/AVA", StringComparison.Ordinal), "The workspace caption must start with LV/AVA");
+                    Check(window.FindName("OpenQuantityTakeoff") == null, "The obsolete navigation button is still registered");
+                    var name = (TextBox)window.FindName("ProfileName");
+                    name.Text = "Do not discard this change";
+                    tabs.SelectedIndex = 7;
+                    window.UpdateLayout();
+                    tabs.SelectedIndex = 0;
+                    Check(window.IsVisible && name.Text == "Do not discard this change" && closePrompts == 0,
+                        "Switching to Mengenermittlung closed, discarded or saved edits in the workspace");
+                }
+                finally { window.Close(); }
+            });
+            Test("LV/AVA remains modeless and real closing still uses the save guard", TestModelessClose);
             Test("actual editor auto-loads same last editing template on two reopens cleanly", () => {
                 string path = Template("reopen.json", "Automatically reopened");
                 string settings = Path.Combine(directory, "reopen-settings.json"); new AvaWorkspace(settings).Remember(path);
@@ -183,12 +204,11 @@ internal static class Program
                         "the actual editor did not show formula diagnostics after loading the draft");
                     Reject(() => workspace.LoadLast(), "FORMULA_DIMENSION");
                     Reject(() => editor.SaveAs(path), "FORMULA_DIMENSION");
-                    Check(!Call<bool>(window, "TryCloseForTakeoff") && window.IsVisible
-                        && reportedErrors.Count == 0
-                        && ((TabControl)window.FindName("EditorTabs")).SelectedIndex == 6
-                        && Field<DataGrid>(window, "diagnostics").SelectedItem is Diagnostic { Code: "FORMULA_DIMENSION" }
-                        && Field<TextBlock>(window, "status").Text.Contains("Mengenermittlung blockiert", StringComparison.Ordinal),
-                        "invalid draft incorrectly closed or showed a modal instead of taking the user to validation diagnostics");
+                    window.ShowQuantityTab();
+                    var draftSnapshot = window.CaptureTakeoffTemplate();
+                    Reject(() => TemplateEditor.EnsureValid(TemplateJson.Deserialize(draftSnapshot.Json)), "FORMULA_DIMENSION");
+                    Check(window.IsVisible && reportedErrors.Count == 0 && ((TabControl)window.FindName("EditorTabs")).SelectedIndex == 7,
+                        "Opening the quantity tab must leave the editable invalid draft open without saving or throwing");
 
                     var mapping = editor.Document.Mappings.Single();
                     var mappingEditor = new MappingEditorWindow(editor.Document, mapping, null, null, null, editor.AllowsInvalidDraft);
@@ -211,8 +231,8 @@ internal static class Program
                     Check(TemplateValidator.Validate(TemplateJson.Load(repairedPath)).All(d => d.Severity != DiagnosticSeverity.Error)
                         && workspace.LoadLast().Name == invalid.Name,
                         "the corrected template did not save and become the valid remembered working template");
-                    Check(Call<bool>(window, "TryCloseForTakeoff") && !window.IsVisible,
-                        "takeoff navigation stayed blocked after the repaired template passed validation and was saved");
+                    TemplateEditor.EnsureValid(TemplateJson.Deserialize(window.CaptureTakeoffTemplate().Json));
+                    Check(window.IsVisible, "Capturing the repaired template unexpectedly closed the workspace");
                 }
                 finally { window.Close(); }
                 Check(File.ReadAllBytes(path).SequenceEqual(original), "closing the repaired draft changed its original source");
@@ -525,11 +545,11 @@ internal static class Program
                 var named = (Microsoft.Win32.SaveFileDialog)type!.GetMethod("SaveTemplate")!.Invoke(null, new object?[] { "Save", Path.Combine(directory, "current.json") })!;
                 Check(named.FileName == "current.json", "Save As default lost editing filename");
             });
-            Test("editor notice keeps calculation outside the file editor and names both navigation paths", () => {
+            Test("editor notice explains the template used by register 8", () => {
                 var window = Window(new AvaWorkspace(Path.Combine(directory, "notice-settings.json")));
                 var text = string.Join(" ", ((DockPanel)window.Content).Children.OfType<TextBlock>().Select(b => b.Text));
-                Check(!text.Contains("kein X31") && text.Contains("Zur Mengenermittlung") && text.Contains("Ribbon"),
-                    "Editor notice must explain the button in Revit as well as direct ribbon access.");
+                Check(text.Contains("Register 8") && text.Contains("aktuellen Bearbeitungsstand") && text.Contains("nicht gespeichert")
+                    && !text.Contains("Zur Mengenermittlung"), "Editor notice must explain the snapshot and avoid retired navigation.");
                 window.Close();
             });
             Test("parameterless editor supports isolated default-workspace path without real user settings", () => {
@@ -566,20 +586,18 @@ internal static class Program
         return output;
     }
     private static string Settings => Path.Combine(directory, "settings", "workspace.json");
-    private static void TestTakeoffNavigation()
+    private static void TestModelessClose()
     {
         var path = Template("navigate.json", "Remembered for navigation");
         var workspace = new AvaWorkspace(Path.Combine(directory, "navigate-settings.json"));
         workspace.Remember(path);
         var window = new AvaTemplateWindow(workspace);
-        window.TakeoffNavigationEnabled = true;
-        var nav = (Button)window.FindName("OpenQuantityTakeoff");
+
         var prompt = MessageBoxResult.Cancel;
         var errors = 0;
         Hook(window, "DraftPrompt", (Func<int, bool>)(_ => true));
         Hook(window, "ErrorReporter", (Action<Exception>)(_ => errors++));
-        var requests = 0;
-        Hook(window, "PostTakeoffNavigation", (Action)(() => requests++));
+
         var prompts = 0;
         Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => { prompts++; return prompt; }));
         var closed = false;
@@ -602,21 +620,26 @@ internal static class Program
             Check(!unexpectedlyModal && window.IsVisible && new WindowInteropHelper(window).Owner == handle && IsWindowEnabled(handle),
                 "Real WPF modeless ownership must leave the native Revit parent enabled for input.");
             var name = (TextBox)window.FindName("ProfileName");
-            Check(nav.IsVisible && nav.IsEnabled && name.Text == "Remembered for navigation", "Modeless editor must load the remembered file and offer navigation.");
-            name.Text = "Saved via navigation";
-            nav.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(window.IsVisible && requests == 1 && prompts == 0, "Click must post only; the validated host callback owns the guarded close.");
-            Check(!Call<bool>(window, "TryCloseForTakeoff") && window.IsVisible && prompts == 1 && name.Text == "Saved via navigation",
+            Check(name.Text == "Remembered for navigation", "Modeless editor must load the remembered file.");
+            name.Text = "Saved by closing";
+            window.ShowQuantityTab();
+            var snapshot = window.CaptureTakeoffTemplate();
+            Check(window.IsVisible && prompts == 0 && snapshot.IsDirty && snapshot.Path == path
+                && TemplateJson.Deserialize(snapshot.Json).Name == "Saved by closing" && TemplateJson.Load(path).Name == "Remembered for navigation",
+                "Register 8 must capture the live edits without saving or closing.");
+            window.Close();
+            Check(window.IsVisible && prompts == 1 && name.Text == "Saved by closing",
                 "Cancel must preserve the open editor and its edits.");
             prompt = MessageBoxResult.Yes;
             using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
             {
-                Check(!Call<bool>(window, "TryCloseForTakeoff") && window.IsVisible && errors == 1,
-                    "A failed save must keep the same editor open and block takeoff.");
+                window.Close();
+                Check(window.IsVisible && errors == 1, "A failed save must keep the same editor open.");
             }
-            Check(Call<bool>(window, "TryCloseForTakeoff") && closed && TemplateJson.Load(path).Name == "Saved via navigation",
-                "Only a completed close may proceed to takeoff, after saving to the remembered file.");
-            Check(requests == 1 && prompts == 3, "Close and save must not repost navigation or repeat a prompt.");
+            window.Close();
+            Check(closed && TemplateJson.Load(path).Name == "Saved by closing",
+                "Ordinary close must finish after saving to the remembered file.");
+            Check(prompts == 3, "One request per close attempt; no duplicate prompt.");
         }
         finally
         {
@@ -625,16 +648,16 @@ internal static class Program
         }
 
         var ordinary = Window(workspace);
-        var ordinaryRequests = 0;
-        Hook(ordinary, "PostTakeoffNavigation", (Action)(() => ordinaryRequests++));
+
         Hook(ordinary, "PendingPrompt", (Func<MessageBoxResult>)(() => prompt));
         ((TextBox)ordinary.FindName("ProfileName")).Text = "Discard only";
         prompt = MessageBoxResult.Cancel;
-        Check(!Call<bool>(ordinary, "TryCloseForTakeoff"), "Cancel must leave the second editor open.");
+        ordinary.Close();
+        Check(ordinary.IsVisible, "Cancel must leave the second editor open.");
         prompt = MessageBoxResult.No;
         ordinary.Close();
-        Check(ordinaryRequests == 0 && TemplateJson.Load(path).Name == "Saved via navigation",
-            "An ordinary Close after a cancelled navigation may discard edits but must not reopen takeoff.");
+        Check(!ordinary.IsVisible && TemplateJson.Load(path).Name == "Saved by closing",
+            "An ordinary Close after cancellation can discard edits without saving.");
 
         var shutdown = Window(workspace);
         var shutdownPrompts = 0;
@@ -642,14 +665,15 @@ internal static class Program
         ((TextBox)shutdown.FindName("ProfileName")).Text = "Do not save during host shutdown";
         try
         {
-            Check(!Call<bool>(shutdown, "TryCloseForTakeoff"), "Closing may be cancelled before shutdown.");
+            shutdown.Close();
+            Check(shutdown.IsVisible, "Closing may be cancelled before shutdown.");
             Call<object?>(shutdown, "CloseForShutdown");
         }
         finally
         {
             if (shutdown.IsVisible) { Hook(shutdown, "PendingPrompt", (Func<MessageBoxResult>)(() => MessageBoxResult.No)); shutdown.Close(); }
         }
-        Check(!shutdown.IsVisible && shutdownPrompts == 1 && TemplateJson.Load(path).Name == "Saved via navigation",
+        Check(!shutdown.IsVisible && shutdownPrompts == 1 && TemplateJson.Load(path).Name == "Saved by closing",
             "Dedicated host shutdown must close the dirty editor without prompting or writing.");
 
         var shuttingDuringPrompt = Window(workspace);
@@ -659,8 +683,8 @@ internal static class Program
             Call<object?>(shuttingDuringPrompt, "CloseForShutdown");
             return MessageBoxResult.Yes;
         }));
-        Check(Call<bool>(shuttingDuringPrompt, "TryCloseForTakeoff") && !shuttingDuringPrompt.IsVisible
-            && TemplateJson.Load(path).Name == "Saved via navigation",
+        shuttingDuringPrompt.Close();
+        Check(!shuttingDuringPrompt.IsVisible && TemplateJson.Load(path).Name == "Saved by closing",
             "Shutdown while a close prompt is open must not close recursively or save after the prompt returns.");
     }
 

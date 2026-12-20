@@ -47,6 +47,85 @@ internal static class QuantityRunWindowTests
     private static object? Value(object row, string key) => row.GetType().GetProperty(key)!.GetValue(row);
     private static AvaQuantityViewSettings Capture(AvaQuantityRunWindow window) => window.CaptureSettings();
 
+    internal static Window ShowPane(AvaQuantityRunWindow pane, bool atMinimumHeight = false)
+    {
+        var owner = new Window
+        {
+            Content = pane, Width = 1560, Height = atMinimumHeight ? pane.MinHeight + 40 : 760,
+            ShowActivated = false, ShowInTaskbar = false
+        };
+        owner.Show();
+        return owner;
+    }
+
+    internal static void ClosePane(AvaQuantityRunWindow pane)
+    {
+        var owner = Window.GetWindow(pane);
+        pane.ClosePresentation();
+        owner?.Close();
+    }
+
+    internal static void LatestAttemptRemainsSeparateFromTheTable()
+    {
+        var saved = Run(Record("12", 3m));
+        var window = new AvaQuantityRunWindow(saved, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { });
+        var tabs = new TabControl();
+        tabs.Items.Add(new TabItem { Header = "Mengenermittlung", Content = window });
+        tabs.Items.Add(new TabItem { Header = "Editor", Content = new TextBlock { Text = "Editor" } });
+        var owner = new Window { Content = tabs, Width = 1560, Height = 760, ShowInTaskbar = false };
+        void Settle() => owner.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        try
+        {
+            tabs.SelectedIndex = 0;
+            owner.Show();
+            Settle();
+            var button = Button(window, "Ergebnisbericht speichern …");
+            var status = Descendants<TextBlock>((Grid)window.Content).Single(text => text.Name == "QuantityAttemptStatus");
+            Check(!button.IsEnabled, "Opening a quantity table is not a new calculation attempt.");
+            var paths = new List<string>();
+            window.SetAttemptReport("Keine Mengen ermittelt.", paths.Add);
+            Check(button.IsEnabled && status.Text.Contains("Keine Mengen ermittelt."), "A zero-result attempt must offer a report.");
+            Window? pickerOwner = null;
+            bool noncreatingPicker = false;
+            window.SaveAttemptReport((actualOwner, picker) =>
+            {
+                pickerOwner = actualOwner;
+                noncreatingPicker = !picker.OverwritePrompt && !picker.CreateTestFile && !picker.CreatePrompt && !picker.CheckFileExists;
+                return false;
+            });
+            Check(ReferenceEquals(pickerOwner, owner), "The report picker must use the visible workspace as its owner.");
+            Check(noncreatingPicker, "Only the checked report writer may create a file.");
+            Check(paths.Count == 0, "Cancelling the picker cannot invoke the report writer.");
+            window.ShowStatus("Filter geändert");
+            window.SetRun(saved);
+            Check(ReferenceEquals(saved, window.CurrentRun) && window.CaptureTable().Rows.Count == 1,
+                "Reporting an uncommitted attempt must not replace the quantity table.");
+            Check(button.IsEnabled && status.Text.Contains("Keine Mengen ermittelt."), "Run and status refreshes must not remove the latest attempt.");
+            Choose(window, "OZ");
+            var grid = Grid(window);
+            var selected = grid.SelectedItem = grid.Items[0];
+            var result = grid.Columns.Single(column => column.SortMemberPath == "Result");
+            result.Width = 210;
+            tabs.SelectedIndex = 1;
+            Settle();
+            Check(!window.IsLoaded, "The test must detach the quantity pane like a real tab switch.");
+            tabs.SelectedIndex = 0;
+            Settle();
+            Check(window.IsLoaded && ReferenceEquals(grid.SelectedItem, selected) && result.Width.Value == 210
+                && window.CaptureSettings().Grouping == "OZ" && button.IsEnabled && status.Text.Contains("Keine Mengen ermittelt."),
+                "A tab switch must preserve the quantity selection, grouping, layout and latest report.");
+            window.SetRun(null);
+            Check(button.IsEnabled && status.Text.Contains("Keine Mengen ermittelt."),
+                "Clearing the last saved run must leave the latest report available.");
+            window.SetAttemptReport("Vorlage konnte nicht geladen werden.", paths.Add);
+            window.SaveAttemptReport((_, picker) => { picker.FileName = "Versuch.txt"; return true; });
+            Check(paths.SequenceEqual(["Versuch.txt"]) && status.Text.Contains("Vorlage konnte nicht geladen werden."),
+                "Only explicit save invokes the writer; the new attempt supersedes the zero result.");
+        }
+        finally { window.ClosePresentation(); owner.Close(); }
+        Console.WriteLine("PASS: separate recalculation report survives tab changes and uses the real workspace as picker owner (real WPF).");
+    }
+
     internal static void MandatoryCatalogColumns()
     {
         var old = Record();
@@ -92,9 +171,9 @@ internal static class QuantityRunWindowTests
                 "A required BGK column must not prevent another column from being moved to the end.");
             var reopened = WithSettings(run, Capture(window), _ => { });
             try { Check(reopened.CaptureTable().Columns.SequenceEqual(window.CaptureTable().Columns), "Custom movable layout must round-trip."); }
-            finally { reopened.Close(); }
+            finally { ClosePane(reopened); }
         }
-        finally { window.Close(); }
+        finally { ClosePane(window); }
         Console.WriteLine("PASS: required movable BGK metadata, exact values and retired column (real WPF).");
     }
 
@@ -107,7 +186,7 @@ internal static class QuantityRunWindowTests
         var window = WithSettings(Run(records), settings, _ => { });
         try
         {
-            window.Show();
+            ShowPane(window);
             window.UpdateLayout();
             var grid = Grid(window);
             var description = grid.Columns.Single(column => column.SortMemberPath == "BgkTypeDescription");
@@ -127,7 +206,7 @@ internal static class QuantityRunWindowTests
             Check(description.ActualWidth < wide && description.ActualWidth >= description.MinWidth,
                 "Beschreibung must refit when a recalculation replaces the long records");
         }
-        finally { window.Close(); }
+        finally { ClosePane(window); }
     }
 
     internal static void MarksCurrentRevitSelection()
@@ -148,8 +227,7 @@ internal static class QuantityRunWindowTests
             postReadSelection: () => requests++, postSettings: settings.Add);
         try
         {
-            window.Height = window.MinHeight;
-            window.Show();
+            ShowPane(window, atMinimumHeight: true);
             var button = Button(window, "Revit-Auswahl markieren");
             var grid = Grid(window);
             var unit = OpenCellMenu(grid, "Unit");
@@ -204,7 +282,7 @@ internal static class QuantityRunWindowTests
             Check(grid.SelectedItems.Count == 0 && status.Text.Contains("Keine Elemente in Revit ausgewählt") && outbound == 0,
                 "An empty Revit selection must clear stale row marks without writing back to Revit.");
         }
-        finally { window.Close(); }
+        finally { ClosePane(window); }
         Console.WriteLine("PASS: Revit-selection read button and filtered/grouped multi-row marking (real WPF).");
     }
 
@@ -220,24 +298,6 @@ internal static class QuantityRunWindowTests
         Action<AvaQuantityViewSettings> changed, Action<bool>? missing = null, Action<AvaQuantityTable>? excel = null)
         => new(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { },
             settings: settings, postSettings: changed, postMissing: missing, postExcel: excel);
-
-    internal static void OpensTemplateOnExplicitClick()
-    {
-        var calls = 0;
-        var unexpected = 0;
-        var window = new AvaQuantityRunWindow(Run(Record()), [], (_, _) => unexpected++, () => unexpected++,
-            () => unexpected++, _ => { }, _ => unexpected++, openTemplate: () => calls++);
-        try
-        {
-            window.Show();
-            var button = Button(window, "AVA-Vorlage öffnen");
-            Check(button.IsVisible && button.IsEnabled && calls == 0 && Grid(window).SelectedItems.Count == 0,
-                "Takeoff must offer the template action with no selected row and without opening the editor automatically.");
-            button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Check(calls == 1 && unexpected == 0 && window.IsVisible, "A navigation click must only post the template action and keep the takeoff window open.");
-        }
-        finally { window.Close(); }
-    }
 
     internal static void SettingsRoundTripAndRefresh()
     {
@@ -301,11 +361,13 @@ internal static class QuantityRunWindowTests
             captured = Capture(window);
             beforeClose = changes.Count;
         }
-        finally { window.Close(); }
-        Check(changes.Count == beforeClose + 1 && changes[^1].Columns.SequenceEqual(captured.Columns)
-            && changes[^1].Sorts.SequenceEqual(captured.Sorts) && changes[^1].Grouping == captured.Grouping,
-            "Closing must post final settings exactly once, even after a suppressed refresh.");
-        var reopened = WithSettings(run, changes[^1], _ => { });
+        finally { ClosePane(window); }
+        window.ClosePresentation();
+        Grid(window).Columns.Single(column => column.SortMemberPath == "Result").Width = 240;
+        window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        Check(changes.Count == beforeClose,
+            "The host captures final settings; final pane cleanup must not post settings or retain active observers.");
+        var reopened = WithSettings(run, captured, _ => { });
         try
         {
             var restored = Capture(reopened);
@@ -313,8 +375,37 @@ internal static class QuantityRunWindowTests
                 && restored.Grouping == "" && restored.VisibleOnly,
                 "Reopening must restore all captured settings, including an explicit no-grouping choice.");
         }
-        finally { reopened.Close(); }
+        finally { ClosePane(reopened); }
         Console.WriteLine("PASS: settings restore/capture, change callbacks, close/reopen, and refresh retention (real WPF).");
+    }
+
+    internal static void CloseCapturesSettledColumnOrder()
+    {
+        foreach (var scenario in new[] { "reordered", "unchanged", "restored" })
+        {
+            var changes = new List<AvaQuantityViewSettings>();
+            var pane = WithSettings(Run(Record()), new(), changes.Add);
+            try
+            {
+                ShowPane(pane); pane.UpdateLayout();
+                pane.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                var result = Grid(pane).Columns.Single(column => column.SortMemberPath == "Result");
+                var originalIndex = result.DisplayIndex;
+                if (scenario != "unchanged") result.DisplayIndex = 0;
+                if (scenario == "restored") result.DisplayIndex = originalIndex;
+                // Deliberately do not pump the dispatcher before closing/replacing the pane.
+                Check(changes.Count == 0, $"{scenario}: Only settled column changes should be posted.");
+                ClosePane(pane);
+                pane.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                Check(changes.Count == (scenario == "reordered" ? 1 : 0),
+                    $"{scenario}: Closing must capture an actual, not-yet-dispatched column change exactly once (got {changes.Count}).");
+                if (scenario == "reordered")
+                    Check(changes[0].Columns.Select(c => c.Key).SequenceEqual(Capture(pane).Columns.Select(c => c.Key))
+                        && changes[0].Columns[0].Key == "Result", "The old pane must post the whole settled order, not an intermediate index.");
+            }
+            finally { ClosePane(pane); }
+        }
+        Console.WriteLine("PASS: settled column order is posted synchronously on close only when preferences changed (real WPF).");
     }
 
     internal static void SortByHeader()
@@ -322,11 +413,9 @@ internal static class QuantityRunWindowTests
         var changes = new List<AvaQuantityViewSettings>();
         var source = Run(Record("10", 2m), Record("2", 10m), Record("1", 1m));
         var window = WithSettings(source, new() { Grouping = "" }, changes.Add);
-        window.ShowActivated = false;
-        window.ShowInTaskbar = false;
         try
         {
-            window.Show(); window.UpdateLayout();
+            ShowPane(window); window.UpdateLayout();
             var grid = Grid(window);
             static IEnumerable<T> Descendants<T>(DependencyObject node) where T : DependencyObject
             {
@@ -355,7 +444,7 @@ internal static class QuantityRunWindowTests
             Check(Ids().SequenceEqual(["1", "2", "10"]), "Clicking Revit-ElementID must sort numerically even when grouped.");
             Check(changes[^1].Sorts.SequenceEqual([new AvaQuantitySortSetting("RevitElementId", false)]), "Header sorting must persist the stable sort key.");
         }
-        finally { window.Close(); }
+        finally { ClosePane(window); }
         Console.WriteLine("PASS: actual DataGrid header sorts numeric values in both directions and with grouping.");
     }
 
@@ -403,13 +492,13 @@ internal static class QuantityRunWindowTests
             visible.IsChecked = true;
             Check(changes[^1].VisibleOnly, "Visible-only changes must post settings.");
         }
-        finally { window.Close(); }
+        finally { ClosePane(window); }
         var runScope = new AvaQuantityRunWindow(Run(Record()) with { VisibleOnly = true }, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { });
         try { Check(Capture(runScope).VisibleOnly, "Without saved view settings the checkbox must use the run's captured VisibleOnly scope."); }
-        finally { runScope.Close(); }
+        finally { ClosePane(runScope); }
         var savedScope = WithSettings(Run(Record()) with { VisibleOnly = true }, new() { VisibleOnly = false }, _ => { });
         try { Check(!Capture(savedScope).VisibleOnly, "Stored view settings must override run scope, including an explicit false."); }
-        finally { savedScope.Close(); }
+        finally { ClosePane(savedScope); }
         Console.WriteLine("PASS: two ordered toolbar rows, missing callbacks, scope defaults, and settings controls (real WPF).");
     }
 
@@ -463,7 +552,7 @@ internal static class QuantityRunWindowTests
                 && exported.Rows.All(row => Equals(row[exported.Columns.ToList().FindIndex(column => column.Key == "GroupingValue")], "")),
                 "Each export must recapture current sorting and grouping, not reuse a stale table.");
         }
-        finally { window.Close(); }
+        finally { ClosePane(window); }
         Console.WriteLine("PASS: Excel visible columns/order/widths, live sorted/grouped rows, numeric quantities, and exact ID payloads (real WPF).");
         FilterCurrentPresentation();
     }
@@ -481,11 +570,9 @@ internal static class QuantityRunWindowTests
         var actions = new List<(string Id, bool Isolate)>();
         var window = new AvaQuantityRunWindow(Run(records), [], (ids, isolate) => actions.Add((ids.Single(), isolate)),
             () => { }, () => { }, _ => { }, _ => { }, settings: new() { Grouping = "" }, postExcel: table => exported = table);
-        window.ShowActivated = false;
-        window.ShowInTaskbar = false;
         try
         {
-            window.Show();
+            ShowPane(window);
             var grid = Grid(window);
             grid.Language = System.Windows.Markup.XmlLanguage.GetLanguage("de-DE");
             grid.SelectedItem = grid.Items[1];
@@ -504,7 +591,7 @@ internal static class QuantityRunWindowTests
             Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             var idIndex = Array.FindIndex(exported!.Columns.ToArray(), column => column.Key == "RevitElementId");
             Check(exported.Rows.Select(row => row[idIndex]).SequenceEqual(GridIds(grid)), "Excel must use the filtered view order and rows.");
-            Check(window.CurrentRun.Records.SequenceEqual(records), "Filtering must not alter the run used by the source exports.");
+            Check(window.CurrentRun?.Records.SequenceEqual(records) == true, "Filtering must not alter the run used by the source exports.");
             grid.SelectedItem = grid.Items[1];
             Button(window, "Zeilen in Revit selektieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Button(window, "Zeilen in Revit isolieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
@@ -569,7 +656,7 @@ internal static class QuantityRunWindowTests
                 && ColumnHeader(grid, "RevitElementIdNumber").FontWeight != FontWeights.Bold,
                 "A refreshed run must discard old selections and header marks while retaining sorting.");
         }
-        finally { window.Close(); }
+        finally { ClosePane(window); }
         Console.WriteLine("PASS: actual WPF cell menus, multi-column filters, and filtered Excel capture.");
     }
 
@@ -643,7 +730,7 @@ internal static class QuantityRunWindowTests
             var reopened = WithSettings(Run(Record()), hidden, _ => { });
             try { Check(Grid(reopened).Columns.Count(column => column.Visibility == Visibility.Visible) == 3,
                 "Hidden optional columns must stay hidden on reopen; never silently restore defaults."); }
-            finally { reopened.Close(); }
+            finally { ClosePane(reopened); }
             var menu = Grid(window).ContextMenu;
             Check(menu != null && menu.Items.Count == Grid(window).Columns.Count - 3,
                 "The table must keep a reachable column menu for optional fields, excluding mandatory columns.");
@@ -655,7 +742,7 @@ internal static class QuantityRunWindowTests
             Check(posts == 2 && window.CaptureTable().Columns.Count == 4,
                 "Excel export must include the restored optional column.");
         }
-        finally { window.Close(); }
+        finally { ClosePane(window); }
         Console.WriteLine("PASS: visible Excel empty/all-hidden states without data leakage (real WPF).");
     }
 
@@ -684,7 +771,7 @@ internal static class QuantityRunWindowTests
             Check(Equals(table.Rows[0][symbolicIndex], "x * y") && Equals(table.Rows[0][numericIndex], "3.123 * 2.988"),
                 "Excel must use the same cleaned display formulas, not hidden legacy metadata.");
         }
-        finally { window.Close(); }
+        finally { ClosePane(window); }
         Console.WriteLine("PASS: max-three-decimal result and formula displays, preserving full run values (real WPF).");
     }
 
@@ -706,6 +793,6 @@ internal static class QuantityRunWindowTests
             Check(Equals(Value(grid.Items[0], "GroupingValue"), "Rohbau"), "Parameter grouping must show its own snapshot value.");
             Console.WriteLine("PASS: current grouping value and single grouping column (real WPF, no live Revit).");
         }
-        finally { window.Close(); }
+        finally { ClosePane(window); }
     }
 }

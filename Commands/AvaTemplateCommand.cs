@@ -2,12 +2,12 @@ using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using BIMassist.Ava.Revit;
-using BIMassist.Ava.Views;
+
 using System;
 
 namespace BIMassist.Commands
 {
-    // The editor is file-only; model work is performed by its separate ExternalEvent.
+    // Both model toolsets run in project-checked ExternalEvents.
     [Transaction(TransactionMode.Manual)]
     public sealed class AvaTemplateCommand : IExternalCommand
     {
@@ -20,13 +20,11 @@ namespace BIMassist.Commands
             }
             catch (Exception ex)
             {
-                message = "Der AVA-Vorlageneditor konnte nicht geöffnet werden.\n\n" + ex.Message;
+                message = "LV/AVA konnte nicht geöffnet werden.\n\n" + ex.Message;
                 return Result.Failed;
             }
         }
 
-        // Called only by the ribbon command or the document-validated quantity ExternalEvent.
-        internal static Result Open(UIApplication application, AvaQuantityRunWindow? owner = null)
-            => AvaTemplateWindowHost.Show(application, owner);
+        internal static Result Open(UIApplication application) => AvaTemplateWindowHost.Show(application);
     }
 }

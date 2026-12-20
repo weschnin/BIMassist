@@ -15,34 +15,38 @@ public sealed class AvaExportDestination
     private readonly FileId directoryId;
     private readonly string[] protectedPaths;
     private readonly Func<IEnumerable<string?>>? currentProtectedPaths;
-    private readonly SourceStamp? source;
+    private readonly SourceStamp[] sources;
     private readonly FileState? approved;
     private int consumed;
 
-    private AvaExportDestination(string path, FileId directoryId, string[] protectedPaths, SourceStamp? source, FileState? approved,
+    private AvaExportDestination(string path, FileId directoryId, string[] protectedPaths, SourceStamp[] sources, FileState? approved,
         Func<IEnumerable<string?>>? currentProtectedPaths)
     {
         this.path = path;
         this.directoryId = directoryId;
         this.protectedPaths = protectedPaths;
         this.currentProtectedPaths = currentProtectedPaths;
-        this.source = source;
+        this.sources = sources;
         this.approved = approved;
     }
 
     /// <summary>Returns null on cancellation; a file picker confirmation is not overwrite consent.</summary>
     public static AvaExportDestination? Choose(string path, IEnumerable<string?> protectedPaths, Func<string, bool> confirmOverwrite,
-        SourceStamp? source = null, Func<IEnumerable<string?>>? currentProtectedPaths = null)
+        SourceStamp? source = null, Func<IEnumerable<string?>>? currentProtectedPaths = null) =>
+        Choose(path, protectedPaths, confirmOverwrite, currentProtectedPaths, source == null ? [] : [source]);
+
+    internal static AvaExportDestination? Choose(string path, IEnumerable<string?> protectedPaths, Func<string, bool> confirmOverwrite,
+        Func<IEnumerable<string?>>? currentProtectedPaths, SourceStamp[] sources)
     {
         ArgumentNullException.ThrowIfNull(confirmOverwrite);
-        var choice = Inspect(path, protectedPaths, source, allowExisting: true, currentProtectedPaths: currentProtectedPaths);
+        var choice = Inspect(path, protectedPaths, sources.ToArray(), allowExisting: true, currentProtectedPaths: currentProtectedPaths);
         // Take the snapshot before the prompt, but do not hold handles through the prompt.
         return choice.approved != null && !confirmOverwrite(choice.path) ? null : choice;
     }
 
     public static AvaExportDestination NewFile(string path) => NewFile(path, []);
     public static AvaExportDestination NewFile(string path, IEnumerable<string?> protectedPaths) =>
-        Inspect(path, protectedPaths, null, allowExisting: false);
+        Inspect(path, protectedPaths, [], allowExisting: false);
 
     internal static string[] UserSettingsPaths()
     {
@@ -55,13 +59,13 @@ public sealed class AvaExportDestination
     }
 
     public static void EnsureNotProtected(string path, IEnumerable<string?> protectedPaths) =>
-        Inspect(path, protectedPaths, null, allowExisting: true, snapshot: false);
+        Inspect(path, protectedPaths, [], allowExisting: true, snapshot: false);
 
-    private static AvaExportDestination Inspect(string path, IEnumerable<string?> protectedPaths, SourceStamp? source,
+    private static AvaExportDestination Inspect(string path, IEnumerable<string?> protectedPaths, SourceStamp[] sources,
         bool allowExisting, bool snapshot = true, Func<IEnumerable<string?>>? currentProtectedPaths = null)
     {
         var fullPath = Normalize(path);
-        var paths = ProtectedPaths(protectedPaths, source);
+        var paths = ProtectedPaths(protectedPaths, sources);
         RejectDirectPath(fullPath, paths);
         using var directory = OpenDirectory(fullPath);
         using var target = directory.OpenTarget(Path.GetFileName(fullPath), forRename: false, metadataOnly: !snapshot);
@@ -69,12 +73,12 @@ public sealed class AvaExportDestination
         if (target != null && !allowExisting)
             throw new IOException("Der Name ist bereits belegt. Wählen Sie einen neuen Dateinamen; vorhandene Dateien werden nicht ersetzt.");
         var state = target == null || !snapshot ? null : Capture(target);
-        CheckSource(fullPath, source, state);
-        return new AvaExportDestination(fullPath, directory.DirectoryId, paths, source, state, currentProtectedPaths);
+        foreach (var source in sources) CheckSource(fullPath, source, state);
+        return new AvaExportDestination(fullPath, directory.DirectoryId, paths, sources, state, currentProtectedPaths);
     }
 
-    private static string[] ProtectedPaths(IEnumerable<string?> paths, SourceStamp? source) => paths
-        .Append(source != null && Path.IsPathFullyQualified(source.FileName) ? source.FileName : null)
+    private static string[] ProtectedPaths(IEnumerable<string?> paths, IEnumerable<SourceStamp> sources) => paths
+        .Concat(sources.Select(source => source.FileName).Where(Path.IsPathFullyQualified))
         .Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => Normalize(value!))
         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
@@ -139,7 +143,8 @@ public sealed class AvaExportDestination
     {
         if (!SamePath(this.path, Normalize(path)))
             throw new InvalidDataException("Die Überschreibbestätigung gilt nicht für diesen Dateipfad.");
-        var paths = ProtectedPaths(protectedPaths.Concat(additionalPaths), additionalSource);
+        var checks = additionalSource == null ? sources : [.. sources, additionalSource];
+        var paths = ProtectedPaths(protectedPaths.Concat(additionalPaths), checks);
         RejectDirectPath(this.path, paths);
         if (Interlocked.Exchange(ref consumed, 1) != 0)
             throw new IOException("Die Exportbestätigung wurde bereits verwendet. Wählen und bestätigen Sie die Datei erneut.");
@@ -153,14 +158,13 @@ public sealed class AvaExportDestination
             prepare(directory, output);
             output.Flush(flushToDisk: true);
             if (currentProtectedPaths != null)
-                paths = ProtectedPaths(paths.Concat(currentProtectedPaths()), additionalSource);
+                paths = ProtectedPaths(paths.Concat(currentProtectedPaths()), checks);
             RejectDirectPath(this.path, paths);
             var name = Path.GetFileName(this.path);
             using var original = directory.OpenTarget(name, forRename: approved != null);
             CheckProtected(this.path, directory, original, paths);
             var current = original == null ? null : Capture(original);
-            CheckSource(this.path, source, current);
-            CheckSource(this.path, additionalSource, current);
+            foreach (var source in checks) CheckSource(this.path, source, current);
             if (current != approved) throw new IOException(StaleMessage);
             void Publish()
             {

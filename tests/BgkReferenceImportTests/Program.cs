@@ -44,3 +44,4 @@ WorkflowTests.Run();
 SessionTests.Run();
 ClearSelectionTests.Run();
 BgkReferenceTransferTests.Run();
+ShutdownTests.Run();

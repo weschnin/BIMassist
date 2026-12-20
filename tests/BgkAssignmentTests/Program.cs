@@ -1,6 +1,8 @@
+using System.Runtime.CompilerServices;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using BIMassist;
+using BIMassist.Ava.Revit;
 
 static class Test
 {
@@ -13,13 +15,14 @@ static class Test
         doc.Elements[type.Id] = type; doc.Elements[instance.Id] = instance;
         return (doc, new UIApplication { ActiveUIDocument = new UIDocument(doc) }, instance, type, []);
     }
-    static void Run(Document doc, UIApplication app, List<string> messages, bool ava = true, string bgk = "67",
+    static BgkAssignExternalEventHandler Run(Document doc, UIApplication app, List<string> messages, bool ava = true, string bgk = "67",
         string? typeDescription = "Typtext", params ElementId[] ids)
     {
         var handler = new BgkAssignExternalEventHandler { Report = messages.Add };
         handler.TrySetRequest(new BgkAssignRequest { Mode = AssignMode.ProjectSelection, TargetDocument = doc, ElementIds = ids.ToList(),
             AvaProjectTypeOnly = ava, BgkKey = bgk, BgkDescription = "Baugruppe", TypNummer = "203", Typbeschreibung = typeDescription! });
         handler.Execute(app);
+        return handler;
     }
     static void Main()
     {
@@ -179,5 +182,56 @@ static class Test
         Check(doc.TransactionStarts == 0 && type.Parameters[BuiltInParameter.ASSEMBLY_CODE].AsString() == null,
             "project assignment wrote after the active document changed during consent");
         Console.WriteLine("PASS assignment revalidates the project after consent");
+        ShutdownWithUnfinishedAssignment();
+    }
+
+    private static void ShutdownWithUnfinishedAssignment()
+    {
+        var unresolved = ExerciseShutdown();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Check(unresolved.All(reference => reference.IsAlive), "Detached retired assignment transactions must remain rooted through shutdown");
+        Console.WriteLine("PASS AVA BGK assignment: retired Pending and Started writes remain rooted and inert; interrupted Commit stays unconfirmed");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference[] ExerciseShutdown()
+    {
+        var retired = new List<(UIApplication App, Document Target, Transaction Transaction, Action Replay, (int, int, int) Calls, bool Pending)>();
+        foreach (bool pending in new[] { true, false })
+        {
+            var (doc, app, instance, type, messages) = Setup();
+            doc.CommitResult = TransactionStatus.Pending;
+            doc.ThrowRollback = !pending;
+            type.Parameters[BuiltInParameter.ASSEMBLY_CODE].RejectSet = !pending;
+            var handler = Run(doc, app, messages, ids: [instance.Id]);
+            var transaction = doc.LastTransaction!;
+            Check(app.IdlingSubscriptions == 1 && !transaction.Disposed && transaction.GetStatus() ==
+                (pending ? TransactionStatus.Pending : TransactionStatus.Started),
+                "assignment fixture must retain an unresolved transaction without a workspace");
+            // The real AVA adapter drops the handler and releases both UI delegates on retirement.
+            handler.Report = null;
+            handler.CanContinue = static () => false;
+            app.ActiveUIDocument = null;
+            doc.LastTransaction = null; // Only the callback may keep it alive beyond the test call.
+            retired.Add((app, doc, transaction, app.CaptureIdling(), transaction.Calls, pending));
+        }
+
+        var (live, liveApp, liveInstance, _, liveMessages) = Setup();
+        live.DuringCommit = AvaIdlingSubscription.ShutdownAll;
+        Run(live, liveApp, liveMessages, ids: [liveInstance.Id]);
+        var inFlightWasInert = live.LastTransaction!.Calls == default && liveMessages.Count == 0;
+        foreach (var (app, target, transaction, replay, before, pending) in retired)
+        {
+            if (pending) transaction.Complete(TransactionStatus.Committed);
+            target.ThrowRollback = false;
+            app.Idle();
+            replay();
+            Check(app.IdlingSubscriptions == 0 && transaction.Calls == before && !transaction.Disposed,
+                "shutdown must detach retired assignment, and even an already captured callback cannot touch the transaction");
+        }
+        Check(inFlightWasInert, "assignment must not verify, dispose, or report after shutdown interrupted Commit");
+        return retired.Select(entry => new WeakReference(entry.Transaction)).ToArray();
     }
 }

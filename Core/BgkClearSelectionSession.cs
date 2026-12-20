@@ -10,6 +10,7 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
 {
     private readonly UIApplication application;
     private readonly ExternalEvent? externalEvent;
+    private readonly AvaIdlingSubscription idling;
     private Action<string>? report;
     private Request? selection, pending;
     private bool closed, executing, disposed;
@@ -42,14 +43,16 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
             && Targets.SequenceEqual(other.Targets) && UnmarkedTypes.SequenceEqual(other.UnmarkedTypes);
     }
 
+    private bool IsInactive => closed || AvaIdlingSubscription.IsStopping;
     internal bool IsBusy => executing || pending != null || transaction != null;
 
     internal BgkClearSelectionSession(UIApplication application, Action<string> report, bool ownExternalEvent = true)
     {
+        if (AvaIdlingSubscription.IsStopping) throw new InvalidOperationException("Revit wird beendet.");
         this.application = application;
         this.report = report;
         if (ownExternalEvent) externalEvent = ExternalEvent.Create(this);
-        try { application.Idling += OnIdling; }
+        try { idling = new(application, OnIdling); }
         catch { externalEvent?.Dispose(); throw; }
     }
 
@@ -57,12 +60,12 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
     // command's fallback selection: an empty or changed live selection must stop a clear.
     internal void CaptureSelection(Document? document, IEnumerable<ElementId> ids)
     {
-        if (!closed) selection = document == null ? null : new Request(document, ids.Distinct().OrderBy(id => id.Value).ToArray());
+        if (!IsInactive) selection = document == null ? null : new Request(document, ids.Distinct().OrderBy(id => id.Value).ToArray());
     }
 
     internal void Queue()
     {
-        if (closed) return;
+        if (IsInactive) return;
         if (executing || pending != null || transaction != null)
         {
             Notify("Die vorherige BGK-Löschung wird noch verarbeitet.");
@@ -86,7 +89,7 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
 
     internal void RunInContext(UIApplication app, Document document, IEnumerable<ElementId> ids)
     {
-        if (closed || IsBusy) return;
+        if (IsInactive || IsBusy) return;
         if (document.IsFamilyDocument)
         {
             pending = new Request(document, [], IsFamily: true, CurrentType: document.FamilyManager?.CurrentType);
@@ -105,7 +108,7 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
 
     public void Execute(UIApplication app)
     {
-        if (closed || executing || pending is not { } request) return;
+        if (IsInactive || executing || pending is not { } request) return;
         pending = null;
         executing = true;
         try
@@ -119,7 +122,7 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
                     Notify("BGK-Löschung abgebrochen. Keine Daten geändert.");
                     return;
                 }
-                if (closed) return;
+                if (IsInactive) return;
                 ValidateFamilyContext(app, request);
                 if (!FamilyTargetMatches(request, target))
                     throw new InvalidOperationException("Der aktuelle Familientyp oder seine BGK-Werte haben sich geändert. Bitte erneut bestätigen.");
@@ -133,7 +136,7 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
                 Notify("BGK-Löschung abgebrochen. Keine Daten geändert.");
                 return;
             }
-            if (closed) return;
+            if (IsInactive) return;
             document = ValidateContext(app, request);
             if (!plan.Matches(ReadPlan(document, request.Ids)))
                 throw new InvalidOperationException("Typparameter oder betroffene Instanzen haben sich geändert. Bitte erneut bestätigen.");
@@ -403,10 +406,11 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
 
     private void Resolve()
     {
-        if (transaction is not { } current) return;
+        if (AvaIdlingSubscription.IsStopping || transaction is not { } current) return;
         var recovery = X31ReviewTransactionRecovery.Resolve(current.GetStatus, current.RollBack,
             TransactionStatus.Started, TransactionStatus.Pending,
             status => status is TransactionStatus.Uninitialized or TransactionStatus.Committed or TransactionStatus.RolledBack);
+        if (AvaIdlingSubscription.IsStopping) return;
         if (!recovery.CanDispose)
         {
             NotifyRecovery("BGK-Löschung noch nicht bestätigt; Revit verarbeitet die Transaktion."
@@ -467,8 +471,8 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
 
     private void ReleaseIfClosed()
     {
-        if (!closed || executing || disposed || transaction != null) return;
-        application.Idling -= OnIdling;
+        if (!closed || executing || disposed || transaction != null || AvaIdlingSubscription.IsStopping) return;
+        if (!idling.TryDetach()) return;
         externalEvent?.Dispose();
         disposed = true;
     }
@@ -480,7 +484,7 @@ internal sealed class BgkClearSelectionSession : IExternalEventHandler
         Notify(message);
     }
 
-    private void Notify(string message) { try { report?.Invoke(message); } catch { } }
+    private void Notify(string message) { if (IsInactive) return; try { report?.Invoke(message); } catch { } }
 
     public string GetName() => "BIMassist – BGK-Daten löschen";
 }

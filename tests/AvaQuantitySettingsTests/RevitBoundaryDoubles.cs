@@ -5,7 +5,16 @@ using Autodesk.Revit.DB.ExtensibleStorage;
 internal static class Api
 {
     internal static bool InContext;
+    internal static bool DisallowTransactions;
+    internal static int ForbiddenTransactionCalls;
     internal static void Require() { if (!InContext) throw new InvalidOperationException("Revit API outside callback"); }
+    internal static void RequireTransactionApi()
+    {
+        Require();
+        if (!DisallowTransactions) return;
+        ForbiddenTransactionCalls++;
+        throw new InvalidOperationException("Transaction API during OnShutdown");
+    }
     internal static void Run(Action action) { var old = InContext; InContext = true; try { action(); } finally { InContext = old; } }
 }
 
@@ -14,6 +23,7 @@ namespace Autodesk.Revit.ApplicationServices
     public sealed class Application
     {
         internal event EventHandler<Autodesk.Revit.UI.Events.IdlingEventArgs>? Idling;
+        internal int IdlingSubscribers => Idling?.GetInvocationList().Length ?? 0;
         public void Idle() => Api.Run(() => Idling?.Invoke(this, new()));
         internal void Add(EventHandler<Autodesk.Revit.UI.Events.IdlingEventArgs> handler) { Api.Require(); Idling += handler; }
         internal void Remove(EventHandler<Autodesk.Revit.UI.Events.IdlingEventArgs> handler) { Api.Require(); Idling -= handler; }
@@ -66,7 +76,7 @@ namespace Autodesk.Revit.DB
         private List<(DataStorage Store, Dictionary<Guid, Entity> Entities)> snapshot = [];
         public TransactionStatus Status = TransactionStatus.Uninitialized;
         public bool Disposed;
-        public Transaction(Document document, string _) { Api.Require(); this.document = document; document.LastTransaction = this; }
+        public Transaction(Document document, string _) { Api.RequireTransactionApi(); this.document = document; document.LastTransaction = this; }
         public TransactionStatus Start()
         {
             Api.Require(); document.TransactionStarts++; document.Modifiable = true;
@@ -75,7 +85,7 @@ namespace Autodesk.Revit.DB
         }
         public FailureHandlingOptions GetFailureHandlingOptions() { Api.Require(); return new(); }
         public Transaction SetFailureHandlingOptions(FailureHandlingOptions options) { Api.Require(); document.ForcedModal = options.Forced; return this; }
-        public TransactionStatus GetStatus() { Api.Require(); return Status; }
+        public TransactionStatus GetStatus() { Api.RequireTransactionApi(); return Status; }
         public TransactionStatus Commit()
         {
             Api.Require(); document.DuringCommit?.Invoke();
@@ -99,13 +109,13 @@ namespace Autodesk.Revit.DB
         }
         public TransactionStatus RollBack()
         {
-            Api.Require(); document.Stores = snapshot.Select(s => s.Store).ToList();
+            Api.RequireTransactionApi(); document.Stores = snapshot.Select(s => s.Store).ToList();
             foreach (var entry in snapshot) entry.Store.Entities = entry.Entities;
             document.Modifiable = false; return Status = TransactionStatus.RolledBack;
         }
         public void Dispose()
         {
-            Api.Require();
+            Api.RequireTransactionApi();
             if (Status is TransactionStatus.Pending or TransactionStatus.Started) throw new Exception("Disposed unresolved transaction");
             Disposed = true;
         }

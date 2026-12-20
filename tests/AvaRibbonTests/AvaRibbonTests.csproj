@@ -8,6 +8,8 @@
   <ItemGroup>
     <Compile Include="..\..\Commands\AvaTemplateCommand.cs" Link="AvaTemplateCommand.cs" />
     <Compile Include="..\..\Ava\Revit\AvaTemplateWindowHost.cs" Link="AvaTemplateWindowHost.cs" />
+    <Compile Include="..\..\Ava\Revit\AvaQuantityRunWindowHost.cs" Link="AvaQuantityRunWindowHost.cs" />
+    <Compile Include="..\..\Ava\Core\AvaQuantityRun.cs" Link="AvaQuantityRun.cs" />
     <Compile Include="..\..\Ava\Views\BgkRevitRequest.cs" Link="BgkRevitRequest.cs" />
   </ItemGroup>
 </Project>

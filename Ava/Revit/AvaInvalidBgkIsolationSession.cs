@@ -8,12 +8,13 @@ namespace BIMassist.Ava.Revit;
 internal sealed class AvaInvalidBgkIsolationSession
 {
     private readonly UIApplication application;
+    private readonly AvaIdlingSubscription idling;
     private Action<string>? report;
     private Transaction? transaction;
     private Document? document;
     private ElementId? viewId;
     private ElementId[] ids = [];
-    private bool closed, executing, disposed, commitRequested;
+    private bool closed, executing, commitRequested;
     private string? failure, completion, lastStatus;
 
     internal bool IsBusy => executing || transaction != null;
@@ -22,7 +23,7 @@ internal sealed class AvaInvalidBgkIsolationSession
     {
         this.application = application;
         this.report = report;
-        application.Idling += OnIdling;
+        idling = new(application, OnIdling);
     }
 
     internal void RunInContext(Document target, View view, IReadOnlyList<ElementId> elements, Func<bool> isCurrent)
@@ -70,7 +71,7 @@ internal sealed class AvaInvalidBgkIsolationSession
 
     private void Resolve()
     {
-        if (transaction is not { } current) return;
+        if (AvaIdlingSubscription.IsStopping || transaction is not { } current) return;
         var recovery = X31ReviewTransactionRecovery.Resolve(current.GetStatus, current.RollBack,
             TransactionStatus.Started, TransactionStatus.Pending,
             status => status is TransactionStatus.Uninitialized or TransactionStatus.Committed or TransactionStatus.RolledBack);
@@ -119,9 +120,7 @@ internal sealed class AvaInvalidBgkIsolationSession
 
     private void ReleaseIfClosed()
     {
-        if (!closed || executing || disposed || transaction != null) return;
-        application.Idling -= OnIdling;
-        disposed = true;
+        if (closed && !executing && transaction == null && !AvaIdlingSubscription.IsStopping) idling.TryDetach();
     }
 
     private void Notify(string message)

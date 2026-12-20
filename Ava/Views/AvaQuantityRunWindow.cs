@@ -16,7 +16,7 @@ using BIMassist.Ava.Core;
 
 namespace BIMassist.Ava.Views;
 
-internal sealed class AvaQuantityRunWindow : Window
+internal sealed class AvaQuantityRunWindow : UserControl
 {
     private static TextBlock ThemedText(TextBlock text, string brush)
     {
@@ -37,7 +37,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly Action postX82;
     private readonly Action<GroupingParameterOption?> postGrouping;
     private readonly Action<bool> postRecalculate;
-    private readonly Action<IReadOnlyList<string>, bool>? postSetComputed;
+    private readonly Action<IReadOnlyList<string>, bool, bool>? postSetComputed;
     private readonly TextBlock status;
     private readonly TextBlock financialTotals;
     private readonly TextBlock financialWarning;
@@ -48,34 +48,40 @@ internal sealed class AvaQuantityRunWindow : Window
     private readonly QuantityGrid grid;
     private readonly DataGridTextColumn descriptionColumn;
     private readonly ContextMenu cellMenu = new();
+    private readonly ContextMenu columnMenu = new();
     private readonly Dictionary<DataGridColumn, HashSet<object>> columnFilters = [];
+    private readonly Dictionary<Control, bool> runActions = [];
     private readonly Style filteredHeaderStyle;
     private readonly Button clearFiltersButton;
     private readonly ComboBox groupingSelector;
     private readonly TextBlock runHeading;
+    private readonly TextBlock attemptStatus;
+    private readonly Button saveAttemptButton;
+    private Action<string>? saveAttempt;
     private readonly IReadOnlyList<GroupingParameterOption> groupingOptions;
     private bool initializingGrouping;
     private readonly bool actionsEnabled;
 
     private readonly Action<AvaQuantityViewSettings>? postSettings;
+    private AvaQuantityViewSettings? lastSettings;
     private readonly CheckBox visibleOnly;
-    private readonly string? initialGrouping;
+    private string? preferredGrouping;
     private bool suppressSettings = true;
-    private bool hasRun;
+    private bool presentationClosed;
     private AvaTemplate? currentTemplate;
     private HashSet<long> computedElementIds = [];
     private DispatcherOperation? columnOrderCapture;
     private readonly List<(DependencyPropertyDescriptor Descriptor, DataGridColumn Column, EventHandler Handler)> columnObservers = [];
     private readonly HashSet<DataGridColumn> manuallySizedColumns = [];
 
-    internal AvaQuantityRunWindow(AvaQuantityRun run, IReadOnlyList<GroupingParameterOption> groupingOptions,
+    internal AvaQuantityRunWindow(AvaQuantityRun? run, IReadOnlyList<GroupingParameterOption> groupingOptions,
         Action<IReadOnlyList<string>, bool> postSelection, Action postX31, Action postX82,
         Action<GroupingParameterOption?> postGrouping, Action<bool> postRecalculate, bool actionsEnabled = true,
         bool selectionActionsEnabled = true, bool x31ExportEnabled = false, bool x82ExportEnabled = false,
         AvaQuantityViewSettings? settings = null, Action<AvaQuantityViewSettings>? postSettings = null,
         Action<bool>? postMissing = null, Action<AvaQuantityTable>? postExcel = null,
-        Action? openX31Viewer = null, Action? openX82Viewer = null, Action? openTemplate = null,
-        Action? postReadSelection = null, Action<IReadOnlyList<string>, bool>? postSetComputed = null,
+        Action? openX31Viewer = null, Action? openX82Viewer = null,
+        Action? postReadSelection = null, Action<IReadOnlyList<string>, bool, bool>? postSetComputed = null,
         IReadOnlySet<long>? initiallyComputedElementIds = null, Action? postUncomputedIsolation = null,
         Action? postResetIsolation = null)
     {
@@ -85,7 +91,7 @@ internal sealed class AvaQuantityRunWindow : Window
         this.postSettings = postSettings;
         this.postSetComputed = selectionActionsEnabled ? postSetComputed : null;
         if (initiallyComputedElementIds != null) computedElementIds = initiallyComputedElementIds.ToHashSet();
-        initialGrouping = settings?.Grouping;
+        preferredGrouping = settings?.Grouping;
         this.groupingOptions = groupingOptions;
 
         this.postSelection = postSelection ?? throw new ArgumentNullException(nameof(postSelection));
@@ -93,12 +99,10 @@ internal sealed class AvaQuantityRunWindow : Window
         this.postX82 = postX82 ?? throw new ArgumentNullException(nameof(postX82));
         this.postGrouping = postGrouping ?? throw new ArgumentNullException(nameof(postGrouping));
         this.postRecalculate = postRecalculate ?? throw new ArgumentNullException(nameof(postRecalculate));
-        Title = "Mengenermittlung";
-        Width = 1560;
-        Height = 760;
         MinWidth = 1180;
         MinHeight = 500;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        VerticalContentAlignment = VerticalAlignment.Stretch;
 
         var layout = new Grid { Margin = new Thickness(12) };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -111,7 +115,7 @@ internal sealed class AvaQuantityRunWindow : Window
         heading.Children.Add(new TextBlock { Text = "Mengenermittlung", FontSize = 18, FontWeight = FontWeights.SemiBold });
         runHeading = ThemedText(new TextBlock
         {
-            TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = run.ProjectPath,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(0, 3, 0, 0)
         }, "Brush.TextSecondary");
         heading.Children.Add(runHeading);
@@ -128,7 +132,7 @@ internal sealed class AvaQuantityRunWindow : Window
 
         groupingSelector.SelectionChanged += (_, _) =>
         {
-            if (!initializingGrouping && groupingSelector.SelectedItem is GroupingChoice choice)
+            if (!initializingGrouping && groupingSelector.IsEnabled && groupingSelector.SelectedItem is GroupingChoice choice)
             {
                 ApplyGrouping(choice);
                 this.postGrouping(choice.Option);
@@ -138,23 +142,28 @@ internal sealed class AvaQuantityRunWindow : Window
 
         visibleOnly = new CheckBox { Content = "Nur sichtbare Elemente", VerticalAlignment = VerticalAlignment.Center,
             ToolTip = "Bei der Neuberechnung nur sichtbare Elemente der aktiven Ansicht berücksichtigen.",
-            Margin = new Thickness(0, 0, 8, 0), IsThreeState = false, IsChecked = run.VisibleOnly };
+            Margin = new Thickness(0, 0, 8, 0), IsThreeState = false, IsChecked = run?.VisibleOnly ?? false };
         var runOptions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 4) };
         runOptions.Children.Add(new TextBlock { Text = "Gruppierung:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
         runOptions.Children.Add(groupingSelector);
         runOptions.Children.Add(visibleOnly);
-        if (openTemplate != null)
-            runOptions.Children.Add(Button("AVA-Vorlage öffnen", openTemplate));
         clearFiltersButton = Button("Filter zurücksetzen", ClearFilters);
         clearFiltersButton.IsEnabled = false;
         clearFiltersButton.ToolTip = "Setzt alle Tabellenfilter zurück. Gruppierung, Sortierung und Revit-Ansicht bleiben unverändert.";
         runOptions.Children.Add(clearFiltersButton);
         var resetIsolation = selectionActionsEnabled ? postResetIsolation : null;
         var resetIsolationButton = Button("Isolierung aufheben", () => resetIsolation?.Invoke());
-        resetIsolationButton.IsEnabled = resetIsolation != null;
         resetIsolationButton.ToolTip = "Beendet in der aktiven Revit-Ansicht den Modus zum temporären Ausblenden/Isolieren.";
         runOptions.Children.Add(resetIsolationButton);
+        saveAttemptButton = Button("Ergebnisbericht speichern …", () => SaveAttemptReport());
+        saveAttemptButton.Name = "SaveQuantityAttemptReport";
+        saveAttemptButton.IsEnabled = false;
+        saveAttemptButton.ToolTip = "Erstellt auf Wunsch eine neue Textdatei zum letzten Berechnungsversuch, auch wenn keine Mengen übernommen wurden.";
+        if (actionsEnabled) runOptions.Children.Add(saveAttemptButton);
         heading.Children.Add(runOptions);
+        attemptStatus = ThemedText(new TextBlock { Name = "QuantityAttemptStatus", Visibility = Visibility.Collapsed,
+            TextTrimming = TextTrimming.CharacterEllipsis }, "Brush.TextSecondary");
+        heading.Children.Add(attemptStatus);
 
         var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true));
         var selectButton = Button("Zeilen in Revit selektieren", () => ApplySelection(false));
@@ -164,7 +173,6 @@ internal sealed class AvaQuantityRunWindow : Window
         isolateButton.ToolTip = "Isoliert die Revit-Elemente der ausgewählten Tabellenzeilen temporär in der aktiven Ansicht.";
         AutomationProperties.SetName(isolateButton, "Ausgewählte Zeilen in Revit isolieren");
         var markSelectionButton = Button("Revit-Auswahl markieren", () => postReadSelection?.Invoke());
-        markSelectionButton.IsEnabled = selectionActionsEnabled && postReadSelection != null;
         markSelectionButton.ToolTip = "Markiert alle zur Revit-Auswahl passenden Zeilen, sortiert die Revit-ElementID numerisch aufsteigend und springt zur ersten passenden Zeile in der Tabelle. "
             + "Bei Bedarf werden Tabellenfilter zurückgesetzt. Die Revit-Auswahl und -Ansicht bleiben unverändert.";
         var x31Button = Button("X31 Mengen exportieren", this.postX31);
@@ -175,15 +183,12 @@ internal sealed class AvaQuantityRunWindow : Window
         var isolateMissing = Button("Fehlende Elemente isolieren", () => postMissing?.Invoke(true));
         selectMissing.ToolTip = missingExplanation;
         isolateMissing.ToolTip = missingExplanation;
-        selectMissing.IsEnabled = selectionActionsEnabled && postMissing != null;
-        isolateMissing.IsEnabled = selectionActionsEnabled && postMissing != null;
-        var markComputedButton = Button("Alle Datensätze als geprüft markieren", () => ApplyComputed(rows, true));
-        var unmarkComputedButton = Button("Alle Datensätze als geprüft demarkieren", () => ApplyComputed(rows, false));
-        markComputedButton.IsEnabled = unmarkComputedButton.IsEnabled = this.postSetComputed != null;
+
+        var markComputedButton = Button("Alle Datensätze als geprüft markieren", () => ApplyComputed(rows, true, fromCheckbox: false));
+        var unmarkComputedButton = Button("Alle Datensätze als geprüft demarkieren", () => ApplyComputed(rows, false, fromCheckbox: false));
         markComputedButton.ToolTip = unmarkComputedButton.ToolTip =
             "Gilt für alle ElementIDs des aktuellen Mengenermittlungslaufs, auch für ausgefilterte Zeilen.";
         var isolateUncomputedButton = Button("Nicht geprüfte Elemente isolieren", () => postUncomputedIsolation?.Invoke());
-        isolateUncomputedButton.IsEnabled = selectionActionsEnabled && postUncomputedIsolation != null;
         isolateUncomputedButton.ToolTip = "Isoliert in der aktiven Ansicht Elemente, die im aktuellen Lauf enthalten und noch nicht als geprüft markiert sind (Ansichtsbereich, nicht zwingend sichtbar).";
         toolbar.Children.Add(recalculateButton);
         toolbar.Children.Add(ToolbarDivider());
@@ -208,21 +213,23 @@ internal sealed class AvaQuantityRunWindow : Window
             if (table.Rows.Count == 0) { ShowStatus("Keine Datensätze für den Excel-Export vorhanden."); return; }
             postExcel?.Invoke(table);
         });
-        excelButton.IsEnabled = postExcel != null;
         files.Children.Add(excelButton);
         if (!actionsEnabled)
         {
             recalculateButton.IsEnabled = false;
-            x31Button.IsEnabled = x31ExportEnabled;
-            x82Button.IsEnabled = x82ExportEnabled;
             visibleOnly.IsEnabled = false;
             toolbar.ToolTip = "Neuberechnung wird in dieser Prüfansicht noch nicht angeboten.";
         }
-        if (!selectionActionsEnabled)
-        {
-            selectButton.IsEnabled = false;
-            isolateButton.IsEnabled = false;
-        }
+        runActions[groupingSelector] = true;
+        runActions[resetIsolationButton] = resetIsolation != null;
+        runActions[selectButton] = runActions[isolateButton] = selectionActionsEnabled;
+        runActions[markSelectionButton] = selectionActionsEnabled && postReadSelection != null;
+        runActions[selectMissing] = runActions[isolateMissing] = selectionActionsEnabled && postMissing != null;
+        runActions[markComputedButton] = runActions[unmarkComputedButton] = this.postSetComputed != null;
+        runActions[isolateUncomputedButton] = selectionActionsEnabled && postUncomputedIsolation != null;
+        runActions[x31Button] = actionsEnabled || x31ExportEnabled;
+        runActions[x82Button] = actionsEnabled || x82ExportEnabled;
+        runActions[excelButton] = postExcel != null;
         Grid.SetRow(toolbar, 1);
         layout.Children.Add(toolbar);
         files.Children.Add(ToolbarDivider());
@@ -262,7 +269,8 @@ internal sealed class AvaQuantityRunWindow : Window
         AddColumn("Einheit", nameof(RunRow.Unit), 75);
         AddColumn("EP", nameof(RunRow.UnitPrice), 90);
         AddColumn("GP", nameof(RunRow.LinePrice), 90);
-        grid.Columns.Add(new ComputedColumn(SnapshotComputedTargets, ApplyComputed, this.postSetComputed != null)
+        grid.Columns.Add(new ComputedColumn(SnapshotComputedTargets,
+            (targets, computed) => ApplyComputed(targets, computed, fromCheckbox: true), this.postSetComputed != null)
         {
             Header = "geprüft", SortMemberPath = nameof(RunRow.IsComputed),
             Binding = new Binding(nameof(RunRow.IsComputed)) { Mode = BindingMode.OneWay },
@@ -279,7 +287,7 @@ internal sealed class AvaQuantityRunWindow : Window
         // The spreadsheet/settings formats cap widths; exceptionally long text stays readable by wrapping.
         descriptionText.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.Wrap));
         descriptionColumn.ElementStyle = descriptionText;
-        var columnMenu = new ContextMenu();
+
         foreach (var column in grid.Columns.Where(column => column is not MandatoryColumn))
         {
             var item = new MenuItem { Header = column.Header, IsCheckable = true, IsChecked = true, Tag = column };
@@ -337,6 +345,7 @@ internal sealed class AvaQuantityRunWindow : Window
         vatPercent = new TextBox { Name = "QuantityVatPercent", Text = "19", Width = 62, MinHeight = 26,
             VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) };
         vatPercent.TextChanged += (_, _) => RefreshFinancialTotals();
+        runActions[vatPercent] = true;
         financialLine.Children.Add(vatPercent);
         financialLine.Children.Add(new TextBlock { Text = "%", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
         AmountGroup("MwSt-Betrag:", vatAmount);
@@ -350,6 +359,7 @@ internal sealed class AvaQuantityRunWindow : Window
         Content = layout;
         SetRun(run);
         RestoreSettings(settings);
+        if (postSettings != null) lastSettings = CaptureSettings();
         foreach (var column in grid.Columns)
         {
             foreach (var property in new[] { DataGridColumn.WidthProperty, DataGridColumn.VisibilityProperty })
@@ -369,26 +379,72 @@ internal sealed class AvaQuantityRunWindow : Window
         ((INotifyCollectionChanged)rowsView.SortDescriptions).CollectionChanged += (_, _) => SettingsChanged();
         visibleOnly.Checked += (_, _) => SettingsChanged();
         visibleOnly.Unchecked += (_, _) => SettingsChanged();
-        Closed += (_, _) =>
-        {
-            cellMenu.IsOpen = false;
-            columnOrderCapture?.Abort();
-            SettingsChanged();
-            foreach (var observer in columnObservers)
-                observer.Descriptor.RemoveValueChanged(observer.Column, observer.Handler);
-            columnObservers.Clear();
-        };
         suppressSettings = false;
     }
 
-    internal int GroupingDescriptionCount => rowsView.GroupDescriptions.Count;
-    internal AvaQuantityRun CurrentRun { get; private set; } = null!;
-
-    internal void SetRun(AvaQuantityRun run)
+    // Flush a pending reorder without pumping the dispatcher. A tab switch can unload
+    // and reload this control, so only final detachment should call this method.
+    internal void ClosePresentation()
     {
-        CurrentRun = run ?? throw new ArgumentNullException(nameof(run));
-        var selectedParameter = hasRun ? SelectedGrouping() : initialGrouping
-            ?? run.Records.Select(record => record.GroupingParameter).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "";
+        if (presentationClosed) return;
+        if (columnOrderCapture != null)
+        {
+            columnOrderCapture.Abort();
+            columnOrderCapture = null;
+            SettingsChanged();
+        }
+        presentationClosed = true;
+        IsEnabled = false;
+        cellMenu.Opened -= BuildCellMenu;
+        cellMenu.IsOpen = columnMenu.IsOpen = false;
+        saveAttempt = null;
+        foreach (var observer in columnObservers)
+            observer.Descriptor.RemoveValueChanged(observer.Column, observer.Handler);
+        columnObservers.Clear();
+    }
+
+    internal int GroupingDescriptionCount => rowsView.GroupDescriptions.Count;
+    internal AvaQuantityRun? CurrentRun { get; private set; }
+
+    // Independent of SetRun: a failed, cancelled or empty attempt does not replace the table.
+    // The writer is file-only; it must not retain or query Revit objects from this WPF action.
+    internal void SetAttemptReport(string summary, Action<string> save)
+    {
+        if (presentationClosed) return;
+        saveAttempt = save ?? throw new ArgumentNullException(nameof(save));
+        attemptStatus.Text = "Letzte Neuberechnung: " + summary;
+        attemptStatus.ToolTip = attemptStatus.Text;
+        attemptStatus.Visibility = Visibility.Visible;
+        saveAttemptButton.IsEnabled = true;
+    }
+
+    internal void SaveAttemptReport(Func<Window, Microsoft.Win32.SaveFileDialog, bool?>? choose = null)
+    {
+        var save = saveAttempt;
+        if (save == null || Window.GetWindow(this) is not { } owner) return;
+        var picker = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Ergebnisbericht als neue Datei speichern", Filter = "Textdatei (*.txt)|*.txt",
+            DefaultExt = ".txt", FileName = "Mengenermittlung-Ergebnisbericht.txt", FilterIndex = 1,
+            AddExtension = true, CheckPathExists = true, CheckFileExists = false,
+            CreatePrompt = false, CreateTestFile = false, OverwritePrompt = false
+        };
+        try
+        {
+            var accepted = choose != null ? choose(owner, picker) : picker.ShowDialog(owner);
+            if (accepted != true || presentationClosed) return;
+            save(picker.FileName);
+            ShowStatus("Ergebnisbericht gespeichert: " + picker.FileName);
+        }
+        catch (Exception ex) { ShowStatus("Ergebnisbericht konnte nicht gespeichert werden: " + ex.Message); }
+    }
+
+    internal void SetRun(AvaQuantityRun? run)
+    {
+        if (presentationClosed) return;
+        bool hadRun = CurrentRun != null;
+        if (hadRun) preferredGrouping = SelectedGrouping();
+        CurrentRun = run;
         var previousSuppression = suppressSettings;
         suppressSettings = true;
         initializingGrouping = true;
@@ -398,6 +454,22 @@ internal sealed class AvaQuantityRunWindow : Window
             // A recalculated snapshot has a new domain of filter values. Keep layout and sorts, not stale selections.
             columnFilters.Clear();
             UpdateFilterMarkers();
+            foreach (var (action, supported) in runActions)
+                action.IsEnabled = run != null && supported;
+            currentTemplate = null;
+            financialWarning.Text = "";
+            rows.Clear();
+            if (run == null)
+            {
+                runHeading.Text = "Noch keine Mengenermittlung gespeichert.";
+                runHeading.ToolTip = null;
+                groupingSelector.ItemsSource = null;
+                ApplyGrouping(null);
+                UpdateFilterStatus();
+                return;
+            }
+            var selectedParameter = preferredGrouping
+                ?? run.Records.Select(record => record.GroupingParameter).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "";
             runHeading.Text = $"Projekt: {run.ProjectTitle}    Letzter Lauf: {run.CreatedUtc.ToLocalTime():g}    Umfang: {run.ScopeDescription}";
             runHeading.ToolTip = run.ProjectPath;
             var options = new List<GroupingChoice>
@@ -410,7 +482,6 @@ internal sealed class AvaQuantityRunWindow : Window
                 .Where(value => !string.IsNullOrWhiteSpace(value) && value != "Familie und Typ").Distinct(StringComparer.Ordinal))
                 options.Add(new GroupingChoice(label, groupingOptions.FirstOrDefault(option => option.DisplayLabel == label), nameof(RunRow.GroupingValue)));
             groupingSelector.ItemsSource = options;
-            rows.Clear();
             IReadOnlyDictionary<string, LvEntry> pricedEntries = new Dictionary<string, LvEntry>();
             try
             {
@@ -431,8 +502,7 @@ internal sealed class AvaQuantityRunWindow : Window
             }
             groupingSelector.SelectedItem = options.FirstOrDefault(choice => choice.DisplayName == selectedParameter) ?? options[0];
             ApplyGrouping(groupingSelector.SelectedItem as GroupingChoice);
-            FitContentColumns(hasRun ? grid.Columns : grid.Columns.OfType<DataGridTextColumn>());
-            hasRun = true;
+            FitContentColumns(hadRun ? grid.Columns : grid.Columns.OfType<DataGridTextColumn>());
             UpdateFilterStatus();
         }
         finally
@@ -475,6 +545,13 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private void RefreshFinancialTotals()
     {
+        if (CurrentRun == null)
+        {
+            netAmount.Text = vatAmount.Text = grossAmount.Text = "—";
+            SetAmountsError(false);
+            financialWarning.Text = "";
+            return;
+        }
         if (currentTemplate == null)
         {
             netAmount.Text = vatAmount.Text = grossAmount.Text = "nicht verfügbar";
@@ -530,7 +607,7 @@ internal sealed class AvaQuantityRunWindow : Window
         UsesIndependentColumnOrder = true,
         Sorts = rowsView.SortDescriptions.Select(sort => new AvaQuantitySortSetting(ColumnKey(sort.PropertyName),
             sort.Direction == ListSortDirection.Descending)).ToArray(),
-        Grouping = SelectedGrouping(),
+        Grouping = CurrentRun == null ? preferredGrouping ?? "" : SelectedGrouping(),
         VisibleOnly = visibleOnly.IsChecked == true
     };
 
@@ -556,7 +633,7 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private void OnColumnOrderChanged()
     {
-        if (suppressSettings || columnOrderCapture != null) return;
+        if (presentationClosed || suppressSettings || columnOrderCapture != null) return;
         // WPF raises display-index changes while applying one drag. Capture after the routed
         // reorder completes; every column is independently movable, including price and BGK columns.
         columnOrderCapture = Dispatcher.InvokeAsync(() =>
@@ -568,8 +645,17 @@ internal sealed class AvaQuantityRunWindow : Window
 
     private void SettingsChanged()
     {
-        if (!suppressSettings) postSettings?.Invoke(CaptureSettings());
+        if (presentationClosed || suppressSettings || columnOrderCapture != null || postSettings == null) return;
+        var state = CaptureSettings();
+        if (lastSettings is { } previous && state.Grouping == previous.Grouping && state.VisibleOnly == previous.VisibleOnly
+            && state.Sorts.SequenceEqual(previous.Sorts)
+            && state.Columns.Select(UserColumnSettings).SequenceEqual(previous.Columns.Select(UserColumnSettings))) return;
+        lastSettings = state;
+        postSettings(state);
     }
+
+    private static AvaQuantityColumnSetting UserColumnSettings(AvaQuantityColumnSetting column) =>
+        column.ManuallySized ? column : column with { Width = 0 };
 
     private static object FilterValue(RunRow row, DataGridColumn column) => row.Cell(ColumnKey(column.SortMemberPath)) switch
     {
@@ -659,8 +745,9 @@ internal sealed class AvaQuantityRunWindow : Window
     private void UpdateFilterStatus()
     {
         var count = columnFilters.Count == 0 ? $"{rows.Count}" : $"{grid.Items.Count} von {rows.Count}";
-        status.Text = $"{count} Mengenermittlungsdatensätze im letzten Lauf. Rechtsklick auf eine Zelle zum Filtern und Sortieren; Rechtsklick auf einen Spaltenkopf zur Spaltenauswahl."
-            + (actionsEnabled ? "" : " Neuberechnung ist in dieser Ansicht noch nicht angeboten.");
+        status.Text = CurrentRun == null ? "" :
+            $"{count} Mengenermittlungsdatensätze im letzten Lauf. Rechtsklick auf eine Zelle zum Filtern und Sortieren; Rechtsklick auf einen Spaltenkopf zur Spaltenauswahl.";
+        if (!actionsEnabled) status.Text += " Neuberechnung ist in dieser Ansicht noch nicht angeboten.";
         RefreshFinancialTotals();
     }
 
@@ -769,9 +856,13 @@ internal sealed class AvaQuantityRunWindow : Window
 
     internal void ShowStatus(string message)
     {
-        if (Dispatcher.CheckAccess()) status.Text = message;
+        void Present()
+        {
+            if (!presentationClosed) status.Text = message;
+        }
+        if (Dispatcher.CheckAccess()) Present();
         else if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
-            Dispatcher.BeginInvoke(new Action(() => status.Text = message));
+            Dispatcher.BeginInvoke(new Action(Present));
     }
 
     private void ApplySelection(bool isolate)
@@ -839,17 +930,19 @@ internal sealed class AvaQuantityRunWindow : Window
         }
     }
 
+    internal bool IsComputedElementId(long id) => computedElementIds.Contains(id);
+
     private RunRow[] SnapshotComputedTargets(RunRow clicked) => grid.SelectedItems.Contains(clicked)
         ? grid.SelectedItems.OfType<RunRow>().ToArray() : [clicked];
 
-    private void ApplyComputed(IEnumerable<RunRow> targets, bool computed)
+    private void ApplyComputed(IEnumerable<RunRow> targets, bool computed, bool fromCheckbox)
     {
-        if (postSetComputed == null) return;
+        if (presentationClosed || CurrentRun == null || postSetComputed == null) return;
         var ids = targets.Select(row => (Id: row.RevitElementIdNumber, Text: row.RevitElementId))
             .Where(item => item.Id.HasValue && item.Id.Value > 0 && IsCanonicalPositiveElementId(item.Text))
             .DistinctBy(item => item.Id).Select(item => item.Text).ToArray();
         if (ids.Length == 0) { ShowStatus("Die Datensätze enthalten keine gültigen Revit-ElementIDs."); return; }
-        postSetComputed(ids, computed);
+        postSetComputed(ids, computed, fromCheckbox);
     }
 
     private static bool IsCanonicalPositiveElementId(string text) =>
@@ -985,7 +1078,7 @@ internal sealed class AvaQuantityRunWindow : Window
     private static Button Button(string text, Action click)
     {
         var button = new Button { Content = text, MinHeight = 30, Margin = new Thickness(0, 0, 3, 0), Padding = new Thickness(3, 2, 3, 2) };
-        button.Click += (_, _) => click();
+        button.Click += (_, _) => { if (button.IsEnabled) click(); };
         return button;
     }
 

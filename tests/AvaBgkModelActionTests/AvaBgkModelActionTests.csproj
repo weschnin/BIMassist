@@ -6,6 +6,7 @@
     <Compile Include="../../Ava/Core/*.cs" Link="Core/%(Filename)%(Extension)" />
     <Compile Include="../../Ava/Revit/AvaInvalidBgkCandidates.cs" Link="AvaInvalidBgkCandidates.cs" />
     <Compile Include="../../Ava/Revit/AvaInvalidBgkIsolationSession.cs" Link="AvaInvalidBgkIsolationSession.cs" />
+    <Compile Include="../../Ava/Revit/AvaIdlingSubscription.cs" Link="AvaIdlingSubscription.cs" />
     <Compile Include="../../Ava/Revit/RevitQuantityReader.cs" Link="RevitQuantityReader.cs" />
     <Compile Include="../../Ava/Revit/RevitUnitCatalog.cs" Link="RevitUnitCatalog.cs" />
     <Compile Include="../../Ava/Revit/AvaPhysicalModelCandidates.cs" Link="AvaPhysicalModelCandidates.cs" />

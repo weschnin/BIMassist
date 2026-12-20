@@ -180,6 +180,27 @@ internal static class WorkflowTests
             if (result != Result.Succeeded || !File.ReadAllText(fresh).Contains("Family\tOhne Treffer\tKein exakter Familien-/Typ-Treffer")
                 || TaskDialog.Shown.Contains("Bericht konnte nicht gespeichert werden") || scratch.GetFiles().Length != 2)
                 throw new Exception("A new report must publish the actual skipped family and reason, without temporary files.");
+
+            foreach (bool retireDuringPicker in new[] { true, false })
+            {
+                TaskDialog.Reset();
+                TaskDialog.ReportConfirmation = TaskDialogResult.Yes;
+                bool isCurrent = true;
+                File.WriteAllBytes(collision, existing);
+                TaskDialog.OnShow = dialog =>
+                {
+                    if (dialog.Title == "BGK – Bericht ersetzen?") isCurrent = false;
+                };
+                string PickPath()
+                {
+                    if (retireDuringPicker) isCurrent = false;
+                    return collision;
+                }
+                BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference, PickPath, () => isCurrent);
+                if (!File.ReadAllBytes(collision).SequenceEqual(existing) || TaskDialog.Shown.Contains("BGK-Übernahme")
+                    || (retireDuringPicker && TaskDialog.Shown.Contains("BGK – Bericht ersetzen?")))
+                    throw new Exception("A retired reference report must not ask, publish, or reopen a Revit dialog after the native picker or overwrite confirmation returns.");
+            }
         }
         finally { scratch.Delete(recursive: true); }
         Console.WriteLine("PASS BGK report creates and replaces TXT after consent, preserves bytes on decline and protects the reference");

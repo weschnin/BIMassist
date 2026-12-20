@@ -81,10 +81,11 @@ internal sealed class BgkReferenceImportWriter
     internal void Resolve()
     {
         var current = transaction;
-        if (current == null) return;
+        if (AvaIdlingSubscription.IsStopping || current == null) return;
         var recovery = X31ReviewTransactionRecovery.Resolve(current.GetStatus, current.RollBack,
             TransactionStatus.Started, TransactionStatus.Pending,
             status => status is TransactionStatus.Committed or TransactionStatus.RolledBack or TransactionStatus.Uninitialized);
+        if (AvaIdlingSubscription.IsStopping) return;
         if (!recovery.CanDispose)
         {
             Notify("BGK-Transaktion noch nicht bestätigt; die Sitzung bleibt zur Wiederherstellung erhalten."
@@ -105,16 +106,19 @@ internal sealed class BgkReferenceImportWriter
                         throw new InvalidOperationException($"Rückleseprüfung nach Commit fehlgeschlagen: {FieldName(entry.Update.Field)}, Typ {entry.Id.Value}.");
                 }
                 Notify("BGK-Übernahme abgeschlossen; geänderte Typwerte nach Commit geprüft.");
+                if (AvaIdlingSubscription.IsStopping) return;
                 var callback = Committed; Committed = null;
                 try { callback?.Invoke(); }
                 catch (Exception ex) { Notify("BGK-Übernahme bestätigt; Ergebnisanzeige/Bericht fehlgeschlagen: " + ex.Message); }
             }
             catch (Exception ex) { LastError = ex.Message; Committed = null; Notify("BGK-Übernahme nicht bestätigt: " + ex.Message); }
         }
+        // The confirmation/report UI can pump a nested shutdown after readback.
+        if (AvaIdlingSubscription.IsStopping) return;
         try { current.Dispose(); }
         catch (Exception ex) { Notify("Transaktionsbereinigung noch nicht bestätigt: " + ex.Message); return; }
         transaction = null; target = null; expected = []; Committed = null;
     }
 
-    private void Notify(string message) { try { Report?.Invoke(message); } catch { } }
+    private void Notify(string message) { if (AvaIdlingSubscription.IsStopping) return; try { Report?.Invoke(message); } catch { } }
 }

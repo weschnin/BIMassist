@@ -18,20 +18,25 @@ class MigrationCoverage(unittest.TestCase):
         self.assertEqual(0, boundaries["remaining_winforms_forms"])
         self.assertEqual(0, boundaries["remaining_visual_basic_input_boxes"])
         self.assertEqual(9, boundaries["migrated_wpf_prompt_call_sites"])
-        self.assertEqual(31, boundaries["current_wpf_named_window_classes"])
+        self.assertEqual(30, boundaries["current_wpf_named_window_classes"])
+        self.assertEqual(1, boundaries["current_embedded_ava_panes"])
 
     def test_inventory_covers_every_existing_root(self):
         self.assertEqual(36, len(COVERAGE))
         self.assertEqual(36, len({r["surface"] for r in COVERAGE}))
         declared = set()
+        ava_panes = set()
         for path in (ROOT / "Ava/Views").glob("*.cs"):
-            declared.update(re.findall(r"class (\w+)\s*:\s*Window\b", path.read_text(encoding="utf-8-sig")))
+            source = path.read_text(encoding="utf-8-sig")
+            declared.update(re.findall(r"class (\w+)\s*:\s*Window\b", source))
+            ava_panes.update(re.findall(r"class (\w+)\s*:\s*UserControl\b", source))
+        self.assertEqual(ava_panes, {r["surface"] for r in COVERAGE if r["kind"] == "embedded-pane"})
         for path in [ROOT / "Info.cs", *(ROOT / "UI/LegacyDialogs").glob("*.cs")]:
             declared.update(re.findall(r"class (\w+)\s*:\s*Window\b", path.read_text(encoding="utf-8-sig")))
         for path in (ROOT / "Views").glob("*.xaml"):
             x = ET.parse(path).getroot()
             declared.add(x.attrib["{http://schemas.microsoft.com/winfx/2006/xaml}Class"].split(".")[-1])
-        self.assertEqual(declared, {r["surface"] for r in COVERAGE if r["kind"] != "ad-hoc-window"})
+        self.assertEqual(declared, {r["surface"] for r in COVERAGE if r["kind"] not in {"ad-hoc-window", "embedded-pane"}})
 
     def test_every_constructor_and_ad_hoc_root_attaches_local_theme(self):
         for record in COVERAGE:

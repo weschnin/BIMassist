@@ -21,6 +21,16 @@ internal static class Program
             Directory.CreateDirectory(scratch);
             Environment.SetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS", Path.Combine(scratch, "workspace.json"));
             Environment.SetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES", Path.Combine(scratch, "parameter-choices.json"));
+            X82ReaderBoundsXmlDepth();
+            Console.WriteLine("PASS X82 XML depth boundary rejects the first unsupported level safely");
+            X82ImportRejectsContradictoryHeaderIdentities();
+            Console.WriteLine("PASS source and supplement import reject contradictory X82 header identities");
+            X82ImportDoesNotReusePricesAcrossUnprovedCurrencies();
+            Console.WriteLine("PASS X82 monetary overlays require an unambiguous matching currency");
+            X82SourceReplacementPreservesEffectiveVatOnLocalPrices();
+            Console.WriteLine("PASS source replacement blocks VAT drift before confirmation and keeps equivalent local prices through X82 read-back");
+            X82SupplementImportPreservesEffectiveVat();
+            Console.WriteLine("PASS explicit/inherited X82 VAT round-trips, incompatible rates are skipped, identical reimport is a no-op");
             ManageProjectSupplementsThroughCatalog();
             Console.WriteLine("PASS catalog adds, edits, moves and explicitly removes only project supplements");
             DuplicateLvPositionsThroughCatalog();
@@ -33,8 +43,10 @@ internal static class Program
             Console.WriteLine("PASS both LV catalog buttons save quantity-free exports without replacing protected or existing files");
             AddedSupplementRevealsAndFocusesExactRow();
             Console.WriteLine("PASS added supplement wins competing selection and is visible, in the viewport and focused");
-            MasterReplacementPromptsPreserveDiscardOrCancelSupplements();
-            Console.WriteLine("PASS master-LV replacement explicitly preserves, discards or cancels project supplements with mapping impact");
+            MasterReplacementPreviewsAndPreservesCompatibleState();
+            Console.WriteLine("PASS master-LV preflight preserves mapped quantities, titles, supplements and prices; decline or stale state does not apply");
+            ImportSupplementsWithoutReplacingSourceOrConflicts();
+            Console.WriteLine("PASS X82 additions picker, default-safe preview, conflicts, no-op, hierarchy, read-back and selected follow-up");
             ReassignUnresolvedSupplementThroughCatalog();
             Console.WriteLine("PASS explicit title selection reassigns a retained supplement without changing its mapping");
             TopLevelAddUsesPositionEditor();
@@ -598,62 +610,437 @@ internal static class Program
         Check(opened, "Expected a separate modal supplement editor");
     }
 
-    private static void MasterReplacementPromptsPreserveDiscardOrCancelSupplements()
+    private static void MasterReplacementPreviewsAndPreservesCompatibleState()
     {
         const string supplementId = "BIMassistLV00000000000000000000000000000000";
-        var source = SnapshotFixture(forSupplements: true);
-        var anchor = new LvTitleAnchor("boq", "", []);
-        source.LvSupplements = [new(supplementId, anchor, "second", "0020", "Projektzusatz", "m²", "Zusatz-Langtext")];
-        var mapping = TemplateJson.Copy(source.Mappings.Single());
-        mapping.Positions = [new() { LvItemId = supplementId }]; source.Mappings[0] = mapping;
-        var replacementXml = """
-            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><BoQ ID="boq"><BoQInfo><Name>Ersatz</Name>
-            <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody><Itemlist>
-            <Item ID="replacement-second" RNoPart="02"><QU>m²</QU><Description><OutlineText><p>Second</p></OutlineText></Description></Item>
-            </Itemlist></BoQBody></BoQ></GAEB>
-            """;
-        Catalog<LvEntry> Replacement(string boqId)
-        {
-            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(replacementXml.Replace("ID=\"boq\"", "ID=\"" + boqId + "\"", StringComparison.Ordinal)));
-            return CatalogReaders.ReadX82(stream, "replacement.x82");
-        }
-
-        foreach (var answer in new[] { MessageBoxResult.Yes, MessageBoxResult.No, MessageBoxResult.Cancel })
+        var source = Fixture();
+        var sourceXml = CatalogImportXml();
+        source.LvCatalog = ReadImport(sourceXml, "source.x82");
+        var anchor = new LvTitleAnchor("boq", "source-title", ["01"]);
+        source.LvSupplements = [new(supplementId, anchor, "first", "0020", "Projektzusatz", "St", "Zusatz-Langtext")];
+        source.LvProjectTitles = [new("project-title", new("boq", "", []), "02", "Projekt-Titel")];
+        source.Mappings.Single().Positions.Add(new() { LvItemId = supplementId });
+        source.LvPriceOverrides = [new(source.LvCatalog.Source.Sha256, "boq", "first", 12.25m)];
+        var newXml = sourceXml.Replace("ID=\"first\"", "ID=\"new-first\"").Replace("ID=\"source-title\"", "ID=\"new-title\"");
+        var replacement = ReadImport(newXml, "replacement.x82");
+        var path = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS"))!, "master-import-template.json");
+        File.WriteAllText(path, TemplateJson.Serialize(source));
+        var saved = File.ReadAllBytes(path);
+        foreach (var answer in new[] { MessageBoxResult.No, MessageBoxResult.Cancel, MessageBoxResult.Yes })
         {
             var window = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No };
             var editor = Field<TemplateEditor>(window, "editor");
-            editor.ImportJson(TemplateJson.Serialize(source));
+            editor.Open(path);
             var before = TemplateJson.Serialize(editor.Document);
             string? prompt = null;
             window.LvReplacementPrompt = text => { prompt = text; return answer; };
-            bool replaced = window.ReplaceLvCatalog(Replacement(answer == MessageBoxResult.Yes ? "boq" : "new-boq"));
-            Check(prompt?.Contains("Ergänzung") == true && prompt.Contains("Mengenregel") && prompt.Contains("Abbrechen"),
-                "Replacement prompt must explain supplement choices and dependent mapping impact");
-            if (answer == MessageBoxResult.Cancel)
-            {
-                Check(!replaced && TemplateJson.Serialize(editor.Document) == before, "Cancel changed the current source catalog or project supplement");
-            }
-            else if (answer == MessageBoxResult.Yes)
-            {
-                Check(replaced && editor.Document.LvSupplements?.Single() is { IsUnresolved: false }
-                    && editor.Document.LvSupplements.Single().AfterSourceItemId == "replacement-second"
-                    && editor.Document.EffectiveLvEntries.Any(entry => entry.Id == supplementId)
-                    && editor.Document.Mappings.Single().Positions.Any(position => position.LvItemId == supplementId),
-                    "Exact title/item anchors should retain the project supplement and mapping");
-                Check(TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document)).LvSupplements?.Single().Id == supplementId,
-                    "Portable JSON must preserve project-addition identity after a master replacement");
-            }
+            bool replaced = window.ReplaceLvCatalog(replacement);
+            Check(prompt?.Contains("Ergänzung") == true && prompt.Contains("Mengenregel") && prompt.Contains("new-first") && !prompt.Contains("verwerfen"),
+                "Preview must explain the actual remap, retained overlays and quantity mappings, without a destructive option");
+            Check(saved.SequenceEqual(File.ReadAllBytes(path)) && editor.FilePath == path, "Import wrote to the saved template or lost its path");
+            if (answer != MessageBoxResult.Yes)
+                Check(!replaced && !editor.IsDirty && TemplateJson.Serialize(editor.Document) == before, "Decline changed the template");
             else
             {
-                Check(replaced && editor.Document.LvSupplements == null
-                    && editor.Document.Mappings.SelectMany(rule => rule.Positions).All(position => position.LvItemId != supplementId)
-                    && editor.Document.EffectiveLvEntries.All(entry => entry.Id != supplementId),
-                    "Choosing discard must remove only supplemental catalog data and dependent mapped position");
+                Check(replaced && editor.IsDirty, "Accepted replacement must be an unsaved edit");
+                var roundtrip = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
+                Check(roundtrip.LvSupplements?.Single() is { IsUnresolved: false, AfterSourceItemId: "new-first" } s
+                    && s.Id == supplementId && s.Title.CategoryId == "new-title" && roundtrip.LvProjectTitles?.Single().Id == "project-title",
+                    "Title and after-position dependencies must survive exact regenerated source IDs");
+                var mapped = roundtrip.Mappings.Single().Positions;
+                Check(mapped[0].LvItemId == "new-first" && mapped[0].Id == source.Mappings.Single().Positions[0].Id
+                    && mapped[0].Quantity?.ConstantValue == 2 && mapped[1].LvItemId == supplementId,
+                    "Replacement changed mapping identities or quantity rules");
+                Check(roundtrip.LvCatalog.Source == replacement.Source && roundtrip.EffectiveLvEntries.Single(e => e.Id == "new-first").UnitPrice == 12.25m,
+                    "Replacement lost the new source stamp or the local price");
+                using var output = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(X82QuantityWriter.SerializeCatalog(roundtrip, false)));
+                Check(CatalogReaders.ReadX82(output, "out.x82").Entries.Select(e => e.Id).SequenceEqual(new[] { "new-first", supplementId }), "Catalog export does not round-trip the accepted replacement");
             }
-            if (answer != MessageBoxResult.Cancel)
-                Check(editor.Document.LvCatalog.Source.FileName == "replacement.x82", "Replacement source should be the imported catalog");
             window.Close();
         }
+
+        var guarded = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No };
+        var guardedEditor = Field<TemplateEditor>(guarded, "editor");
+        guardedEditor.Open(path);
+        int confirmations = 0;
+        guarded.LvReplacementPrompt = _ => { confirmations++; return MessageBoxResult.Yes; };
+        foreach (var rejected in new[] {
+            newXml.Replace("ID=\"boq\"", "ID=\"other-boq\""), newXml.Replace("<QU>St</QU>", "<QU>kg</QU>"),
+            newXml.Replace("RNoPart=\"0010\"", "RNoPart=\"0030\""),
+            newXml.Replace("</BoQBody></BoQ></Award>", "<BoQCtgy ID=\"taken\" RNoPart=\"02\"/></BoQBody></BoQ></Award>") })
+        {
+            try { Check(!guarded.ReplaceLvCatalog(ReadImport(rejected, "rejected.x82")), "Incompatible source was installed"); }
+            catch (InvalidDataException) { }
+            Check(confirmations == 0 && !guardedEditor.IsDirty, "Incompatible import reached confirmation or mutated editor state");
+        }
+        guarded.LvReplacementPrompt = _ => { guardedEditor.Document.ReviewScope = "concurrent edit"; return MessageBoxResult.Yes; };
+        try { Check(!guarded.ReplaceLvCatalog(replacement), "Stale plan applied after a dialog-time edit"); }
+        catch (InvalidDataException) { }
+        Check(guardedEditor.Document.LvCatalog.Source == source.LvCatalog.Source && guardedEditor.Document.ReviewScope == "concurrent edit"
+            && saved.SequenceEqual(File.ReadAllBytes(path)), "Stale application changed the source, intervening edit or disk file");
+        guarded.Close();
+
+        var legacy = TemplateJson.Copy(source);
+        legacy.LvSupplements = null;
+        legacy.LvProjectTitles = null;
+        legacy.Mappings.Single().Positions.RemoveAt(1);
+        legacy.LvCatalog = legacy.LvCatalog with { Source = legacy.LvCatalog.Source with { X82SnapshotBase64 = null } };
+        var recovery = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No, LvReplacementPrompt = _ => MessageBoxResult.Yes };
+        var legacyEditor = Field<TemplateEditor>(recovery, "editor");
+        legacyEditor.ImportJson(TemplateJson.Serialize(legacy));
+        var unverifiedRevision = ReadImport(sourceXml.Replace("source-title", "changed-title"), "unverified.x82");
+        var beforeRecovery = TemplateJson.Serialize(legacyEditor.Document);
+        ExpectInvalidImport(() => recovery.ReplaceLvCatalog(unverifiedRevision), "Original-X82");
+        Check(TemplateJson.Serialize(legacyEditor.Document) == beforeRecovery, "Unverified revision changed mapped legacy state");
+        Check(recovery.ReplaceLvCatalog(source.LvCatalog) && legacyEditor.Document.LvCatalog.Source == source.LvCatalog.Source,
+            "Same authenticated X82 must repair a legacy template that has the source stamp but no embedded snapshot");
+        recovery.Close();
+    }
+
+    private static string CatalogImportXml() => """
+        <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><GAEBInfo><Version>3.3</Version><VersDate>2021-05</VersDate><Date>2026-01-01</Date></GAEBInfo><PrjInfo><Cur>EUR</Cur></PrjInfo><Award><DP>82</DP><BoQ ID="boq">
+        <BoQInfo><Name>Original</Name><LblBoQ>Original catalog</LblBoQ><OutlCompl>AllTxt</OutlCompl>
+        <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn><BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn>
+        </BoQInfo><BoQBody><BoQCtgy ID="source-title" RNoPart="01"><LblTx><p><span>Quelltitel</span></p></LblTx><BoQBody><Itemlist>
+        <Item ID="first" RNoPart="0010"><Qty>3</Qty><QU>St</QU><Description><OutlineText><OutlTxt><TextOutlTxt><p><span>First</span></p></TextOutlTxt></OutlTxt></OutlineText></Description></Item>
+        </Itemlist></BoQBody></BoQCtgy></BoQBody></BoQ></Award></GAEB>
+        """;
+
+    private static Catalog<LvEntry> ReadImport(string xml, string name) =>
+        CatalogReaders.ReadX82(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml)), name);
+
+    private static void X82ReaderBoundsXmlDepth()
+    {
+        string AtDepth(int elementDepth) => CatalogImportXml().Replace("</GAEB>",
+            string.Concat(Enumerable.Repeat("<Extension>", elementDepth))
+            + string.Concat(Enumerable.Repeat("</Extension>", elementDepth)) + "</GAEB>");
+        Check(ReadImport(AtDepth(63), "at-limit.x82").Entries.Single().Id == "first", "X82 reader rejected the supported XML depth");
+        ExpectInvalidImport(() => ReadImport(AtDepth(64), "above-limit.x82"), "Verschachtelung");
+    }
+
+    private static void X82ImportRejectsContradictoryHeaderIdentities()
+    {
+        string xml = CatalogImportXml().Replace("<PrjInfo>", "<PrjInfo><PrjID>project-a</PrjID>")
+            .Replace("</DP>", "</DP><AwardInfo><BoQID>award-a</BoQID></AwardInfo>");
+        var fixture = Fixture();
+        fixture.LvCatalog = ReadImport(xml, "master.x82");
+        var editor = new TemplateEditor();
+        editor.ImportJson(TemplateJson.Serialize(fixture));
+        var before = TemplateJson.Serialize(editor.Document);
+        var wasDirty = editor.IsDirty;
+        var donor = TemplateJson.Copy(fixture);
+        donor.LvSupplements = [new("new-item", new("boq", "source-title", ["01"]), "first", "0020", "Zusatz", "St", "")];
+        var supplemental = X82QuantityWriter.SerializeCatalog(donor, true);
+        foreach (var (a, b, field) in new[] { ("project-a", "project-b", "PrjID"), ("award-a", "award-b", "BoQID") })
+        {
+            var revision = ReadImport(xml.Replace(a, b), "revision.x82");
+            var additions = ReadImport(supplemental.Replace(a, b), "additions.x82");
+            ExpectInvalidImport(() => LvCatalogImport.ReplaceSource(editor, revision), field);
+            ExpectInvalidImport(() => LvCatalogImport.AddSupplements(editor, additions), field);
+        }
+        Check(TemplateJson.Serialize(editor.Document) == before && editor.IsDirty == wasDirty, "Rejected header changed the working template");
+    }
+
+    private static void X82ImportDoesNotReusePricesAcrossUnprovedCurrencies()
+    {
+        var fixture = Fixture();
+        string xml = CatalogImportXml();
+        fixture.LvCatalog = ReadImport(xml, "eur.x82");
+        fixture.LvPriceOverrides = [new(fixture.LvCatalog.Source.Sha256, "boq", "first", 8.25m)];
+        var editor = new TemplateEditor();
+        editor.ImportJson(TemplateJson.Serialize(fixture));
+        var donor = TemplateJson.Copy(fixture);
+        var anchor = new LvTitleAnchor("boq", "source-title", ["01"]);
+        donor.LvSupplements = [new("priced", anchor, "first", "0020", "Mit EP", "St", "") { UnitPrice = 4.50m },
+            new("unpriced", anchor, "first", "0030", "Ohne EP", "St", "")];
+        var supplemental = X82QuantityWriter.SerializeCatalog(donor, true);
+        string WithCurrency(string content, string? project, string? award) => content.Replace("<Cur>EUR</Cur>",
+            project == null ? "" : $"<Cur>{project}</Cur>").Replace("</DP>",
+            award == null ? "</DP>" : $"</DP><AwardInfo><Cur>{award}</Cur></AwardInfo>");
+
+        foreach (var (project, award) in new (string?, string?)[] { ("USD", null), ("EUR", "USD"), (null, null), ("EUR", ""), ("EUR ", null) })
+        {
+            ExpectInvalidImport(() => LvCatalogImport.ReplaceSource(editor, ReadImport(WithCurrency(xml, project, award), "revision.x82")), "Währung");
+            var before = TemplateJson.Serialize(editor.Document);
+            var plan = LvCatalogImport.AddSupplements(editor, ReadImport(WithCurrency(supplemental, project, award), "additions.x82"));
+            Check(plan.HasChanges && plan.HasConflicts && plan.FirstImportedPositionId == "unpriced" && plan.Preview.Contains("Währung"),
+                "Only the unpriced supplement may be accepted across incompatible currencies");
+            Check(TemplateJson.Serialize(editor.Document) == before, "Currency preflight changed the working template");
+        }
+
+        var equivalent = LvCatalogImport.AddSupplements(editor, ReadImport(WithCurrency(supplemental, null, "EUR"), "award-currency.x82"));
+        Check(equivalent.HasChanges && !equivalent.HasConflicts && equivalent.FirstImportedPositionId == "priced", "Same currency may be supplied by AwardInfo");
+
+        var padded = TemplateJson.Copy(fixture);
+        padded.LvCatalog = ReadImport(WithCurrency(xml, "EUR&#x9;", null), "xml-normalized.x82");
+        padded.LvPriceOverrides = [new(padded.LvCatalog.Source.Sha256, "boq", "first", 8.25m)];
+        editor.ImportJson(TemplateJson.Serialize(padded));
+        var matching = LvCatalogImport.ReplaceSource(editor, ReadImport(WithCurrency(xml, "EUR ", null), "xml-space.x82"));
+        matching.Apply(editor);
+        Check(matching.HasChanges && editor.Document.EffectiveLvEntries.Single().UnitPrice == 8.25m,
+            "Currency comparison must honor XML normalizedString without rewriting the price");
+    }
+
+    private static void ExpectInvalidImport(Action action, string diagnostic)
+    {
+        try { action(); }
+        catch (InvalidDataException ex)
+        {
+            Check(ex.Message.Contains(diagnostic, StringComparison.Ordinal), $"Expected '{diagnostic}', got '{ex.Message}'");
+            return;
+        }
+        throw new InvalidOperationException($"Expected X82 rejection with '{diagnostic}'");
+    }
+
+    private static void X82SourceReplacementPreservesEffectiveVatOnLocalPrices()
+    {
+        const string vat7 = "<Totals><Total>0</Total><VAT>7</VAT></Totals>";
+        const string vat19 = "<Totals><Total>0</Total><VAT>19</VAT></Totals>";
+        var plain = CatalogImportXml();
+        string Source(string boqVat, string titleVat, string itemVat = "") => plain
+            .Replace("</BoQInfo>", boqVat + "</BoQInfo>")
+            .Replace("</BoQBody></BoQCtgy>", "</BoQBody>" + titleVat + "</BoQCtgy>")
+            .Replace("</QU>", "</QU>" + itemVat);
+        var dir = Path.GetDirectoryName(Environment.GetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS"))!;
+        var sourcePath = Path.Combine(dir, "vat-original.x82");
+        var incomingPath = Path.Combine(dir, "vat-revision.x82");
+        var templatePath = Path.Combine(dir, "vat-template.json");
+        File.WriteAllText(sourcePath, Source(vat7, vat7));
+        var fixture = Fixture();
+        using (var stream = File.OpenRead(sourcePath)) fixture.LvCatalog = CatalogReaders.ReadX82(stream, sourcePath);
+        fixture.LvPriceOverrides = [new(fixture.LvCatalog.Source.Sha256, "boq", "first", 8.25m)];
+        var project = new LvProjectTitle("vat-project", new("boq", "", []), "02", "Projekt-Titel");
+        fixture.LvProjectTitles = [project];
+        fixture.LvSupplements = [new("vat-source-supplement", new("boq", "source-title", ["01"]), "first", "0020", "Titel-EP", "St", "") { UnitPrice = 4m },
+            new("vat-project-supplement", project.Anchor, "", "0010", "Projekt-EP", "St", "") { UnitPrice = 0m },
+            new("unpriced-supplement", project.Anchor, "", "0020", "Ohne EP", "St", "")];
+        File.WriteAllText(templatePath, TemplateJson.Serialize(fixture));
+        var sourceBytes = File.ReadAllBytes(sourcePath);
+        var templateBytes = File.ReadAllBytes(templatePath);
+        int confirmations = 0;
+        var errors = new List<Exception>();
+        var window = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No, ErrorReporter = errors.Add,
+            LvCatalogImportPathSelector = only => !only ? incomingPath : throw new InvalidOperationException("Wrong import mode"),
+            LvReplacementPrompt = _ => { confirmations++; return MessageBoxResult.Yes; } };
+        try
+        {
+            var editor = Field<TemplateEditor>(window, "editor");
+            editor.Open(templatePath);
+            var before = TemplateJson.Serialize(editor.Document);
+            var button = (Button)window.FindName("LvImportSource");
+            byte[] Import(string xml)
+            {
+                File.WriteAllText(incomingPath, xml);
+                var bytes = File.ReadAllBytes(incomingPath);
+                button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(bytes.SequenceEqual(File.ReadAllBytes(incomingPath)) && sourceBytes.SequenceEqual(File.ReadAllBytes(sourcePath))
+                    && templateBytes.SequenceEqual(File.ReadAllBytes(templatePath)), "Source import wrote to an X82 input or the saved template");
+                return bytes;
+            }
+            string[] pricedOz = ["01.0010", "01.0020", "02.0010"];
+            foreach (var (xml, affected) in new (string, string[])[]
+            {
+                (Source(vat7, vat19), ["01.0010", "01.0020"]),
+                (Source(vat7, vat19, "<VAT>7</VAT>"), ["01.0020"]),
+                (Source(vat7, vat7, "<VAT>19</VAT>"), ["01.0010"]),
+                (Source(vat19, vat7), ["02.0010"]),
+                (Source("", vat7), ["02.0010"])
+            })
+            {
+                Import(xml);
+                Check(confirmations == 0 && errors.Count == 1 && errors[0] is InvalidDataException,
+                    $"Changed effective VAT must be rejected before confirmation (expected OZ: {string.Join(", ", affected)}; prompts: {confirmations})");
+                var reason = errors[0].Message;
+                Check(reason.Contains("MwSt") && pricedOz.All(oz => reason.Contains(oz) == affected.Contains(oz)) && !reason.Contains("02.0020"),
+                    "VAT diagnostic must name precisely the affected priced OZ: " + reason);
+                Check(!editor.IsDirty && editor.FilePath == templatePath && TemplateJson.Serialize(editor.Document) == before,
+                    "Rejected VAT change mutated the editor");
+                errors.Clear();
+            }
+
+            var accepted = Import(Source(vat7, "", "<VAT>7.00</VAT>").Replace("ID=\"first\"", "ID=\"revised-first\""));
+            Check(confirmations == 1 && errors.Count == 0 && editor.IsDirty, "Equivalent explicit and inherited VAT may be accepted");
+            var saved = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
+            var entries = saved.EffectiveLvEntries.Where(e => pricedOz.Contains(e.Ordinal)).ToArray();
+            Check(entries.Select(e => e.UnitPrice).SequenceEqual(new decimal?[] { 8.25m, 4m, 0m }) && entries.All(e => AvaPricing.EffectiveVat(saved, e) == 7m)
+                && saved.LvCatalog.Source.X82SnapshotBase64 == Convert.ToBase64String(accepted), "Replacement lost a price, effective VAT or the verified snapshot");
+            var output = ReadImport(X82QuantityWriter.SerializeCatalog(saved, false), "vat-read-back.x82");
+            var readBack = new AvaTemplate { LvCatalog = output };
+            Check(output.Entries.Where(e => pricedOz.Contains(e.Ordinal)).Select(e => e.UnitPrice).SequenceEqual(new decimal?[] { 8.25m, 4m, 0m })
+                && output.Entries.All(e => AvaPricing.EffectiveVat(readBack, e) == 7m), "Catalog export changed prices or failed to materialize their effective VAT");
+        }
+        finally { window.Close(); }
+    }
+
+    private static void X82SupplementImportPreservesEffectiveVat()
+    {
+        string Totals(int vat) => $"<Totals><Total>0</Total><VAT>{vat}</VAT></Totals>";
+        var fixture = Fixture();
+        var xml = CatalogImportXml().Replace("</BoQInfo>", Totals(19) + "</BoQInfo>")
+            .Replace("</Itemlist></BoQBody></BoQCtgy>", "</Itemlist></BoQBody>" + Totals(7) + "</BoQCtgy>");
+        fixture.LvCatalog = ReadImport(xml, "vat-source.x82");
+        var donor = TemplateJson.Copy(fixture);
+        var project = new LvProjectTitle("vat-title", new("boq", "", []), "02", "Projekt-Titel");
+        donor.LvProjectTitles = [project];
+        donor.LvSupplements = [new("vat-category", new("boq", "source-title", ["01"]), "first", "0020", "Kategorie-MwSt", "St", "") { UnitPrice = 4m },
+            new("vat-boq", project.Anchor, "", "0010", "LV-MwSt", "St", "")];
+        string output = X82QuantityWriter.SerializeCatalog(donor, true);
+        Check(output.Contains("<VAT>7</VAT>") && output.Contains("<VAT>19</VAT>") && !output.Contains("<Totals>"),
+            "Catalog export must materialize the actual rates without stale totals");
+
+        var editor = new TemplateEditor();
+        editor.ImportJson(TemplateJson.Serialize(donor));
+        var already = LvCatalogImport.AddSupplements(editor, ReadImport(output, "own-export.x82"));
+        Check(!already.HasChanges && !already.HasConflicts && already.Preview.Contains("2 bereits identische"), "Exact own X82 with VAT should be a no-op");
+
+        editor.ImportJson(TemplateJson.Serialize(fixture));
+        var changed = LvCatalogImport.AddSupplements(editor, ReadImport(output.Replace("<VAT>7</VAT>", "<VAT>5</VAT>"), "different-vat.x82"));
+        Check(changed.HasConflicts && changed.FirstImportedPositionId == "vat-boq" && changed.Preview.Contains("MwSt"),
+            "Unrepresentable VAT must be an item conflict without blocking the compatible position");
+        var omitted = LvCatalogImport.AddSupplements(editor, ReadImport(output.Replace("<VAT>19</VAT>", ""), "unknown-vat.x82"));
+        Check(omitted.HasConflicts && omitted.FirstImportedPositionId == "vat-category", "Unknown donor VAT must not silently become the known target rate");
+
+        var inherited = System.Xml.Linq.XDocument.Parse(output);
+        var ns = inherited.Root!.Name.Namespace;
+        System.Xml.Linq.XElement TotalsElement(int vat) => new(ns + "Totals", new System.Xml.Linq.XElement(ns + "Total", 0), new System.Xml.Linq.XElement(ns + "VAT", vat));
+        inherited.Descendants(ns + "VAT").ToList().ForEach(v => v.Remove());
+        inherited.Descendants(ns + "BoQInfo").Single().Add(TotalsElement(19));
+        inherited.Descendants(ns + "BoQCtgy").Single(c => (string?)c.Attribute("ID") == "source-title")
+            .Add(TotalsElement(7));
+        inherited.Descendants(ns + "BoQCtgy").Single(c => (string?)c.Attribute("ID") == project.Id)
+            .Add(TotalsElement(19));
+        var inheritedPlan = LvCatalogImport.AddSupplements(editor, ReadImport(inherited.ToString(), "inherited-vat.x82"));
+        Check(inheritedPlan.HasChanges && !inheritedPlan.HasConflicts, "Equivalent inherited VAT is representable without importing totals");
+        inheritedPlan.Apply(editor);
+        var saved = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
+        Check(saved.LvCatalog.Source == fixture.LvCatalog.Source && saved.LvSupplements?.Count == 2
+            && saved.EffectiveLvEntries.Where(e => e.Id.StartsWith("vat-")).Select(e => AvaPricing.EffectiveVat(saved, e)).ToHashSet().SetEquals(new decimal?[] { 7, 19 }),
+            "Imported supplements, effective VAT and source must survive serialization");
+        var roundTrip = LvCatalogImport.AddSupplements(editor, ReadImport(X82QuantityWriter.SerializeCatalog(saved, true), "vat-read-back.x82"));
+        Check(!roundTrip.HasChanges && !roundTrip.HasConflicts, "Follow-up X82 export must reimport as an exact no-op");
+    }
+
+    private static void ImportSupplementsWithoutReplacingSourceOrConflicts()
+    {
+        var fixture = Fixture();
+        fixture.LvCatalog = ReadImport(CatalogImportXml(), "original.x82");
+        var branch = new LvTitleAnchor("boq", "source-title", ["01"]);
+        fixture.LvSupplements = [new("existing", branch, "first", "0020", "Vorhanden", "St", "Unverändert"),
+            new("conflict", branch, "first", "0030", "Originaltext", "St", "")];
+        var mapped = fixture.Mappings[0].Positions.Single();
+        mapped.LvItemId = "conflict";
+        var donor = TemplateJson.Copy(fixture);
+        var project = new LvProjectTitle("new-title", new("boq", "", []), "02", "Neuer Titel");
+        donor.LvProjectTitles = [project];
+        donor.LvSupplements![1] = donor.LvSupplements[1] with { Text = "Nicht überschreiben" };
+        donor.LvSupplements.Add(new("new-same-branch", branch, "first", "0040", "Neue Position", "St", "Projekt-Langtext") { UnitPrice = 4.25m });
+        donor.LvSupplements.Add(new("new-child", project.Anchor, "", "0010", "Neue Titelposition", "St", ""));
+        var incoming = X82QuantityWriter.SerializeCatalog(donor, true);
+        var alternateId = incoming.Replace("ID=\"conflict\"", "ID=\"other-id\"").Replace("RNoPart=\"0030\"", "RNoPart=\"30\"");
+        var unrelatedBranch = incoming.Replace("ID=\"source-title\"", "ID=\"foreign-title\"");
+        var dir = Path.GetDirectoryName(Environment.GetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS"))!;
+        string path = Path.Combine(dir, "additions-import.x82");
+        string savedPath = Path.Combine(dir, "additions-target.json");
+        File.WriteAllText(savedPath, TemplateJson.Serialize(fixture));
+        var saved = File.ReadAllBytes(savedPath);
+        var window = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No, ShowInTaskbar = false, Left = -10000, Top = -10000 };
+        try
+        {
+            var editor = Field<TemplateEditor>(window, "editor");
+            editor.Open(savedPath);
+            typeof(AvaTemplateWindow).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null);
+            var tree = (TreeView)window.FindName("LvCatalogTree");
+            var tab = (TabControl)window.FindName("EditorTabs");
+            tab.SelectedItem = tab.Items.OfType<TabItem>().Single(t => t.Content is DockPanel panel && panel.Children.Contains(tree));
+            window.Show();
+            var button = window.FindName("LvImportSupplements") as Button;
+            Check(button is { IsEnabled: true } && Equals(button.Content, "LV-Ergänzungen aus X82 importieren…"), "No separate X82 additions import action");
+            void Import() => button!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var errors = new List<Exception>(); window.ErrorReporter = errors.Add;
+            string? picked = null;
+            window.LvCatalogImportPathSelector = only => { Check(only, "Wrong picker mode"); return picked; };
+            int confirmations = 0;
+            string? preview = null;
+            var answer = MessageBoxResult.No;
+            // Same preview seam as source replacement; the actual production buttons use default-No.
+            window.LvReplacementPrompt = text => { confirmations++; preview = text; return answer; };
+            Import();
+            Check(!editor.IsDirty && confirmations == 0 && errors.Count == 0, "Cancelling picker changed state or opened a confirmation");
+            picked = path;
+            File.WriteAllText(path, incoming);
+            window.LvReplacementPrompt = null;
+            DeclineRealLvPreview(window, Import);
+            Check(!editor.IsDirty && errors.Count == 0, "Default-No preview mutated the template");
+            window.LvReplacementPrompt = text => { confirmations++; preview = text; return answer; };
+            Import();
+            Check(!editor.IsDirty && confirmations == 1 && errors.Count == 0 && preview?.Contains("conflict") == true
+                && preview.Contains("new-same-branch") && preview.Contains("new-child") && preview.Contains("übersprungen"),
+                "Preview did not expose both safe inserts and the conflicting existing position");
+            File.WriteAllText(path, alternateId);
+            Import();
+            Check(!editor.IsDirty && confirmations == 2 && preview?.Contains("other-id") == true, "Padded-OZ conflict was not previewed");
+            File.WriteAllText(path, unrelatedBranch);
+            Import();
+            Check(!editor.IsDirty && confirmations == 3 && preview?.Contains("foreign-title") == true, "Unproved branch was not previewed as a conflict");
+            File.WriteAllText(path, incoming);
+            var bytes = File.ReadAllBytes(path);
+            answer = MessageBoxResult.Yes;
+            window.LvReplacementPrompt = _ => { File.WriteAllText(path, alternateId); return answer; };
+            Import();
+            Check(!editor.IsDirty && errors.Single().Message.Contains("seit der Vorschau geändert"), "Stale input file was not rejected");
+            errors.Clear();
+            File.WriteAllBytes(path, bytes);
+            window.LvReplacementPrompt = text => { confirmations++; preview = text; return answer; };
+            Import();
+            Check(errors.Count == 0 && confirmations == 4 && editor.IsDirty, "Accepted safe inserts did not apply: " + string.Join("; ", errors.Select(e => e.Message)));
+            Check(saved.SequenceEqual(File.ReadAllBytes(savedPath)) && bytes.SequenceEqual(File.ReadAllBytes(path)), "Import changed source bytes or the saved template");
+            var readback = TemplateJson.Deserialize(TemplateJson.Serialize(editor.Document));
+            Check(readback.LvCatalog.Source == fixture.LvCatalog.Source && readback.LvProjectTitles?.Single().Anchor.Key == project.Anchor.Key
+                && readback.EffectiveLvEntries.Single(e => e.Id == "new-same-branch") is { UnitPrice: 4.25m, Description: "Projekt-Langtext" }
+                && readback.LvSupplements!.Single(s => s.Id == "conflict").Text == "Originaltext"
+                && System.Text.Json.JsonSerializer.Serialize(readback.Mappings) == System.Text.Json.JsonSerializer.Serialize(fixture.Mappings),
+                "Overlay, source or existing mapping did not round-trip losslessly");
+            var output = X82QuantityWriter.SerializeCatalog(readback, true);
+            Check(ReadImport(output, "after.x82").Entries.Select(e => e.Id).ToHashSet().SetEquals(new[] { "existing", "conflict", "new-same-branch", "new-child" }),
+                "Follow-up X82 export lost retained/imported positions");
+            Check(tree.SelectedItem is TreeViewItem { Tag: CatalogTreeNode selected } && selected.SourceId == "new-same-branch"
+                && (window.FindName("LvSupplementEdit") as Button)?.IsEnabled == true, "Imported position not selected for follow-up editing");
+            File.WriteAllText(path, output);
+            var beforeNoOp = TemplateJson.Serialize(editor.Document);
+            Import();
+            Check(TemplateJson.Serialize(editor.Document) == beforeNoOp && confirmations == 4 && errors.Count == 0,
+                "Reimporting exact additions should be an idempotent no-op");
+        }
+        finally { window.Close(); }
+    }
+
+    private static void DeclineRealLvPreview(AvaTemplateWindow owner, Action open)
+    {
+        Exception? failure = null;
+        bool seen = false;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+        timer.Tick += (_, _) =>
+        {
+            if (owner.OwnedWindows.OfType<Window>().FirstOrDefault(w => w.IsVisible) is not { } dialog) return;
+            timer.Stop();
+            seen = true;
+            try
+            {
+                var panel = (DockPanel)dialog.Content;
+                var buttons = panel.Children.OfType<StackPanel>().Single().Children.OfType<Button>().ToArray();
+                var decline = buttons.Single(b => Equals(b.Content, "Nein, nichts ändern"));
+                Check(decline.IsDefault && decline.IsCancel && buttons.Count(b => b.IsDefault) == 1, "Preview is not default-No");
+                var preview = panel.Children.OfType<TextBox>().Single();
+                Check(preview.IsReadOnly && preview.Text.Contains("Konflikte") && preview.Text.Contains("new-same-branch"), "Real preview does not show applied and skipped rows");
+                decline.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            }
+            catch (Exception ex) { failure = ex; }
+            finally { if (dialog.IsVisible) dialog.Close(); }
+        };
+        try { timer.Start(); open(); }
+        finally { timer.Stop(); }
+        if (failure != null) throw failure;
+        Check(seen, "Actual preview did not open");
     }
 
     private static void ReassignUnresolvedSupplementThroughCatalog()
@@ -685,7 +1072,9 @@ internal static class Program
         try
         {
             editor.ImportJson(TemplateJson.Serialize(source));
-            Check(window.ReplaceLvCatalog(replacement), "Expected the replacement catalog to be accepted");
+            // A legacy template can already contain an unresolved supplement; source import no longer creates one.
+            editor.ReplaceLv(replacement, LvSupplementReplacement.Keep);
+            typeof(AvaTemplateWindow).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null);
             var retained = editor.Document.LvSupplements!.Single();
             Check(retained.IsUnresolved && retained.Id == supplementId && retained.Title.Key == oldTitle.Key
                 && retained.AfterSourceItemId == "second" && editor.Document.EffectiveLvEntries.All(entry => entry.Id != supplementId),

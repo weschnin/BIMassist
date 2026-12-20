@@ -108,11 +108,13 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         private bool x82ExportRequest;
         private bool recalculateRequest;
         private bool recalculateVisibleOnly;
+        private AvaTakeoffTemplateSnapshot? recalculateTemplate;
         private AvaQuantityTable? excelRequest;
-        private bool templateRequest;
-        private bool openingTemplate;
+        internal bool IsExecuting { get; private set; }
+        internal Action? AfterExecute { get; set; }
         private Transaction? pendingIsolationTransaction;
         private UIApplication? pendingIsolationApplication;
+        private AvaIdlingSubscription? isolationIdling;
         private string? pendingIsolationFailure;
         private int pendingIsolationCount;
         private bool pendingIsolationStatusErrorReported;
@@ -124,19 +126,21 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         private ViewIsolationSelection? pendingViewSelection;
 
         private sealed record ViewIsolationSelection(ElementId ViewId, ElementId[] Ids);
-        private sealed record ComputedStatusRequest(AvaQuantityRun Run, IReadOnlySet<long> Ids, bool IsComputed);
+        private sealed record ComputedStatusRequest(IReadOnlySet<long> Ids, bool IsComputed, IReadOnlySet<long>? DisplayedComputedIds);
 
         public X31ReviewWindow? Window { get; set; }
         public AvaQuantityRunWindow? RunWindow { get; set; }
+        internal Func<(SourceStamp Stamp, string? KnownPath, string? TemplatePath, string? ImportedTemplatePath)>? CaptureEditorExportSource { get; set; }
 
         // Called only by the command/host inside a valid Revit API context.
         internal bool IsForDocument(Document document) => sourceDocument.IsValidObject && sourceDocument.Equals(document);
 
-        internal void UpdateRun(AvaQuantityRun run)
+        internal const string StaleRunAction = "Der gespeicherte Mengenlauf wurde geändert. Die vorgemerkte Aktion wurde nicht ausgeführt. Bitte erneut versuchen.";
+
+        internal bool UpdateRun(AvaQuantityRun? run)
         {
-            ArgumentNullException.ThrowIfNull(run);
             var ids = new HashSet<long>();
-            foreach (var record in run.Records)
+            foreach (var record in run?.Records ?? [])
             {
                 if (!long.TryParse(record.RevitElementId, NumberStyles.AllowLeadingSign,
                         CultureInfo.InvariantCulture, out var id))
@@ -144,9 +148,28 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 ids.Add(id);
             }
             // Validate every ID before replacing either export or missing-element state.
+            var cancelled = InvalidateStagedRunAction(run);
             quantityRun = run;
             includedIds = ids;
+            return cancelled;
         }
+
+        private bool InvalidateStagedRunAction(AvaQuantityRun? run)
+        {
+            // These requests came from the displayed snapshot; the other actions ask for
+            // fresh Revit state, a reset, or a separately captured recalculation draft.
+            if (!HasRunBoundRequest || SameRunSnapshot(quantityRun, run)) return false;
+            // The one-slot request queue cannot contain an independent action at the same time.
+            CancelRequest();
+            return true;
+        }
+
+        private bool HasRunBoundRequest => request != null || missingRequest || computedRequest != null
+            || uncomputedIsolationRequest || x31ExportRequest || x82ExportRequest || excelRequest != null;
+
+        private static bool SameRunSnapshot(AvaQuantityRun? left, AvaQuantityRun? right) => ReferenceEquals(left, right)
+            || (left != null && right != null && left.RunId == right.RunId
+                && System.Text.Json.JsonSerializer.Serialize(left) == System.Text.Json.JsonSerializer.Serialize(right));
 
         public string GetName() => "BIMassist X31 review selection and active-view difference";
 
@@ -164,11 +187,11 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             isolate = isolateRequest;
         }
 
-        public void SetComputedRequest(IEnumerable<string> elementIdTexts, bool isComputed)
+        public void SetComputedRequest(IEnumerable<string> elementIdTexts, bool isComputed, bool fromCheckbox)
         {
             ArgumentNullException.ThrowIfNull(elementIdTexts);
             if (HasRequest) throw new InvalidOperationException("Eine Revit-Anforderung wartet bereits auf Ausführung.");
-            if (RunWindow == null || quantityRun == null)
+            if (RunWindow is not { } pane || quantityRun == null)
                 throw new InvalidOperationException("Die Mengenermittlungsansicht oder der gespeicherte Lauf ist nicht verfügbar.");
             var ids = new HashSet<long>();
             foreach (var text in elementIdTexts)
@@ -178,7 +201,10 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 ids.Add(id);
             }
             if (ids.Count == 0) throw new InvalidOperationException("Der Mengenermittlungslauf enthält keine ElementIDs.");
-            computedRequest = new ComputedStatusRequest(quantityRun, ids, isComputed);
+            // Only a checkbox derives its intent from what is displayed. The explicit bulk
+            // buttons set a fixed value even if another writer has changed the stored markers.
+            computedRequest = new ComputedStatusRequest(ids, isComputed,
+                fromCheckbox ? ids.Where(pane.IsComputedElementId).ToHashSet() : null);
         }
 
         public void SetUncomputedIsolationRequest()
@@ -219,14 +245,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
         }
 
         private bool HasRequest => request != null || missingRequest || readSelectionRequest || computedRequest != null || uncomputedIsolationRequest || x31ExportRequest || x82ExportRequest || recalculateRequest
-            || excelRequest != null || templateRequest || openingTemplate || resetIsolationRequest;
-
-        public void SetTemplateRequest()
-        {
-            if (RunWindow == null) throw new InvalidOperationException("Die Mengenermittlungsansicht ist geschlossen.");
-            if (HasRequest) throw new InvalidOperationException("Eine Revit-Anforderung wartet bereits auf Ausführung.");
-            templateRequest = true;
-        }
+            || excelRequest != null || resetIsolationRequest;
 
         public void SetExcelRequest(AvaQuantityTable table)
         {
@@ -237,11 +256,12 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 table.Rows.Select(row => (IReadOnlyList<object?>)row.ToArray()).ToArray());
         }
 
-        public void SetRecalculateRequest(bool visibleOnly)
+        public void SetRecalculateRequest(bool visibleOnly, AvaTakeoffTemplateSnapshot? template = null)
         {
             if (HasRequest) throw new InvalidOperationException("Eine Revit-Anforderung wartet bereits auf Ausführung.");
             recalculateRequest = true;
             recalculateVisibleOnly = visibleOnly;
+            recalculateTemplate = template;
         }
 
         public void CancelRequest()
@@ -257,13 +277,13 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             x82ExportRequest = false;
             recalculateRequest = false;
             recalculateVisibleOnly = false;
+            recalculateTemplate = null;
             excelRequest = null;
-            templateRequest = false;
         }
 
         public void Execute(UIApplication app)
         {
-            if (openingTemplate || !HasRequest || AvaQuantityRunWindowHost.IsShuttingDown) return;
+            if (IsExecuting || !HasRequest || AvaTemplateWindowHost.IsShuttingDown) return;
             var plan = request;
             var isolateRequest = isolate;
             var selectMissing = missingRequest;
@@ -275,46 +295,80 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             var exportX82 = x82ExportRequest;
             var recalculate = recalculateRequest;
             var visibleOnly = recalculateVisibleOnly;
+            var template = recalculateTemplate;
             var exportExcel = excelRequest;
-            var openTemplate = templateRequest;
+            // UpdateRun cancels staged run-bound requests before replacing their
+            // snapshot, so this is still the run against which the click was staged.
+            var runPane = HasRunBoundRequest ? RunWindow : null;
+            var actionRun = quantityRun;
             CancelRequest();
+            IsExecuting = true;
             try
             {
+                void ReportPreflight(string reason)
+                {
+                    if (recalculate && RunWindow is { } window)
+                    {
+                        var report = AvaQuantityAttemptReport.NotStarted(quantityRun, visibleOnly, reason);
+                        window.SetAttemptReport(report.Summary, report.Save);
+                    }
+                    else ReportIsolationStatus(reason);
+                }
+
                 if (pendingIsolationTransaction != null)
                 {
-                    ReportIsolationStatus("Revit verarbeitet noch die vorherige Anforderung. Bitte warten Sie auf das Ergebnis.");
+                    ReportPreflight("Revit verarbeitet noch die vorherige Anforderung. Bitte warten Sie auf das Ergebnis.");
                     return;
                 }
-                if (pendingIsolationApplication != null)
+                if (isolationIdling != null)
                 {
                     TryUnsubscribeFromIdling();
-                    if (pendingIsolationApplication != null)
+                    if (isolationIdling != null)
                     {
-                        ReportIsolationStatus("Revit konnte die vorherige Ereignisüberwachung noch nicht beenden.");
+                        ReportPreflight("Revit konnte die vorherige Ereignisüberwachung noch nicht beenden.");
                         return;
                     }
                 }
                 var uiDocument = app.ActiveUIDocument;
                 if (uiDocument == null)
                 {
-                    ReportIsolationStatus("Es ist kein Revit-Projektdokument aktiv. Öffnen Sie eines und starten Sie die X31-Prüfung erneut.");
+                    ReportPreflight("Es ist kein Revit-Projektdokument aktiv. Öffnen Sie eines und starten Sie die X31-Prüfung erneut.");
                     return;
                 }
                 if (!sourceDocument.IsValidObject)
                 {
-                    ReportIsolationStatus("Das Revit-Dokument, für das diese X31-Prüfung geöffnet wurde, ist nicht mehr gültig. Öffnen Sie die Prüfung für das aktuelle Dokument erneut.");
+                    ReportPreflight("Das Revit-Dokument, für das diese X31-Prüfung geöffnet wurde, ist nicht mehr gültig. Öffnen Sie die Prüfung für das aktuelle Dokument erneut.");
                     return;
                 }
                 var activeDocument = uiDocument.Document;
                 if (!activeDocument.IsValidObject)
                 {
-                    ReportIsolationStatus("Das aktive Revit-Dokument ist nicht mehr gültig. Öffnen Sie die X31-Prüfung für das aktuelle Dokument erneut.");
+                    ReportPreflight("Das aktive Revit-Dokument ist nicht mehr gültig. Öffnen Sie die X31-Prüfung für das aktuelle Dokument erneut.");
                     return;
                 }
                 if (!sourceDocument.Equals(activeDocument))
                 {
-                    ReportIsolationStatus($"Die X31-Prüfung gehört zu '{sourceDocument.Title}', aktiv ist '{activeDocument.Title}'. Öffnen Sie die Prüfung für das aktive Dokument erneut.");
+                    ReportPreflight($"Die X31-Prüfung gehört zu '{sourceDocument.Title}', aktiv ist '{activeDocument.Title}'. Öffnen Sie die Prüfung für das aktive Dokument erneut.");
                     return;
+                }
+                if (runPane != null)
+                {
+                    try
+                    {
+                        var persistedRun = AvaQuantityRunStorage.Load(activeDocument);
+                        if (!SameRunSnapshot(actionRun, persistedRun))
+                        {
+                            UpdateRun(persistedRun);
+                            runPane.SetRun(persistedRun);
+                            ReportIsolationStatus(StaleRunAction);
+                            return;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        ReportIsolationStatus("Der gespeicherte Mengenlauf konnte nicht geprüft werden. Prüfen Sie den Projektspeicher und öffnen Sie LV/AVA erneut: " + ex.Message);
+                        return;
+                    }
                 }
                 if (readSelection)
                 {
@@ -330,7 +384,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 if (saveComputed != null)
                 {
                     if (RunWindow == null) return;
-                    if (!ReferenceEquals(quantityRun, saveComputed.Run) || !saveComputed.Ids.All(includedIds.Contains))
+                    if (quantityRun == null || !saveComputed.Ids.All(includedIds.Contains))
                     {
                         ReportIsolationStatus("Der Mengenermittlungslauf hat sich geändert oder enthält nicht alle angeforderten ElementIDs. Bitte erneut versuchen.");
                         return;
@@ -338,14 +392,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     SaveComputedElementIds(app, activeDocument, saveComputed);
                     return;
                 }
-                if (openTemplate)
-                {
-                    if (RunWindow is not { IsVisible: true } owner) return;
-                    openingTemplate = true;
-                    try { AvaTemplateCommand.Open(app, owner); }
-                    finally { openingTemplate = false; }
-                    return;
-                }
+
                 if (exportExcel != null)
                 {
                     ExportConfiguredExcel(activeDocument, exportExcel);
@@ -353,15 +400,13 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 }
                 if (recalculate)
                 {
-                    var result = AvaQuantityTakeoffCommand.Recalculate(app, visibleOnly, updated =>
+                    if (RunWindow == null) return;
+                    AvaQuantityTakeoffCommand.Recalculate(app, visibleOnly, updated =>
                     {
                         UpdateRun(updated);
                         RunWindow?.SetRun(updated);
-                    }, out var message);
-                    if (result == Result.Failed) ReportIsolationStatus("Neuberechnung fehlgeschlagen: " + message);
-                    else if (!string.IsNullOrWhiteSpace(message)) ReportIsolationStatus(message);
-                    else if (result == Result.Cancelled)
-                        ReportIsolationStatus("Neuberechnung abgebrochen. Der letzte gespeicherte Lauf bleibt unverändert.");
+                    }, out _, out var report, template);
+                    RunWindow?.SetAttemptReport(report.Summary, report.Save);
                     return;
                 }
                 if (exportX31)
@@ -404,7 +449,8 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 if (!preserveView && !collectInTransaction)
                 {
                     uiDocument.Selection.SetElementIds(Array.Empty<ElementId>());
-                    if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)) return;
+                    if (!ClearPreviousTemporaryIsolation(app, uiDocument, document)
+                        || AvaIdlingSubscription.IsStopping || (Window == null && RunWindow == null)) return;
                 }
                 var seeds = new List<ElementId>();
                 var missing = new List<string>();
@@ -461,7 +507,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 {
                     // Register before starting: a failed subscription can never leave
                     // an unresolved Pending transaction without a completion callback.
-                    app.Idling += OnIsolationTransactionIdling;
+                    isolationIdling = new(app, OnIsolationTransactionIdling);
                     subscribed = true;
                     // Modal failure handling finishes synchronously in Revit. Retain the
                     // transaction until Idling nevertheless if the API reports Pending.
@@ -524,6 +570,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                         committed = true;
                         if (collectInTransaction)
                         {
+                            if (RunWindow == null || AvaIdlingSubscription.IsStopping) return;
                             try { uiDocument.Selection.SetElementIds(allIds); }
                             catch (Exception ex)
                             {
@@ -535,6 +582,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     }
                     catch (Exception ex)
                     {
+                        if (AvaIdlingSubscription.IsStopping) return;
                         var recovery = X31ReviewTransactionRecovery.Resolve(
                             transaction.GetStatus, transaction.RollBack, TransactionStatus.Started, TransactionStatus.Pending,
                             status => status is TransactionStatus.Committed or TransactionStatus.RolledBack or TransactionStatus.Uninitialized);
@@ -555,7 +603,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     {
                         try
                         {
-                            if (subscribed) app.Idling -= OnIsolationTransactionIdling;
+                            if (subscribed) TryUnsubscribeFromIdling();
                         }
                         catch (Exception cleanupError)
                         {
@@ -566,7 +614,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                         {
                             try
                             {
-                                transaction.Dispose();
+                                ReleaseOrRetainAtShutdown(transaction);
                             }
                             catch (Exception cleanupError)
                             {
@@ -580,35 +628,58 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             }
             catch (Exception ex)
             {
-                ReportIsolationStatus(openTemplate
-                    ? "Die AVA-Vorlage konnte nicht geöffnet werden: " + ex.Message
-                    : saveComputed != null
+                if (recalculate && RunWindow is { } window)
+                {
+                    var report = AvaQuantityAttemptReport.NotStarted(quantityRun, visibleOnly, ex.Message);
+                    window.SetAttemptReport(report.Summary, report.Save);
+                    return;
+                }
+                ReportIsolationStatus(saveComputed != null
                     ? "Der Berechnungsstatus konnte nicht bestätigt werden: " + ex.Message
                     : exportExcel != null
                     ? "Der Excel-Export ist fehlgeschlagen: " + ex.Message
-                    : recalculate
-                    ? "Neuberechnung fehlgeschlagen: " + ex.Message
                     : exportX31
                     ? "Der X31-Export des gespeicherten Laufs ist fehlgeschlagen: " + ex.Message
                     : exportX82
                         ? "Der X82-Export des gespeicherten Laufs ist fehlgeschlagen: " + ex.Message
                         : "Revit konnte die Auswahl/Isolation nicht ausführen: " + ex.Message);
             }
+            finally
+            {
+                IsExecuting = false;
+                var completion = AfterExecute;
+                AfterExecute = null;
+                completion?.Invoke();
+            }
         }
 
         private void SaveComputedElementIds(UIApplication app, Document document, ComputedStatusRequest request)
         {
-            if (document.IsReadOnly) throw new InvalidOperationException("Das aktive Revit-Projekt ist schreibgeschützt.");
-            var combined = AvaComputedElementStorage.Load(document).ToHashSet();
+            var stored = AvaComputedElementStorage.Load(document);
+            if (request.DisplayedComputedIds is { } displayed
+                && request.Ids.Any(id => stored.Contains(id) != displayed.Contains(id)))
+            {
+                RunWindow?.SetComputedElementIds(stored);
+                ReportIsolationStatus("Die Prüfmarkierungen im Projekt haben sich geändert. Die Tabelle wurde aktualisiert. Bitte erneut klicken.");
+                return;
+            }
+            var combined = stored.ToHashSet();
             if (request.IsComputed) combined.UnionWith(request.Ids);
             else combined.ExceptWith(request.Ids);
+            if (combined.SetEquals(stored))
+            {
+                RunWindow?.SetComputedElementIds(stored);
+                ReportIsolationStatus("Die angeforderten Prüfmarkierungen sind bereits im Projekt gespeichert.");
+                return;
+            }
+            if (document.IsReadOnly) throw new InvalidOperationException("Das aktive Revit-Projekt ist schreibgeschützt.");
             var transaction = new Transaction(document, "AVA – Berechnungsstatus speichern");
             var retained = false;
             var subscribed = false;
             var committed = false;
             try
             {
-                app.Idling += OnIsolationTransactionIdling;
+                isolationIdling = new(app, OnIsolationTransactionIdling);
                 subscribed = true;
                 if (transaction.Start() != TransactionStatus.Started)
                     throw new InvalidOperationException("Die Revit-Transaktion zum Speichern der ElementIDs konnte nicht gestartet werden.");
@@ -627,6 +698,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 if (result != TransactionStatus.Committed)
                     throw new InvalidOperationException("Revit hat das Speichern des Prüfstatus nicht bestätigt.");
                 committed = true;
+                if (RunWindow == null || AvaIdlingSubscription.IsStopping) return;
                 var readback = AvaComputedElementStorage.Load(document);
                 if (!readback.SetEquals(combined))
                     throw new InvalidOperationException("Die Rückleseprüfung der gespeicherten ElementIDs ist fehlgeschlagen.");
@@ -636,6 +708,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             }
             catch (Exception ex)
             {
+                if (AvaIdlingSubscription.IsStopping) return;
                 var recovery = X31ReviewTransactionRecovery.Resolve(
                     transaction.GetStatus, transaction.RollBack, TransactionStatus.Started, TransactionStatus.Pending,
                     state => state is TransactionStatus.Committed or TransactionStatus.RolledBack or TransactionStatus.Uninitialized);
@@ -655,10 +728,10 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             {
                 if (!retained)
                 {
-                    try { if (subscribed) app.Idling -= OnIsolationTransactionIdling; }
+                    try { if (subscribed) TryUnsubscribeFromIdling(); }
                     finally
                     {
-                        try { transaction.Dispose(); }
+                        try { ReleaseOrRetainAtShutdown(transaction); }
                         catch (Exception cleanupError)
                         {
                             ReportIsolationStatus(committed
@@ -766,11 +839,13 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
 
         private SourceStamp? SourceLv() => quantityRun == null ? null : TemplateJson.Deserialize(quantityRun.TemplateJson).LvCatalog.Source;
 
-        private string?[] ProtectedExportPaths(Document document, SourceStamp? sourceLv)
+        private string?[] ProtectedExportPaths(Document document, SourceStamp? sourceLv,
+            (SourceStamp Stamp, string? KnownPath, string? TemplatePath, string? ImportedTemplatePath)? editorSource)
         {
             var workspace = new AvaWorkspace();
             return new[] { document.PathName, quantityRun?.ProjectPath, workspace.LastTemplatePath,
-                AvaWorkspace.DefaultSettingsPath, sourceLv?.FileName }
+                AvaWorkspace.DefaultSettingsPath, sourceLv?.FileName, editorSource?.KnownPath,
+                editorSource?.TemplatePath, editorSource?.ImportedTemplatePath }
                 .Concat(AvaExportDestination.UserSettingsPaths())
                 .Where(candidate => !string.IsNullOrEmpty(candidate) && Path.IsPathFullyQualified(candidate))
                 .ToArray();
@@ -778,8 +853,20 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
 
         private AvaExportDestination? ChooseExportDestination(Document document, string path)
         {
+            // The picker can pump a workspace close. No editor binding is never a
+            // valid export context, even for a brand-new destination.
+            var captureEditorSource = CaptureEditorExportSource
+                ?? throw new InvalidDataException("Der LV/AVA-Arbeitsbereich ist geschlossen. Starten Sie den Export erneut.");
+            var editorSource = captureEditorSource();
             var sourceLv = SourceLv();
-            return AvaExportDestination.Choose(path, ProtectedExportPaths(document, sourceLv), existingPath =>
+            void EnsureEditorSourceUnchanged()
+            {
+                if (!ReferenceEquals(CaptureEditorExportSource, captureEditorSource))
+                    throw new InvalidDataException("Der LV/AVA-Arbeitsbereich ist geschlossen. Starten Sie den Export erneut.");
+                if (captureEditorSource() != editorSource)
+                    throw new InvalidDataException("Die LV-Quelle oder AVA-Vorlage im Editor wurde geändert. Wählen und bestätigen Sie die Exportdatei erneut.");
+            }
+            return AvaExportDestination.Choose(path, ProtectedExportPaths(document, sourceLv, editorSource), existingPath =>
             {
                 var dialog = new TaskDialog("AVA – vorhandene Exportdatei ersetzen?")
                 {
@@ -788,8 +875,14 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
                     DefaultButton = TaskDialogResult.No
                 };
-                return dialog.Show() == TaskDialogResult.Yes;
-            }, source: sourceLv, currentProtectedPaths: () => ProtectedExportPaths(document, SourceLv()));
+                if (dialog.Show() != TaskDialogResult.Yes) return false;
+                EnsureEditorSourceUnchanged();
+                return true;
+            }, currentProtectedPaths: () =>
+            {
+                EnsureEditorSourceUnchanged();
+                return ProtectedExportPaths(document, sourceLv, editorSource);
+            }, sources: new[] { sourceLv, editorSource.Stamp }.OfType<SourceStamp>().ToArray());
         }
 
         private bool ClearPreviousTemporaryIsolation(UIApplication app, UIDocument uiDocument, Document document, bool standalone = false)
@@ -806,7 +899,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             try
             {
                 // The callback must exist before a Commit/RollBack can become Pending.
-                app.Idling += OnIsolationTransactionIdling;
+                isolationIdling = new(app, OnIsolationTransactionIdling);
                 subscribed = true;
                 try
                 {
@@ -833,6 +926,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 }
                 catch (Exception ex)
                 {
+                    if (AvaIdlingSubscription.IsStopping) return false;
                     var recovery = X31ReviewTransactionRecovery.Resolve(
                         transaction.GetStatus, transaction.RollBack, TransactionStatus.Started, TransactionStatus.Pending,
                         status => status is TransactionStatus.Committed or TransactionStatus.RolledBack or TransactionStatus.Uninitialized);
@@ -854,14 +948,14 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 {
                     try
                     {
-                        if (subscribed) app.Idling -= OnIsolationTransactionIdling;
+                        if (subscribed) TryUnsubscribeFromIdling();
                     }
                     catch (Exception cleanupError)
                     {
                         pendingIsolationApplication = app;
                         ReportIsolationStatus("Revit konnte die Ereignisüberwachung nicht entfernen: " + cleanupError.Message);
                     }
-                    try { transaction.Dispose(); }
+                    try { ReleaseOrRetainAtShutdown(transaction); }
                     catch (Exception cleanupError)
                     {
                         ReportIsolationStatus(committed
@@ -882,6 +976,12 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             pendingViewSelection = viewSelection;
             pendingIsolationStatusErrorReported = false;
             pendingIsolationFinalStatus = null;
+        }
+
+        private void ReleaseOrRetainAtShutdown(Transaction transaction)
+        {
+            if (AvaIdlingSubscription.IsStopping) pendingIsolationTransaction = transaction;
+            else transaction.Dispose();
         }
 
         private void OnIsolationTransactionIdling(object? sender, IdlingEventArgs args)
@@ -936,6 +1036,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             pendingIsolationFinalStatus = null;
             pendingIsolationStatusErrorReported = false;
             TryUnsubscribeFromIdling();
+            if (AvaIdlingSubscription.IsStopping || (Window == null && RunWindow == null)) return;
             if (wasComputed)
             {
                 if (failure != null || status != TransactionStatus.Committed)
@@ -995,17 +1096,13 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
 
         private void TryUnsubscribeFromIdling()
         {
-            var app = pendingIsolationApplication;
-            if (app == null) return;
-            try
+            if (isolationIdling == null || AvaIdlingSubscription.IsStopping) return;
+            if (isolationIdling.TryDetach())
             {
-                app.Idling -= OnIsolationTransactionIdling;
+                isolationIdling = null;
                 pendingIsolationApplication = null;
             }
-            catch (Exception cleanupError)
-            {
-                ReportIsolationErrorOnce("Revit konnte die Ereignisüberwachung noch nicht entfernen: " + cleanupError.Message);
-            }
+            else ReportIsolationErrorOnce("Revit konnte die Ereignisüberwachung noch nicht entfernen.");
         }
 
         private void ReportIsolationErrorOnce(string message)
@@ -1017,6 +1114,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
 
         private void ReportIsolationStatus(string message)
         {
+            if (AvaIdlingSubscription.IsStopping) return;
             try
             {
                 Window?.ShowStatus(message);

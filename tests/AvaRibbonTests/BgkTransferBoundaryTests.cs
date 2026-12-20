@@ -10,10 +10,11 @@ internal static class BgkTransferBoundaryTests
     internal static void Run(UIApplication app)
     {
         var previous = app.ActiveUIDocument;
-        app.ActiveUIDocument = new(new Document(104));
+        var source = new Document(104);
+        app.ActiveUIDocument = new(source);
         Check(AvaTemplateCommand.Open(app) == Result.Succeeded, "editor failed to open");
         var editor = WpfOwner.LastWindow!;
-        var request = ExternalEvent.LastCreated!;
+        var request = ExternalEvent.LastBgkEvent!;
         var type = new BgkRevitType("101", "Gruppe", "001:2", "Typ");
         var assign = new BgkRevitRequest.Assign(type);
         var clear = new BgkRevitRequest.Clear();
@@ -24,16 +25,31 @@ internal static class BgkTransferBoundaryTests
         try
         {
             Check(editor.BgkRevitActionsEnabled, "BGK actions unavailable in a valid project");
+            request.NextRaise = ExternalEventRequest.Denied;
+            Post(reference);
+            request.Dispatch(app);
+            Check(executed.Count == 0 && editor.BgkStatus?.Contains("nicht angenommen") == true && editor.IsVisible,
+                "A denied raise must clear the request and leave the workspace available for an explicit retry.");
+
+            Post(reference);
+            var host = app.MainWindowHandle;
+            app.MainWindowHandle = IntPtr.Zero;
+            request.Dispatch(app);
+            app.MainWindowHandle = host;
+            Check(executed.Count == 0, "A stale Revit host HWND must not receive the BGK click.");
+
             Post(assign);
             app.ActiveUIDocument = new(new Document(105));
             request.Dispatch(app);
             Check(executed.Count == 0 && editor.BgkStatus?.Contains("nicht aktiv") == true, "switched project accepted an old BGK action or did not report it in the tab");
 
             app.ActiveUIDocument = new(new Document(104)); // Distinct wrapper for the same project.
+            request.NextRaise = ExternalEventRequest.Pending;
+            var raises = request.RaiseCalls;
             Post(assign);
             Post(clear);
             request.Dispatch(app);
-            Check(executed.SequenceEqual([assign]) && editor.IsVisible && editor.ClosePrompts == 0,
+            Check(request.RaiseCalls == raises + 1 && executed.SequenceEqual([assign]) && editor.IsVisible && editor.ClosePrompts == 0,
                 "successful BGK assignment did not use the first exact snapshot or closed/prompted the template editor");
             Post(clear);
             request.Dispatch(app);
@@ -48,11 +64,19 @@ internal static class BgkTransferBoundaryTests
             request.Dispatch(app);
             Check(executed.Last() == text, "Typed modeless result did not reach the callback unchanged");
 
+            Post(reference);
+            source.IsValidObject = false;
+            request.Dispatch(app);
+            Check(executed.Count == 5 && editor.IsVisible,
+                "A closed origin cannot authorize reference transfer even if the active wrapper has the same document identity.");
+
+            Post(clear);
             app.ActiveUIDocument = new(new Document(105));
             Check(AvaTemplateCommand.Open(app) == Result.Succeeded, "editor failed to rebind");
             WithoutDocumentRead(() => modelessResult(text));
             request.Dispatch(app);
-            Check(executed.Count == 5 && AvaBgkRevitActions.CloseCalls == 1, "A rebound editor consumed a stale options result or retained the previous operation session");
+            Check(executed.Count == 5 && AvaBgkRevitActions.CloseCalls == 1,
+                "A rebound editor consumed a queued click or stale options result, or retained the previous operation session");
 
             Post(clear);
             editor.Close();
@@ -84,7 +108,7 @@ internal static class BgkTransferBoundaryTests
         app.ActiveUIDocument = new(new Document(201));
         Check(AvaTemplateCommand.Open(app) == Result.Succeeded, "editor failed to open in first project");
         var editor = WpfOwner.LastWindow!;
-        var signal = ExternalEvent.LastCreated!;
+        var signal = ExternalEvent.LastBgkEvent!;
         var executed = AvaBgkRevitActions.Executed;
         int start = executed.Count;
         try

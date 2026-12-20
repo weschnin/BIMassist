@@ -61,17 +61,13 @@ namespace BIMassist
             try
             {
 
-                var bgkGroup = panel.AddItem(new PulldownButtonData("AVA", "LV/AVA")
+                panel.AddItem(new PushButtonData("AVA", "LV/AVA", Assembly.GetExecutingAssembly().Location,
+                    "BIMassist.Commands.AvaTemplateCommand")
                 {
-                    ToolTip = "BGK-Zuordnung, AVA-Vorlagen und Mengenermittlung",
+                    ToolTip = "LV/AVA öffnen: Kataloge, Zuordnungen, Validierung und Mengenermittlung",
                     Image = GetImageSource("label_16px.png"),
                     LargeImage = GetImageSource("label_24px.png"),
-                }) as PulldownButton ?? throw new InvalidOperationException("Die BGK-Gruppe konnte nicht angelegt werden.");
-                bgkGroup.AddPushButton(new PushButtonData("AVA Vorlagen", "AVA-Vorlage verwalten", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.AvaTemplateCommand")
-                { ToolTip = "AVA-Vorlage verwalten", LongDescription = "Bearbeitet portable AVA-Vorlagen und bietet die Modellaktionen im BGK-Katalog." });
-
-                bgkGroup.AddPushButton(new PushButtonData("AVA Mengenermittlung", "Mengenermittlung", Assembly.GetExecutingAssembly().Location, "BIMassist.Commands.AvaQuantityTakeoffCommand")
-                { ToolTip = "Mengenermittlung öffnen, prüfen und nach X31 oder X82 exportieren" });
+                });
 
                 //Matadata-Funktionen
 
@@ -367,11 +363,6 @@ namespace BIMassist
             }
             catch (Exception ex) { System.Diagnostics.Trace.TraceError("Closing AVA template editor at shutdown: {0}", ex); }
 
-            try
-            {
-                AvaQuantityRunWindowHost.CloseForShutdown();
-            }
-            catch { } // The general window sweep must still run if the AVA close fails.
 
             try
             {
@@ -471,7 +462,7 @@ namespace BIMassist
                 foreach (Window window in windows.OfType<Window>().ToList())
                 {
                     if (window is SnapshotManagerWindow || window is ElementCoordinatesWindow
-                        || window is AvaQuantityRunWindow || window is X31FileViewerWindow || window is LvX82ViewerWindow || window is Info)
+                        || window is X31FileViewerWindow || window is LvX82ViewerWindow || window is Info)
                     {
                         try { window.Close(); } catch { }
                     }

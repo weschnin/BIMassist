@@ -15,7 +15,8 @@ internal static class ExportConsentWiringTests
                 && exports.Contains("CreatePrompt = false") && exports.Contains("OverwritePrompt = false"),
                 "Pickers must accept a new name without creating a placeholder");
             Check(exports.Contains("AvaExportDestination.Choose(") && exports.Contains("DefaultButton = TaskDialogResult.No")
-                && exports.Contains("dialog.Show() == TaskDialogResult.Yes"), "Existing output needs an explicit Yes with default No");
+                && System.Text.RegularExpressions.Regex.IsMatch(exports, @"dialog\.Show\(\)\s*(==|!=)\s*TaskDialogResult\.Yes"),
+                "Existing output needs an explicit Yes with default No");
             foreach (var (method, write) in new[] { ("ExportMeasuredX31", "SaveX31("),
                 ("ExportMeasuredX82", "SaveX82("), ("ExportConfiguredExcel", "destination.SavePrepared(") })
             {
@@ -32,9 +33,9 @@ internal static class ExportConsentWiringTests
                     Check(System.Text.RegularExpressions.Regex.IsMatch(body[save..].Split(';')[0], @",\s*destination\s*[,)]"),
                         method + " must publish with the checked consent");
             }
-            Check(exports.Contains("sourceLv?.FileName", StringComparison.Ordinal)
-                && exports.Contains("source: sourceLv", StringComparison.Ordinal),
-                "All export formats must pass the full portable SourceStamp, not resolve its basename under the Revit cwd");
+            Check(exports.Contains("sources:", StringComparison.Ordinal) && exports.Contains("sourceLv, editorSource.Stamp", StringComparison.Ordinal)
+                && exports.Contains("editorSource?.KnownPath", StringComparison.Ordinal),
+                "All formats must receive the saved-run and live editor stamps plus the known editor-source path.");
             foreach (var token in new[] { "document.PathName", "quantityRun?.ProjectPath", "workspace.LastTemplatePath",
                 "AvaWorkspace.DefaultSettingsPath", "AvaExportDestination.UserSettingsPaths()", "sourceLv" })
                 Check(exports.Contains(token), "Protected export path missing: " + token);

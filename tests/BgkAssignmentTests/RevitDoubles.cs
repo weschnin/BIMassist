@@ -54,6 +54,8 @@ namespace Autodesk.Revit.DB
         public Transaction? LastTransaction { get; set; }
         public int TransactionStarts { get; set; }
         public Action<Document>? AfterCommit { get; set; }
+        public bool ThrowRollback;
+        public Action? DuringCommit;
         public FamilyManager FamilyManager { get; } = new();
         public Element? GetElement(ElementId id) => Elements.GetValueOrDefault(id);
         public Document EditFamily(Family family) { EditFamilyCalls++; return new Document { IsFamilyDocument = true }; }
@@ -70,6 +72,7 @@ namespace Autodesk.Revit.DB
         private Dictionary<Parameter, string?> original = new();
         private Dictionary<FamilyType, Dictionary<FamilyParameter, string>> originalFamily = new();
         public bool Disposed { get; private set; }
+        public (int Status, int RollBack, int Dispose) Calls;
         public Transaction(Document doc, string title) { document = doc; doc.LastTransaction = this; }
         public TransactionStatus Start()
         {
@@ -79,14 +82,21 @@ namespace Autodesk.Revit.DB
             originalFamily = document.FamilyManager.Types.ToDictionary(t => t, t => new Dictionary<FamilyParameter, string>(t.Values));
             return status = TransactionStatus.Started;
         }
-        public TransactionStatus GetStatus() => status;
+        public TransactionStatus GetStatus() { Calls.Status++; return status; }
         public TransactionStatus RollBack()
         {
+            Calls.RollBack++;
+            if (document.ThrowRollback) throw new InvalidOperationException("Rollback temporarily unavailable");
             foreach (var (p, value) in original) p.Value = value;
             foreach (var (type, values) in originalFamily) type.Values = values;
             return status = TransactionStatus.RolledBack;
         }
-        public TransactionStatus Commit() => Complete(document.CommitResult);
+        public TransactionStatus Commit()
+        {
+            var result = Complete(document.CommitResult);
+            document.DuringCommit?.Invoke();
+            return result;
+        }
         public TransactionStatus Complete(TransactionStatus result)
         {
             if (result == TransactionStatus.RolledBack) return RollBack();
@@ -95,7 +105,7 @@ namespace Autodesk.Revit.DB
         }
         public FailureHandlingOptions GetFailureHandlingOptions() => new();
         public void SetFailureHandlingOptions(FailureHandlingOptions options) { }
-        public void Dispose() { Disposed = true; if (status == TransactionStatus.Started) RollBack(); }
+        public void Dispose() { Calls.Dispose++; Disposed = true; if (status == TransactionStatus.Started) RollBack(); }
     }
     public sealed class FailureHandlingOptions { public FailureHandlingOptions SetForcedModalHandling(bool modal) => this; }
     public enum EditModeType { InPlaceFamily }
@@ -141,6 +151,7 @@ namespace Autodesk.Revit.UI
         public event EventHandler<Events.IdlingEventArgs>? Idling;
         public int IdlingSubscriptions => Idling?.GetInvocationList().Length ?? 0;
         public void Idle() => Idling?.Invoke(this, new());
+        public Action CaptureIdling() { var queued = Idling; return () => queued?.Invoke(this, new()); }
     }
     public sealed class UIDocument(Autodesk.Revit.DB.Document document)
     {

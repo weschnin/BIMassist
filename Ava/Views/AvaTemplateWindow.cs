@@ -32,10 +32,10 @@ public sealed class AvaTemplateWindow : Window
     private readonly W.Button bgkCollapseAll;
     private readonly W.Button lvExpandAll;
     private readonly W.Button lvCollapseAll;
-    private readonly W.Button takeoffNavigation;
+    private readonly W.TabItem quantityTab = new() { Header = "8 Mengenermittlung" };
     private bool closing;
     private bool closed;
-    internal Action? PostTakeoffNavigation { get; set; }
+
     internal Action<BgkRevitRequest>? PostBgkRevitAction { get; set; }
     internal bool BgkRevitActionsEnabled
     {
@@ -55,29 +55,23 @@ public sealed class AvaTemplateWindow : Window
     }
     internal void ShowBgkStatus(string message) => bgkRevitStatus.Text = message;
     internal bool IsStopping => shuttingDown || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished || Environment.HasShutdownStarted;
-    internal bool TakeoffNavigationEnabled
-    {
-        set => takeoffNavigation.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
-    }
     internal void ShowStatus(string message) => status.Text = message;
 
-    internal bool TryCloseForTakeoff()
+    internal void SetQuantityContent(UIElement? content) => quantityTab.Content = content
+        ?? EditorUi.Text("Für die Mengenermittlung ein Revit-Projekt öffnen und LV/AVA dort aufrufen.");
+
+    internal void ShowQuantityTab() => quantityTab.IsSelected = true;
+
+    // Capture the in-memory editor state at the click; calculation must neither
+    // reopen the last unrelated file nor save or discard the current edits.
+    internal AvaTakeoffTemplateSnapshot CaptureTakeoffTemplate() => new(
+        TemplateJson.Serialize(editor.Document), editor.FilePath, editor.IsDirty);
+
+    internal (SourceStamp Stamp, string? KnownPath, string? TemplatePath, string? ImportedTemplatePath) CaptureQuantityExportSource()
     {
-        if (closed || closing || !IsVisible || IsStopping) return false;
-        var errors = TemplateValidator.Validate(editor.Document).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
-        if (errors.Length > 0)
-        {
-            if (FindName("EditorTabs") is W.TabControl tabs) tabs.SelectedIndex = 6;
-            if (diagnostics.Items.OfType<Diagnostic>().FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error) is { } firstError)
-            {
-                diagnostics.SelectedItem = firstError;
-                diagnostics.ScrollIntoView(firstError);
-            }
-            status.Text = $"Mengenermittlung blockiert: {errors.Length} Validierungsfehler. Details im Register 7 Validierung.";
-            return false;
-        }
-        Close();
-        return closed;
+        var stamp = editor.Document.LvCatalog.Source;
+        var knownPath = importedLvSource is { } imported && imported.Stamp == stamp ? imported.Path : null;
+        return (stamp, knownPath, editor.FilePath, importedTemplatePath);
     }
 
     internal void CloseForShutdown()
@@ -114,6 +108,7 @@ public sealed class AvaTemplateWindow : Window
     internal Func<int, bool>? DraftPrompt { get; set; }
     internal Func<string, bool>? RemovalPrompt { get; set; }
     internal Func<string, MessageBoxResult>? LvReplacementPrompt { get; set; }
+    internal Func<bool, string?>? LvCatalogImportPathSelector { get; set; }
     internal Func<bool, string?>? LvCatalogExportPathSelector { get; set; }
     internal string? LvExportProjectPath { get; set; }
     private (SourceStamp Stamp, string Path)? importedLvSource;
@@ -150,7 +145,7 @@ public sealed class AvaTemplateWindow : Window
         lvExpandAll = EditorUi.Button("Alles aufklappen", () => ExpandCatalogs(lvCatalogTree, lvCatalogTreeExpansion, true));
         lvCollapseAll = EditorUi.Button("Alles zuklappen", () => ExpandCatalogs(lvCatalogTree, lvCatalogTreeExpansion, false));
         NameScope.SetNameScope(this, new NameScope());
-        Title = "AVA-Vorlage / Prüfliste"; Width = 1200; Height = 820; MinWidth = 900; MinHeight = 680;
+        Title = "LV/AVA"; Width = 1560; Height = 820; MinWidth = 1240; MinHeight = 680;
         ResizeMode = ResizeMode.CanResize; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new W.DockPanel { Margin = new Thickness(16) };
         void RestoreTrees() { bgkNavigation.Queue(); lvNavigation.Queue(); mappingNavigation.Queue(); }
@@ -187,15 +182,7 @@ public sealed class AvaTemplateWindow : Window
         importTemplate.Margin = new Thickness(12, 0, 7, 7);
         toolbar.Children.Add(importTemplate);
         toolbar.Children.Add(EditorUi.Button("AVA-Vorlage exportieren…", Export));
-        takeoffNavigation = EditorUi.Button("Zur Mengenermittlung", () =>
-        {
-            if (!closing && !IsStopping) PostTakeoffNavigation?.Invoke();
-        });
-        takeoffNavigation.Name = "OpenQuantityTakeoff";
-        takeoffNavigation.Margin = new Thickness(12, 0, 7, 7);
-        RegisterName(takeoffNavigation.Name, takeoffNavigation);
-        TakeoffNavigationEnabled = false;
-        toolbar.Children.Add(takeoffNavigation);
+
         activeTemplatePath.Name = "TemplateFilePath"; RegisterName(activeTemplatePath.Name, activeTemplatePath);
         var templatePathBorder = new W.Border
         {
@@ -206,7 +193,7 @@ public sealed class AvaTemplateWindow : Window
         };
         templatePathBorder.SetResourceReference(W.Border.BorderBrushProperty, "Brush.Border");
         W.DockPanel.SetDock(templatePathBorder, W.Dock.Top); root.Children.Add(templatePathBorder);
-        var notice = EditorUi.Text("Dateibasierter Vorlageneditor · Modellaktionen gibt es im BGK-Katalog. Berechnung und Export öffnen Sie über „Zur Mengenermittlung“ oder direkt im Ribbon. Die Prüfliste wird aus der Vorlage abgeleitet; sie ist kein bereits ausgeführter Modellcheck.");
+        var notice = EditorUi.Text("Die Prüfliste wird aus der Vorlage abgeleitet. Register 8 berechnet mit dem aktuellen Bearbeitungsstand der Vorlage; die Vorlagendatei wird dabei nicht gespeichert.");
         W.DockPanel.SetDock(notice, W.Dock.Top); root.Children.Add(notice);
         workspaceWarning.Name = "WorkspaceWarning"; RegisterName(workspaceWarning.Name, workspaceWarning);
         workspaceWarning.Visibility = Visibility.Collapsed;
@@ -242,6 +229,8 @@ public sealed class AvaTemplateWindow : Window
             ? Visibility.Visible : Visibility.Collapsed;
         W.DockPanel.SetDock(detailPanel, W.Dock.Bottom); validation.Children.Add(detailPanel); validation.Children.Add(diagnostics);
         tabs.Items.Add(new W.TabItem { Header = "7  Validierung", Content = validation });
+        SetQuantityContent(null);
+        tabs.Items.Add(quantityTab);
         diagnostics.MouseDoubleClick += (_, e) =>
         {
             if (diagnostics.SelectedItem is Diagnostic diagnostic) { EditDiagnosticMapping(diagnostic); e.Handled = true; }
@@ -273,7 +262,6 @@ public sealed class AvaTemplateWindow : Window
         };
         Closing += (_, e) =>
         {
-            // Both the title bar and takeoff use this same Save/Discard/Cancel path.
             // Never prompt or start a save when Revit/the dispatcher is tearing down.
             closing = true;
             try { if (!IsStopping && !ConfirmPending() && !IsStopping) e.Cancel = true; }
@@ -359,7 +347,16 @@ public sealed class AvaTemplateWindow : Window
         {
             lvFiles = new W.WrapPanel();
             buttons.Children.Add(Group("LvActionsFiles", "LV-Dateien", lvFiles));
-            lvFiles.Children.Add(TreeButton(lvNavigation, "LV X82 importieren…", () => ImportCatalog(kind)));
+            var sourceImport = TreeButton(lvNavigation, "LV X82 importieren…", () => ImportLvCatalog(false));
+            sourceImport.Name = "LvImportSource";
+            sourceImport.ToolTip = "Liest das Quell-LV neu ein und prüft vor der Bestätigung alle abhängigen Zuordnungen und Ergänzungen.";
+            RegisterName(sourceImport.Name, sourceImport);
+            lvFiles.Children.Add(sourceImport);
+            var supplementImport = TreeButton(lvNavigation, "LV-Ergänzungen aus X82 importieren…", () => ImportLvCatalog(true));
+            supplementImport.Name = "LvImportSupplements";
+            supplementImport.ToolTip = "Ergänzt nur eindeutig einordenbare Projekt-Titel und Positionen; das Quell-LV bleibt unverändert.";
+            RegisterName(supplementImport.Name, supplementImport);
+            lvFiles.Children.Add(supplementImport);
         }
         else if (kind != "bgk")
             buttons.Children.Add(EditorUi.Button("Parameter-TXT importieren…", () => ImportCatalog(kind)));
@@ -1283,12 +1280,6 @@ public sealed class AvaTemplateWindow : Window
         EditorUi.Guard(this, () =>
         {
             using var stream = File.OpenRead(dialog.FileName);
-            if (kind == "lv")
-            {
-                var imported = CatalogReaders.ReadX82(stream, dialog.FileName);
-                if (ReplaceLvCatalog(imported)) importedLvSource = (imported.Source, Path.GetFullPath(dialog.FileName));
-                return;
-            }
             // Parse all input before changing editor state. Each setter validates references on a copy.
             Action replace = kind switch
             {
@@ -1299,37 +1290,102 @@ public sealed class AvaTemplateWindow : Window
         });
     }
 
-    internal bool ReplaceLvCatalog(Catalog<LvEntry> catalog)
+    private void ImportLvCatalog(bool supplementsOnly)
     {
-        var supplements = editor.Document.LvSupplements ?? [];
-        int titleCount = editor.Document.LvProjectTitles?.Count ?? 0;
-        if (supplements.Count == 0 && titleCount == 0)
+        if (!CanImportLv()) return;
+        var target = editor.Document;
+        var targetJson = TemplateJson.Serialize(target);
+        var targetPath = editor.FilePath;
+        try
         {
-            if (MessageBox.Show(this, "Den Stamm-LV-Katalog vollständig ersetzen? Bestehende Zuordnungen werden nicht automatisch geändert; ungültige Referenzen verhindern den Import. Die Quelldatei bleibt unverändert.",
-                "Stamm-LV ersetzen", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return false;
-            editor.ReplaceLv(catalog);
-            Refresh();
-            return true;
+            string? path;
+            if (LvCatalogImportPathSelector != null) path = LvCatalogImportPathSelector(supplementsOnly);
+            else
+            {
+                var dialog = AvaFileDialogs.OpenCatalog(supplementsOnly ? "lv-supplements" : "lv");
+                path = dialog.ShowDialog(this) == true ? dialog.FileName : null;
+            }
+            if (path == null || !CanImportLv()) return;
+            if (!ReferenceEquals(target, editor.Document) || targetPath != editor.FilePath || targetJson != TemplateJson.Serialize(target))
+                throw new InvalidDataException("Die Vorlage wurde während der Dateiauswahl geändert. Bitte den Import neu starten.");
+            path = Path.GetFullPath(path);
+            Catalog<LvEntry> Read()
+            {
+                using var stream = File.OpenRead(path);
+                return CatalogReaders.ReadX82(stream, path);
+            }
+            var imported = Read();
+            IDisposable RecheckInput()
+            {
+                var stream = File.OpenRead(path);
+                try
+                {
+                    if (CatalogReaders.ReadX82(stream, path).Source != imported.Source)
+                        throw new InvalidDataException("Die X82-Datei wurde seit der Vorschau geändert. Bitte den Import neu starten.");
+                    return stream; // Deny writes/deletes until the verified preview is applied.
+                }
+                catch { stream.Dispose(); throw; }
+            }
+            if (supplementsOnly)
+            {
+                var plan = LvCatalogImport.AddSupplements(editor, imported);
+                if (!ConfirmLvImport(plan, "LV-Ergänzungen importieren?", LvReplacementPrompt,
+                    "LV-Ergänzungen im Entwurf übernommen. Zum dauerhaften Speichern „Speichern“ verwenden.", RecheckInput)) return;
+                if (plan.FirstImportedPositionId is { } position) RevealAddedLvSupplement(position);
+                else if (plan.FirstImportedTitleId is { } title) RevealLvCatalogRow(title, projectTitle: true);
+            }
+            else if (ReplaceLvCatalog(imported, RecheckInput)) importedLvSource = (imported.Source, path);
         }
+        catch (Exception ex) { if (CanImportLv()) ReportError(ex); }
+    }
 
-        var impact = editor.LvRemovalImpact(supplements.Select(supplement => supplement.Id));
-        string prompt = "Den Stamm-LV-Katalog ersetzen?\n\n"
-            + $"Ja: {titleCount} Projekt-Titel und {supplements.Count} projektbezogene Position(en) soweit wie möglich an den gleichen Titel-/Positionsstellen übernehmen; nicht eindeutig passende Ergänzungen bleiben im JSON erhalten und werden als ungeklärt markiert.\n"
-            + $"Nein: Ergänzungen und ihre Zuordnungen verwerfen ({impact.Positions} Position(en), {impact.QuantityRules} Mengenregel(n), {impact.EmptiedRules} dadurch leere Zuordnung(en), {impact.RemovedConditions} dadurch entfallende Bedingung(en)).\n"
-            + "Abbrechen: nichts ändern.\n\nDie Stamm-LV-Datei selbst wird nie geändert.";
-        var answer = LvReplacementPrompt?.Invoke(prompt)
-            ?? MessageBox.Show(this, prompt, "Stamm-LV ersetzen", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
-        if (answer == MessageBoxResult.Cancel || answer == MessageBoxResult.None) return false;
+    private bool CanImportLv() => !closed && !closing && !IsStopping && !childEditors.IsBusy;
 
-        int unresolved = editor.ReplaceLv(catalog, answer == MessageBoxResult.Yes
-            ? LvSupplementReplacement.Keep : LvSupplementReplacement.Discard);
+    internal bool ReplaceLvCatalog(Catalog<LvEntry> catalog, Func<IDisposable>? recheckInput = null) => CanImportLv()
+        && ConfirmLvImport(LvCatalogImport.ReplaceSource(editor, catalog), "Quell-LV ersetzen?", LvReplacementPrompt,
+            "Quell-LV im Entwurf ersetzt. Zum dauerhaften Speichern „Speichern“ verwenden.", recheckInput);
+
+    private bool ConfirmLvImport(LvCatalogImport plan, string title, Func<string, MessageBoxResult>? prompt,
+        string applied, Func<IDisposable>? recheckInput)
+    {
+        if (!plan.HasChanges)
+        {
+            if (plan.HasConflicts)
+            {
+                if (prompt != null) _ = prompt(plan.Preview);
+                else ShowLvImportPreview(title, plan.Preview, allowApply: false);
+            }
+            status.Text = plan.HasConflicts ? "Keine LV-Einträge übernommen; vorhandene Daten bleiben unverändert." : plan.Preview;
+            return false;
+        }
+        bool confirmed = prompt != null ? prompt(plan.Preview) == MessageBoxResult.Yes : ShowLvImportPreview(title, plan.Preview);
+        if (!confirmed || !CanImportLv()) return false;
+        using (recheckInput?.Invoke()) plan.Apply(editor);
         Refresh();
-        if (answer == MessageBoxResult.Yes)
-            status.Text = unresolved == 0
-                ? "Stamm-LV ersetzt; alle Projekt-Ergänzungen wurden an ihren passenden Stellen übernommen."
-                : $"Stamm-LV ersetzt. {unresolved} Projekt-Ergänzung(en) bleiben im JSON erhalten, sind im neuen Stamm-LV aber nicht eindeutig zuordenbar und deshalb ungeklärt.";
-        else status.Text = "Stamm-LV ersetzt; Projekt-Ergänzungen und die in der Bestätigung genannten abhängigen Zuordnungen wurden entfernt.";
+        status.Text = applied;
         return true;
+    }
+
+    private bool ShowLvImportPreview(string title, string preview, bool allowApply = true)
+    {
+        var dialog = new Window { Owner = this, Title = title, Width = 690, Height = 470,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
+        BIMassist.UI.Services.ThemeService.Apply(dialog);
+        var layout = new W.DockPanel { Margin = new Thickness(14) };
+        var actions = new W.StackPanel { Orientation = W.Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var yes = EditorUi.Button("Ja, übernehmen", () => dialog.DialogResult = true);
+        var no = EditorUi.Button(allowApply ? "Nein, nichts ändern" : "Schließen", () => dialog.DialogResult = false);
+        no.IsDefault = true;
+        no.IsCancel = true;
+        W.DockPanel.SetDock(actions, W.Dock.Bottom);
+        layout.Children.Add(actions);
+        if (allowApply) actions.Children.Add(yes);
+        actions.Children.Add(no);
+        layout.Children.Add(new W.TextBox { Text = preview, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = W.ScrollBarVisibility.Auto, Margin = new Thickness(0, 0, 0, 8) });
+        dialog.Content = layout;
+        dialog.Loaded += (_, _) => no.Focus();
+        return dialog.ShowDialog() == true;
     }
     private void AddBgkEntry()
     {
@@ -1427,7 +1483,7 @@ public sealed class AvaTemplateWindow : Window
     }
     private static Action Prepared<T>(T parsed, Action<T> setter) => () => setter(parsed);
     private void ReportError(Exception ex) { if (ErrorReporter != null) ErrorReporter(ex); else EditorUi.Error(this, ex); }
-    private void MarkTitle() => Title = "AVA-Vorlage / Prüfliste – " + editor.Document.Name + (editor.IsDirty ? " *" : "");
+    private void MarkTitle() => Title = "LV/AVA – " + editor.Document.Name + (editor.IsDirty ? " *" : "");
     private void Refresh()
     {
         refreshing = true;
@@ -1444,7 +1500,7 @@ public sealed class AvaTemplateWindow : Window
             activeTemplatePath.Text = "Aktive AVA-Vorlage: " + (editor.FilePath ?? "noch nicht gespeichert");
             RefreshMappings();
             RefreshCatalogs(); RefreshDerived();
-            Title = "AVA-Vorlage / Prüfliste – " + editor.Document.Name + (editor.IsDirty ? " *" : "");
+            MarkTitle();
         }
         finally { refreshing = false; }
     }

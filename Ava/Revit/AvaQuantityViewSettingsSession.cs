@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Events;
@@ -10,13 +12,16 @@ namespace BIMassist.Ava.Revit;
 internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
 {
     internal const string SavedMessage = "Ansichtseinstellungen im gebundenen Revit-Projekt gespeichert.";
+    // Access only on Revit's API thread. A close/rebind doesn't remove a session
+    // whose settings or transaction are still draining.
+    private static readonly HashSet<AvaQuantityViewSettingsSession> sessions = [];
     private readonly object gate = new();
     private readonly Document document;
-    private readonly Action<string> report;
+    private Action<string>? report;
     private readonly ExternalEvent externalEvent;
     private readonly UIApplication application;
-    private string? pending, saving, lastReport;
-    private bool signalled, executing, closed, disposed, deferSignal, subscribed;
+    private string? pending, saving, latestAccepted, lastReport;
+    private bool signalled, executing, closed, disposed, deferSignal, subscribed, stopping;
     private Transaction? transaction;
     private bool commitAccepted;
 
@@ -35,8 +40,31 @@ internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
             // Subscribe before any transaction can start, including unexpected Pending recovery.
             application.Idling += OnIdling;
             subscribed = true;
+            sessions.Add(this);
         }
         catch { externalEvent.Dispose(); throw; }
+    }
+
+    /// <summary>Reattach the pane in API context without starting a second writer for its document.</summary>
+    internal static AvaQuantityViewSettingsSession Attach(Document document, Action<string> report,
+        out AvaQuantityViewSettings? initialSettings)
+    {
+        foreach (var session in sessions)
+        {
+            if (session.disposed || session.stopping || !session.document.Equals(document)) continue;
+            lock (session.gate)
+            {
+                initialSettings = session.latestAccepted is { } snapshot
+                    ? AvaQuantityViewSettingsCodec.Deserialize(snapshot)
+                    : AvaQuantityViewSettingsStorage.Load(document);
+                session.report = report;
+                session.lastReport = null;
+                session.closed = false;
+                return session;
+            }
+        }
+        initialSettings = AvaQuantityViewSettingsStorage.Load(document);
+        return new AvaQuantityViewSettingsSession(document, report);
     }
 
     /// <summary>UI-thread safe: validation/snapshot plus scheduling, never document access.</summary>
@@ -46,7 +74,7 @@ internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
         {
             if (closed) { Report("Die Einstellungssitzung ist geschlossen; die Änderung wurde nicht gespeichert."); return; }
             // Codec validation and a JSON snapshot sever all caller-owned collection references.
-            pending = AvaQuantityViewSettingsCodec.Serialize(AvaQuantityViewSettingsCodec.Deserialize(AvaQuantityViewSettingsCodec.Serialize(settings)));
+            pending = latestAccepted = AvaQuantityViewSettingsCodec.Serialize(AvaQuantityViewSettingsCodec.Deserialize(AvaQuantityViewSettingsCodec.Serialize(settings)));
             Signal();
         }
     }
@@ -54,6 +82,32 @@ internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
     public void Close()
     {
         lock (gate) { closed = true; DisposeIfComplete(); }
+    }
+
+    internal static void ShutdownAll()
+    {
+        foreach (var session in sessions.ToArray()) session.StopForShutdown();
+    }
+
+    private void StopForShutdown()
+    {
+        lock (gate)
+        {
+            if (!stopping)
+            {
+                stopping = closed = true;
+                report = null;
+                if (pending != null || transaction != null)
+                    Trace.TraceWarning("AVA settings shutdown: queued={0}; transaction unresolved={1}. Persistence not confirmed.",
+                        pending != null, transaction != null);
+                pending = null;
+                signalled = false;
+            }
+            // OnShutdown may not work with documents. Detach scheduling, but keep any
+            // unresolved transaction rooted until Revit exits; no rollback or Dispose here.
+            DisposeIfComplete();
+            DetachSubscription();
+        }
     }
 
     public void Execute(UIApplication app)
@@ -64,7 +118,7 @@ internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
             signalled = false;
             // A second signal may be consumed during a nested Revit event loop. The Idling
             // owner below must remain responsible for the pending snapshot in that case.
-            if (disposed || executing || transaction != null) return;
+            if (stopping || disposed || executing || transaction != null) return;
             state = pending; pending = null; executing = true; deferSignal = true;
         }
         try
@@ -108,7 +162,7 @@ internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
                 // Never re-raise while Execute is still on Revit's callback stack. Idling
                 // retries both busy Raise outcomes and a snapshot queued during this save.
                 DisposeIfComplete();
-                UnsubscribeIfDisposed();
+                DetachSubscription();
             }
         }
     }
@@ -117,7 +171,7 @@ internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
     {
         lock (gate)
         {
-            if (executing) return;
+            if (stopping || executing) return;
             executing = true;
         }
         try { ResolveTransaction(); }
@@ -126,7 +180,7 @@ internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
             lock (gate)
             {
                 executing = false; deferSignal = false;
-                Signal(); DisposeIfComplete(); UnsubscribeIfDisposed();
+                Signal(); DisposeIfComplete(); DetachSubscription();
             }
         }
     }
@@ -134,7 +188,7 @@ internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
     private void ResolveTransaction()
     {
         var current = transaction;
-        if (current == null) return;
+        if (stopping || current == null) return;
         var recovery = X31ReviewTransactionRecovery.Resolve(current.GetStatus, current.RollBack,
             TransactionStatus.Started, TransactionStatus.Pending,
             status => status is TransactionStatus.Committed or TransactionStatus.RolledBack or TransactionStatus.Uninitialized);
@@ -170,20 +224,23 @@ internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
         Report(outcome);
     }
 
-    private void UnsubscribeIfDisposed()
+    private void DetachSubscription()
     {
         // Only API callbacks detach the Revit event. UI Close may dispose an idle
         // ExternalEvent immediately; its subscription is detached on the next Idling.
-        if (!disposed || !subscribed) return;
-        try { application.Idling -= OnIdling; subscribed = false; }
-        catch (Exception ex) { Report("Ereignisbereinigung nicht bestätigt: " + ex.Message); }
+        if ((disposed || stopping) && subscribed)
+        {
+            try { application.Idling -= OnIdling; subscribed = false; }
+            catch (Exception ex) { Report("Ereignisbereinigung nicht bestätigt: " + ex.Message); }
+        }
+        if (disposed && !subscribed && transaction == null) sessions.Remove(this);
     }
 
     public string GetName() => "AVA – projektgebundene Ansichtseinstellungen";
 
     private void Signal()
     {
-        if (pending == null || executing || deferSignal || transaction != null || signalled || disposed) return;
+        if (stopping || pending == null || executing || deferSignal || transaction != null || signalled || disposed) return;
         try
         {
             var result = externalEvent.Raise();
@@ -195,7 +252,7 @@ internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
 
     private void DisposeIfComplete()
     {
-        if (!closed || disposed || executing || transaction != null || pending != null) return;
+        if (!closed || disposed || executing || (!stopping && (transaction != null || pending != null))) return;
         try { externalEvent.Dispose(); disposed = true; }
         catch (Exception ex) { Report("Revit-Ereignisbereinigung nicht bestätigt: " + ex.Message); }
     }
@@ -205,6 +262,7 @@ internal sealed class AvaQuantityViewSettingsSession : IExternalEventHandler
         // A closed window/report sink must never break transaction cleanup or scheduling.
         if (string.Equals(lastReport, message, StringComparison.Ordinal)) return;
         lastReport = message;
-        try { report(message); } catch { }
+        if (stopping) { Trace.TraceWarning("AVA settings shutdown: {0}", message); return; }
+        try { report?.Invoke(message); } catch { }
     }
 }

@@ -19,8 +19,16 @@ public sealed record TakeoffElement(string Id, Func<ParameterSource, string, Tak
     public string ElementClass { get; init; } = "";
     public string CategoryName { get; init; } = "";
 }
-public sealed record TakeoffIssue(string ElementId, string Message);
-public sealed record TakeoffSkip(string ElementId, string Message);
+internal enum TakeoffIssueKind { Input, Condition, Quantity }
+internal enum TakeoffSkipKind { Unmarked, Unmapped, UnmetCondition }
+public sealed record TakeoffIssue(string ElementId, string Message)
+{
+    internal TakeoffIssueKind Kind { get; init; }
+}
+public sealed record TakeoffSkip(string ElementId, string Message)
+{
+    internal TakeoffSkipKind Kind { get; init; }
+}
 public sealed record TakeoffLine(string LvItemId, decimal Value, string Unit, string Explanation, string ElementId = "",
     string? FormulaExpression = null, string? CalculationApproach = null,
     string FormulaWithParameters = "", string FormulaWithValues = "", string ElementUniqueId = "",
@@ -45,7 +53,12 @@ public static class QuantityTakeoff
     private const int MaxSkipDetailLength = 600;
     private const int MaxSkipDetails = 100;
     public static TakeoffResult Calculate(AvaTemplate template, IEnumerable<TakeoffElement> elements,
-        Action<TakeoffSkip>? observeFullSkip = null, Action<TakeoffIssue>? observeIssue = null)
+        Action<TakeoffSkip>? observeFullSkip = null, Action<TakeoffIssue>? observeIssue = null) =>
+        Calculate(template, elements, observeFullSkip, observeIssue, null, null);
+
+    internal static TakeoffResult Calculate(AvaTemplate template, IEnumerable<TakeoffElement> elements,
+        Action<TakeoffSkip>? observeFullSkip, Action<TakeoffIssue>? observeIssue,
+        Action<TakeoffSkip>? observeUnmetRule, Action<TakeoffLine>? observeRow)
     {
         TemplateEditor.EnsureValid(template);
         if (template.Mappings.Count == 0) throw new InvalidDataException("At least one mapping is required for takeoff.");
@@ -54,16 +67,16 @@ public static class QuantityTakeoff
         var errors = new List<TakeoffIssue>();
         var skipped = new List<TakeoffSkip>();
         int skippedTotal = 0, matchedElements = 0, conditionExcludedElements = 0;
-        void Skip(TakeoffElement element, string reason)
+        void Skip(TakeoffElement element, TakeoffSkipKind kind, string reason)
         {
             skippedTotal++;
             if (observeFullSkip == null && skipped.Count >= MaxSkipDetails) return;
             var message = $"Element {element.Id}: {reason}";
-            observeFullSkip?.Invoke(new(element.Id, message));
+            observeFullSkip?.Invoke(new(element.Id, message) { Kind = kind });
             if (skipped.Count < MaxSkipDetails)
             {
                 if (message.Length > MaxSkipDetailLength) message = message[..(MaxSkipDetailLength - 1)] + "…";
-                skipped.Add(new(element.Id, message));
+                skipped.Add(new(element.Id, message) { Kind = kind });
             }
         }
         void Issue(TakeoffIssue issue)
@@ -113,7 +126,7 @@ public static class QuantityTakeoff
             }
             if (string.IsNullOrWhiteSpace(bgk) || string.IsNullOrWhiteSpace(type))
             {
-                unmarked++; Skip(element, $"BGK '{bgk}' / Typ '{type}' unvollständig. "
+                unmarked++; Skip(element, TakeoffSkipKind.Unmarked, $"BGK '{bgk}' / Typ '{type}' unvollständig. "
                     + $"BGK: {IdentificationState(bgkValue)}; Typ: {IdentificationState(typeValue)}; "
                     + $"Klasse: {element.ElementClass}; Kategorie: {element.CategoryName}; "
                     + $"Familie: {element.FamilyName}; Revit-Typ: {element.TypeName}; Quelle: {element.SourceIdentity}."); continue;
@@ -132,7 +145,7 @@ public static class QuantityTakeoff
                     rules = template.Mappings.Where(r => string.Equals(r.BgkKey, catalogMatches[0], StringComparison.Ordinal)
                         && string.Equals(r.TypeNumber, type, StringComparison.Ordinal)).ToList();
             }
-            if (rules.Count == 0) { unmapped++; Skip(element, $"BGK '{bgk}' / Typ '{type}': keine exakte Zuordnung."); continue; }
+            if (rules.Count == 0) { unmapped++; Skip(element, TakeoffSkipKind.Unmapped, $"BGK '{bgk}' / Typ '{type}': keine exakte Zuordnung."); continue; }
             matchedElements++;
             var conditionReasons = new List<string>();
             int rowsBefore = rows.Count, errorsBefore = errors.Count;
@@ -160,7 +173,7 @@ public static class QuantityTakeoff
                     }
                     catch (Exception ex) when (ex is InvalidDataException or OverflowException)
                     {
-                        Issue(new(element.Id, $"Element {element.Id}; {RuleContext(lvById, rule)}; Condition {condition}:\n{ex.Message}"));
+                        Issue(new(element.Id, $"Element {element.Id}; {RuleContext(lvById, rule, maxPositions: observeUnmetRule == null ? 6 : int.MaxValue)}; Condition {condition}:\n{ex.Message}") { Kind = TakeoffIssueKind.Condition });
                         matches.Add(false);
                         conditionFailed = true;
                     }
@@ -168,7 +181,12 @@ public static class QuantityTakeoff
                 bool applies = !conditionFailed && MatchesConditionExpression(rule.Conditions, matches);
                 if (!applies)
                 {
-                    if (!conditionFailed) conditionReasons.Add($"{RuleContext(lvById, rule)}: " + string.Join("; ", failedConditions.Take(4)));
+                    if (!conditionFailed)
+                    {
+                        conditionReasons.Add($"{RuleContext(lvById, rule)}: " + string.Join("; ", failedConditions.Take(4)));
+                        observeUnmetRule?.Invoke(new(element.Id, $"Element {element.Id}; {RuleContext(lvById, rule, maxPositions: int.MaxValue)}: "
+                            + string.Join("; ", failedConditions)) { Kind = TakeoffSkipKind.UnmetCondition });
+                    }
                     continue;
                 }
                 // Matching rules and sibling positions are intentionally independent and additive.
@@ -178,19 +196,21 @@ public static class QuantityTakeoff
                     {
                         if (!lvById.TryGetValue(position.LvItemId, out var lv))
                             throw new InvalidDataException("Die zugeordnete LV-Ergänzung ist nicht eingeordnet.");
-                        rows.Add(CalculateLine(element.Id, element.SourceIdentity, rule.Id, position, lv.Unit, Read,
-                            element.ElementUniqueId, element.FamilyName, element.TypeName) with { MatchedRuleId = rule.Id });
+                        var line = CalculateLine(element.Id, element.SourceIdentity, rule.Id, position, lv.Unit, Read,
+                            element.ElementUniqueId, element.FamilyName, element.TypeName) with { MatchedRuleId = rule.Id };
+                        rows.Add(line);
+                        observeRow?.Invoke(line);
                     }
                     catch (Exception ex) when (ex is InvalidDataException or OverflowException)
                     {
-                        Issue(new(element.Id, $"Element {element.Id}; {RuleContext(lvById, rule, position)}; Position {position.Id}:\n{ex.Message}"));
+                        Issue(new(element.Id, $"Element {element.Id}; {RuleContext(lvById, rule, position)}; Position {position.Id}:\n{ex.Message}") { Kind = TakeoffIssueKind.Quantity });
                     }
                 }
             }
             if (rows.Count == rowsBefore && errors.Count == errorsBefore && conditionReasons.Count > 0)
             {
                 conditionExcludedElements++;
-                Skip(element, $"BGK '{bgk}' / Typ '{type}' zugeordnet, aber keine Bedingung erfüllt. "
+                Skip(element, TakeoffSkipKind.UnmetCondition, $"BGK '{bgk}' / Typ '{type}' zugeordnet, aber keine Bedingung erfüllt. "
                     + string.Join(" | ", conditionReasons.Take(3)));
             }
         }
@@ -216,13 +236,13 @@ public static class QuantityTakeoff
         return anyGroup | currentAndGroup;
     }
 
-    private static string RuleContext(IReadOnlyDictionary<string, LvEntry> lvById, MappingRule rule, MappingPosition? position = null)
+    private static string RuleContext(IReadOnlyDictionary<string, LvEntry> lvById, MappingRule rule, MappingPosition? position = null, int maxPositions = 6)
     {
         var ids = (position == null ? rule.Positions : new[] { position }.AsEnumerable())
             .Select(p => p.LvItemId).Distinct(StringComparer.Ordinal).ToList();
-        var ordinals = ids.Take(6).Select(id => lvById.TryGetValue(id, out var lv) ? lv.Ordinal : "nicht eingeordnet (" + id + ")");
+        var ordinals = ids.Take(maxPositions).Select(id => lvById.TryGetValue(id, out var lv) ? lv.Ordinal : "nicht eingeordnet (" + id + ")");
         return $"BGK {rule.BgkKey} / Typ {rule.TypeNumber}; LV {string.Join(", ", ordinals)}"
-            + (ids.Count > 6 ? $" (+{ids.Count - 6} weitere)" : "") + $"; Rule {rule.Id}";
+            + (ids.Count > maxPositions ? $" (+{ids.Count - maxPositions} weitere)" : "") + $"; Rule {rule.Id}";
     }
 
     private static TakeoffLine CalculateLine(string elementId, string sourceIdentity, Guid ruleId, MappingPosition position, string lvUnit,

@@ -23,26 +23,42 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
     {
         // This entry point already shows its own error dialog. A non-empty message would make Revit show another.
         message = "";
-        return ExecuteCore(commandData.Application, null, null, out _);
+        return ExecuteCore(commandData.Application, null, null, out _, false, out _);
     }
 
     // Shared host-boundary entry point for the AVA editor's ExternalEvent.
     internal static Result Open(UIApplication application)
-        => ExecuteCore(application, null, null, out _);
+        => ExecuteCore(application, null, null, out _, false, out _);
 
     // The ExternalEvent callback has no Revit command error dialog; retain the summary for its window status.
     internal static Result Recalculate(UIApplication application, bool visibleOnly, Action<AvaQuantityRun> present, out string message)
-        => ExecuteCore(application, visibleOnly, present, out message);
+        => ExecuteCore(application, visibleOnly, present, out message, false, out _);
+
+    internal static Result Recalculate(UIApplication application, bool visibleOnly, Action<AvaQuantityRun> present,
+        out string message, out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? snapshot = null)
+    {
+        var outcome = ExecuteCore(application, visibleOnly, present, out message, true, out var attempt, snapshot);
+        report = attempt!;
+        return outcome;
+    }
 
     // A supplied scope requests a fresh calculation; only ribbon execution reopens the saved run.
-    private static Result ExecuteCore(UIApplication application, bool? requestedVisibleOnly, Action<AvaQuantityRun>? present, out string message)
+    private static Result ExecuteCore(UIApplication application, bool? requestedVisibleOnly, Action<AvaQuantityRun>? present,
+        out string message, bool captureReport, out AvaQuantityAttemptReport? report, AvaTakeoffTemplateSnapshot? snapshot = null)
     {
         message = "";
+        report = null;
+        var attemptedAt = DateTimeOffset.UtcNow;
+        string? projectTitle = null, projectPath = null, warningContext = null, attemptFailure = null;
+        string? previousTemplateFailure = null, storageStatus = null;
+        AvaTemplate? template = null;
         string? scopeDescription = null;
         string? selectedTemplatePath = null;
         string? templateDiagnostics = null;
         TakeoffResult? result = null;
         var fullSkips = new List<TakeoffSkip>();
+        var reportSkips = new List<TakeoffSkip>();
+        var reportRows = new List<TakeoffLine>();
         var issues = new List<TakeoffIssue>();
         try
         {
@@ -52,6 +68,11 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             var document = uiDocument.Document;
             if (!document.IsValidObject || document.IsLinked) throw new InvalidDataException("Mengenermittlung benötigt das aktive Hauptmodell.");
             if (document.IsFamilyDocument) throw new InvalidDataException("Mengenermittlung steht nur in einem Projekt, nicht im Familieneditor, zur Verfügung.");
+            if (captureReport)
+            {
+                projectTitle = document.Title;
+                projectPath = string.IsNullOrWhiteSpace(document.PathName) ? null : Path.GetFullPath(document.PathName);
+            }
             if (!requestedVisibleOnly.HasValue)
             {
                 var savedRun = AvaQuantityRunStorage.Load(document);
@@ -62,12 +83,20 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 }
             }
             var workspace = new AvaWorkspace();
-            AvaTemplate? template = null;
-            if (workspace.HasRememberedTemplate)
+            selectedTemplatePath = snapshot is null ? workspace.LastTemplatePath : snapshot.Path;
+            if (snapshot != null)
+            {
+                template = TemplateJson.Deserialize(snapshot.Json);
+                templateDiagnostics = TemplateDiagnostics(template, selectedTemplatePath,
+                    snapshot.IsDirty ? "ungespeicherter Bearbeitungsstand in LV/AVA" : "Bearbeitungsstand in LV/AVA");
+                TemplateEditor.EnsureValid(template);
+            }
+            else if (workspace.HasRememberedTemplate)
             {
                 try { template = workspace.LoadLast(); }
                 catch (InvalidDataException ex)
                 {
+                    previousTemplateFailure = ex.ToString();
                     TaskDialog.Show(DialogTitle, "Die gespeicherte AVA-Vorlage ist nicht verfügbar oder ungültig. Wählen Sie eine gültige Vorlage.\n\n" + ex.Message);
                 }
             }
@@ -78,12 +107,17 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                     Title = "AVA-Vorlage für die Mengenermittlung wählen", Filter = "AVA-Vorlage (*.json)|*.json|Alle Dateien (*.*)|*.*",
                     DefaultExt = ".json", FilterIndex = 1, CheckFileExists = true, Multiselect = false
                 };
-                if (ShowFileDialog(choose, application) != true) return Result.Cancelled;
+                if (ShowFileDialog(choose, application) != true)
+                {
+                    message = "Neuberechnung nicht gestartet: Vorlagenauswahl abgebrochen.";
+                    if (previousTemplateFailure != null) attemptFailure = previousTemplateFailure;
+                    return Result.Cancelled;
+                }
                 selectedTemplatePath = choose.FileName;
                 template = TemplateJson.Load(selectedTemplatePath); TemplateEditor.EnsureValid(template);
                 workspace.Remember(selectedTemplatePath);
             }
-            templateDiagnostics = TemplateDiagnostics(template, workspace);
+            templateDiagnostics ??= TemplateDiagnostics(template, selectedTemplatePath, "benutzerweit zuletzt gewählt, nicht projektgebunden");
             var parameterChoices = new AvaParameterChoiceStore();
             var activeView = uiDocument.ActiveView;
             var visibleOnly = requestedVisibleOnly ?? AvaQuantityViewSettingsStorage.Load(document)?.VisibleOnly ?? false;
@@ -110,7 +144,13 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                         throw new OperationCanceledException("Parameterauswahl abgebrochen.");
                     if (dialog.RememberSelection) parameterChoices.Remember(key, dialog.SelectedIdentity);
                     return dialog.SelectedIdentity;
-                }, visibleOnly ? activeView.Id : null, defaults.Initialize), fullSkips.Add, issues.Add);
+                }, visibleOnly ? activeView.Id : null, defaults.Initialize),
+                skip =>
+                {
+                    if (!captureReport) fullSkips.Add(skip);
+                    else if (skip.Kind != TakeoffSkipKind.UnmetCondition) reportSkips.Add(skip);
+                }, issues.Add, captureReport ? reportSkips.Add : null, captureReport ? reportRows.Add : null);
+            if (captureReport) warningContext = WarningContext(template);
             var context = templateDiagnostics + "\n\n" + ResultDiagnostics(result) + "\n\nUmfang: " + scopeDescription
                 + "\nVerknüpfte Modelle werden nicht ausgewertet.";
             if (result.Rows.Count == 0)
@@ -119,12 +159,12 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 {
                     var errorSummary = "Keine gültige Mengenzeile; ein vorhandener Lauf bleibt unverändert. " + IssueSummary(issues);
                     message = "Mengenermittlung abgebrochen. " + errorSummary;
-                    ShowCalculationError(application, "Mengenermittlung abgebrochen", errorSummary, context, result, fullSkips, issues);
+                    if (!captureReport) ShowCalculationError(application, "Mengenermittlung abgebrochen", errorSummary, context, result, fullSkips, issues);
                     return Result.Failed;
                 }
                 message = "Keine Mengen ermittelt. Ein vorhandener Lauf bleibt unverändert."
                     + (result.SkippedTotal > 0 ? " " + ExclusionStatistics(result) : $" {result.Examined} Bauteil(e) geprüft.");
-                ShowDiagnostic(DialogTitle, "Keine Mengen ermittelt", message, context + "\n" + SkipDiagnostics(result));
+                if (!captureReport) ShowDiagnostic(DialogTitle, "Keine Mengen ermittelt", message, context + "\n" + SkipDiagnostics(result));
                 // Revit would undo the ribbon command's committed defaults if it returned Cancelled.
                 // A condition evaluating to the newly stored false/zero can legitimately emit no rows.
                 return defaults.InitializedAny ? Result.Succeeded : Result.Cancelled;
@@ -134,59 +174,74 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 scopeDescription, Guid.NewGuid(), DateTimeOffset.UtcNow,
                 groupingSnapshots: RevitQuantityReader.ReadGroupingSnapshots(document, result.Rows.Select(row => row.ElementId)))
                 with { VisibleOnly = visibleOnly };
+            storageStatus = "Speicherung des neuen Mengenlaufs nicht durch Rücklesen bestätigt.";
             transactions.Commit("BIMassist AVA letzter Mengenermittlungslauf", () => AvaQuantityRunStorage.Save(document, run));
             var persistedRun = AvaQuantityRunStorage.Load(document);
             if (persistedRun?.RunId != run.RunId)
                 throw new InvalidDataException("Der gerade gespeicherte Mengenermittlungslauf konnte nicht zurückgelesen werden.");
-            var warnings = TemplateValidator.Validate(template).Where(d => d.Severity == DiagnosticSeverity.Warning).ToList();
+            storageStatus = $"Neuer Mengenlauf im Revit-Projekt bestätigt (Lauf-ID {persistedRun.RunId}). Dies bestätigt kein Speichern der RVT-Datei.";
+            if (!captureReport) warningContext = WarningContext(template);
             if (present != null) present(persistedRun);
             else AvaQuantityRunWindowHost.Show(application, document, persistedRun);
 
-            if (warnings.Count > 0)
-            {
-                context += "\n\nVorlagenhinweise (gesamte Vorlage; keine zusätzlichen Modellelemente):\n"
-                    + string.Join("\n", warnings);
-            }
+            if (warningContext != null) context += "\n\n" + warningContext;
             if (issues.Count > 0)
             {
                 var summary = $"{result.Rows.Count} gültige {(result.Rows.Count == 1 ? "Mengenzeile" : "Mengenzeilen")} angezeigt und gespeichert. "
                     + IssueSummary(issues);
-                if (result.SkippedTotal > 0)
-                    message = $"Teilergebnis: {result.Rows.Count} Mengenzeile(n), {issues.Count} Fehler. " + ExclusionStatistics(result);
-                ShowCalculationError(application, "Mengenermittlung – Teilergebnis", summary, context, result, fullSkips, issues);
+                if (captureReport || result.SkippedTotal > 0)
+                    message = $"Teilergebnis: {result.Rows.Count} Mengenzeile(n), {issues.Count} Fehler."
+                        + (result.SkippedTotal > 0 ? " " + ExclusionStatistics(result) : "");
+                if (!captureReport) ShowCalculationError(application, "Mengenermittlung – Teilergebnis", summary, context, result, fullSkips, issues);
             }
-            else if (warnings.Count > 0 || result.SkippedTotal > 0)
+            else if (warningContext != null || result.SkippedTotal > 0)
             {
                 message = $"{result.Rows.Count} {(result.Rows.Count == 1 ? "Mengenzeile ermittelt" : "Mengenzeilen ermittelt")}.";
                 if (result.SkippedTotal > 0)
                     message += " " + ExclusionStatistics(result);
-                if (warnings.Count > 0)
-                    message += $" {warnings.Count} Vorlagenhinweis(e); Vorlage prüfen.";
-                ShowDiagnostic(DialogTitle, warnings.Count > 0 ? "Berechnung mit Vorlagenhinweisen" : "Berechnungsstatistik",
+                if (warningContext != null) message += " Vorlagenhinweise vorhanden; Vorlage prüfen.";
+                if (!captureReport) ShowDiagnostic(DialogTitle, warningContext != null ? "Berechnung mit Vorlagenhinweisen" : "Berechnungsstatistik",
                     message, context + "\n" + SkipDiagnostics(result));
             }
             return Result.Succeeded;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
+            if (captureReport) message = "Neuberechnung abgebrochen. " + ex.Message;
             return Result.Cancelled;
         }
         catch (UnfinishedTakeoffTransactionException ex)
         {
             // No further model reads/writes or modal choice UI while Revit resolves the transaction.
             message = ex.Message;
+            attemptFailure = ex.ToString();
             return Result.Failed;
         }
         catch (Exception ex)
         {
             message = "Mengenermittlung fehlgeschlagen. Ursache: " + ConciseText(ex.Message, 130);
+            attemptFailure = ex.ToString();
             var context = ex + (templateDiagnostics == null
                 ? (selectedTemplatePath == null ? "" : "\n\nVorlage: " + selectedTemplatePath)
                 : "\n\n" + templateDiagnostics)
                 + (scopeDescription == null ? "" : "\n\nUmfang: " + scopeDescription)
                 + (result == null ? "" : "\n\n" + ResultDiagnostics(result));
-            ShowCalculationError(application, "Berechnung fehlgeschlagen", message, context, result, fullSkips, issues);
+            if (!captureReport) ShowCalculationError(application, "Berechnung fehlgeschlagen", message, context, result, fullSkips, issues);
             return Result.Failed;
+        }
+        finally
+        {
+            if (captureReport)
+            {
+                var context = string.Join("\n\n", new[] { templateDiagnostics, warningContext,
+                    previousTemplateFailure == attemptFailure || previousTemplateFailure == null ? null
+                        : "Vorherige Vorlagenauswahl nicht verwendbar:\n" + previousTemplateFailure }.OfType<string>());
+                report = new AvaQuantityAttemptReport(string.IsNullOrWhiteSpace(message)
+                        ? $"{reportRows.Count} Mengenzeile(n) ermittelt." : message,
+                    attemptedAt, storageStatus ?? "Dieser Versuch hat keinen neuen Mengenlauf gespeichert.",
+                    projectTitle, projectPath, scopeDescription ?? (requestedVisibleOnly == true ? "aktive Ansicht (angefordert)" : "gesamtes Hauptmodell (angefordert)"),
+                    selectedTemplatePath, context, template, result, reportRows, reportSkips, issues, attemptFailure);
+            }
         }
     }
 
@@ -257,7 +312,8 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
     {
         private Transaction? current;
         private UnfinishedTakeoffTransactionException? deferredError;
-        private bool executing, subscribed;
+        private bool executing;
+        private AvaIdlingSubscription? idling;
 
         internal void Commit(string name, Action change, bool rejectRevitFailures = false)
         {
@@ -266,11 +322,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 || document.IsReadOnly || document.IsModifiable)
                 throw new InvalidOperationException("Das aktive Revit-Hauptmodell ist für diese Änderung nicht verfügbar.");
             // Subscribe in the valid API callback before taking ownership of any transaction.
-            if (!subscribed)
-            {
-                application.Idling += OnIdling;
-                subscribed = true;
-            }
+            idling ??= new(application, OnIdling);
             executing = true;
             try
             {
@@ -306,6 +358,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         private bool ReleaseTerminalTransaction()
         {
             if (current == null) return true;
+            if (AvaIdlingSubscription.IsStopping) return false;
             var transaction = current;
             try
             {
@@ -347,9 +400,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         private void TryUnsubscribe()
         {
             // Event cleanup must not overwrite an already confirmed transaction outcome.
-            if (!subscribed) return;
-            try { application.Idling -= OnIdling; subscribed = false; }
-            catch (Exception ex) { System.Diagnostics.Trace.TraceError("AVA Revit Idling cleanup: " + ex); }
+            if (!AvaIdlingSubscription.IsStopping && idling?.TryDetach() == true) idling = null;
         }
     }
 
@@ -388,10 +439,17 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         + (result.SkippedTotal > result.Skipped.Count
             ? "\n" + (result.SkippedTotal - result.Skipped.Count) + " weitere Elemente ohne Mengenzeile nicht angezeigt." : "");
 
-    private static string TemplateDiagnostics(AvaTemplate template, AvaWorkspace workspace) =>
-        "Vorlage (benutzerweit zuletzt gewählt, nicht projektgebunden): " + template.Name + " (" + template.Version + ")\n"
-        + workspace.LastTemplatePath + "\nBGK-Quelle: " + template.BgkIdentification
+    private static string TemplateDiagnostics(AvaTemplate template, string? path, string provenance) =>
+        "Vorlage (" + provenance + "): " + template.Name + " (" + template.Version + ")\n"
+        + (path ?? "Keine Vorlagendatei gespeichert") + "\nBGK-Quelle: " + template.BgkIdentification
         + "\nTyp-Quelle: " + template.TypeIdentification + "\nKeine automatische Typ-/Instanz-Ausweichsuche.";
+
+    private static string? WarningContext(AvaTemplate template)
+    {
+        var warnings = TemplateValidator.Validate(template).Where(d => d.Severity == DiagnosticSeverity.Warning).ToList();
+        return warnings.Count == 0 ? null : $"Vorlagenhinweise ({warnings.Count}; gesamte Vorlage; keine zusätzlichen Modellelemente):\n"
+            + string.Join("\n", warnings);
+    }
 
     private static string IssueSummary(IReadOnlyList<TakeoffIssue> issues)
     {

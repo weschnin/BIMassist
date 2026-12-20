@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 internal static class RunRefreshTests
 {
-    internal static void Run(string hostSource, string handlerSource, string root)
+    internal static void Run(string hostSource, string workspaceSource, string handlerSource, string root)
     {
         static void Check(bool condition, string message)
         {
@@ -13,6 +13,7 @@ internal static class RunRefreshTests
         }
 
         var host = CSharpSyntaxTree.ParseText(hostSource).GetRoot();
+        var workspace = CSharpSyntaxTree.ParseText(workspaceSource).GetRoot();
         var handler = CSharpSyntaxTree.ParseText(handlerSource).GetRoot();
         static IEnumerable<InvocationExpressionSyntax> Calls(SyntaxNode node, string name) =>
             node.DescendantNodes().OfType<InvocationExpressionSyntax>().Where(call =>
@@ -22,9 +23,9 @@ internal static class RunRefreshTests
         static bool Assigns(AssignmentExpressionSyntax assignment, string field) =>
             assignment.Left is IdentifierNameSyntax identifier && identifier.Identifier.ValueText == field;
 
-        // Find the same-document branch and the actual run/ID state writer, not a private signature or formatting.
-        var refresh = host.DescendantNodes().OfType<IfStatementSyntax>()
-            .Single(branch => Calls(branch.Condition, "IsForDocument").Any()).Statement;
+        // Follow same-document binding into the pane refresh and the actual run/ID state writer.
+        var refresh = host.DescendantNodes().OfType<MethodDeclarationSyntax>()
+            .Single(method => Calls(method, "SetComputedElementIds").Any() && Calls(method, "SetRun").Any());
         var display = Calls(refresh, "SetRun").Single();
         var stateWriters = handler.DescendantNodes().OfType<MethodDeclarationSyntax>()
             .Where(method => method.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(a => Assigns(a, "quantityRun"))
@@ -36,8 +37,22 @@ internal static class RunRefreshTests
         Check(sync != null && sync.SpanStart < display.SpanStart
             && sync.ArgumentList.Arguments.Single().ToString() == display.ArgumentList.Arguments.Single().ToString(),
             "The same-document handler must receive the displayed run before SetRun, so X31/X82 and missing IDs cannot retain B after Undo to A.");
-        Check(Calls(refresh, "Activate").Single().SpanStart > display.SpanStart,
-            "The refreshed window must only activate after synchronizing and displaying the run.");
+        var reloadMarkers = Calls(refresh, "LoadComputedIds").Single();
+        var markerReader = host.DescendantNodes().OfType<MethodDeclarationSyntax>()
+            .Single(method => method.Identifier.ValueText == "LoadComputedIds");
+        Check(Calls(markerReader, "Load").Any(call => call.Expression.ToString().Contains("AvaComputedElementStorage", StringComparison.Ordinal)),
+            "The checked marker reader must still load project storage.");
+        var displayMarkers = Calls(refresh, "SetComputedElementIds").Single();
+        Check(reloadMarkers.SpanStart < displayMarkers.SpanStart && displayMarkers.SpanStart < display.SpanStart,
+            "Same-document reload must apply project computed markers before rebuilding table rows.");
+        var reuseBinding = workspace.DescendantNodes().OfType<IfStatementSyntax>()
+            .Single(branch => Calls(branch.Statement, refresh.Identifier.ValueText).Any()
+                && Calls(branch.Condition, "Matches").Any());
+        var bind = reuseBinding.Ancestors().OfType<MethodDeclarationSyntax>().First();
+        var activate = Calls(workspace, "Activate").Single();
+        var reopen = activate.Ancestors().OfType<MethodDeclarationSyntax>().First();
+        Check(Calls(reopen, bind.Identifier.ValueText).Single().SpanStart < activate.SpanStart,
+            "The workspace must activate only after reloading the same-document pane.");
         var callback = handler.DescendantNodes().OfType<LambdaExpressionSyntax>()
             .Single(lambda => Calls(lambda, "SetRun").Any());
         var recalculateSync = Calls(callback, update.Identifier.ValueText).SingleOrDefault();
@@ -71,6 +86,7 @@ internal static class RunRefreshTests
                 private IReadOnlySet<long> includedIds = new HashSet<long>();
                 public AvaQuantityRun? Run => quantityRun;
                 public IReadOnlySet<long> Ids => includedIds;
+                private bool InvalidateStagedRunAction(AvaQuantityRun? run) => false; // Tested with Execute in RevitSelectionBoundaryTests.
             """ + update.ToFullString() + "\n}";
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Select(path => MetadataReference.CreateFromFile(path));
@@ -123,6 +139,9 @@ internal static class RunRefreshTests
         var firstRecord = ((Array)runType.GetProperty("Records")!.GetValue(a)!).GetValue(0)!;
         Check((decimal)recordType.GetProperty("Result")!.GetValue(firstRecord)! == 3.123456789m,
             "State refresh must not round stored quantities to display precision.");
-        Console.WriteLine("PASS extracted production run update: A -> B -> A, distinct 64-bit IDs, full precision, and invalid-ID atomic rejection (no Revit runtime)");
+        apply.Invoke(probe, [null]);
+        Check(runProperty.GetValue(probe) == null && ((IReadOnlySet<long>)idsProperty.GetValue(probe)!).Count == 0,
+            "Reloading a project with no saved run must clear both export and included-ID state.");
+        Console.WriteLine("PASS extracted production run update: A -> B -> A -> no run, distinct 64-bit IDs, full precision, and invalid-ID atomic rejection (no Revit runtime)");
     }
 }

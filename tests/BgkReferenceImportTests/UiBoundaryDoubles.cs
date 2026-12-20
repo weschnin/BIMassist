@@ -32,6 +32,7 @@ namespace Autodesk.Revit.UI
         public int IdlingSubscribers;
         public event EventHandler<Events.IdlingEventArgs> Idling { add { ApiContext.Require(); idling += value; IdlingSubscribers++; } remove { ApiContext.Require(); idling -= value; IdlingSubscribers--; } }
         public void Idle() => idling?.Invoke(this, new());
+        public Action CaptureIdling() { var queued = idling; return () => queued?.Invoke(this, new()); }
     }
     public interface IExternalEventHandler { void Execute(UIApplication app); string GetName(); }
     public sealed class ExternalEvent(IExternalEventHandler handler) : IDisposable

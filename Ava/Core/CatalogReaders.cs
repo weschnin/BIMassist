@@ -99,20 +99,48 @@ public static class AvaPricing
         XElement? origin = item;
         if (origin == null && template.LvSupplements?.SingleOrDefault(s => s.Id == entry.Id) is { } supplement)
         {
-            var anchor = supplement.Title;
-            while (template.LvProjectTitles?.SingleOrDefault(t => t.Id == anchor.CategoryId) is { } title) anchor = title.Parent;
+            var anchor = SourceVatAnchor(supplement.Title, id => template.LvProjectTitles?.SingleOrDefault(t => t.Id == id));
             origin = boq.Descendants(Ns + "BoQCtgy").SingleOrDefault(node => (string?)node.Attribute("ID") == anchor.CategoryId);
         }
-        foreach (var node in (origin?.AncestorsAndSelf() ?? []).Where(node => node.Name == Ns + "Item" || node.Name == Ns + "BoQCtgy"))
-        {
-            var vat = node.Name == Ns + "Item" ? node.Element(Ns + "VAT") : node.Element(Ns + "Totals")?.Element(Ns + "VAT");
-            if (vat != null) return VatValue(vat);
-        }
-        return VatValue(boq.Element(Ns + "BoQInfo")?.Element(Ns + "Totals")?.Element(Ns + "VAT"));
+        return ReadVat(boq, origin).Rate;
     }
 
-    private static decimal? VatValue(XElement? element) => element != null
-        && CatalogReaders.TryReadXmlDecimal(element, out var value) && value is >= 0 and <= 100 ? value : null;
+    internal static LvTitleAnchor SourceVatAnchor(LvTitleAnchor anchor, Func<string, LvProjectTitle?> projectTitle)
+    {
+        // Project titles do not store tax declarations: inherit through them from the source title or BoQ.
+        while (projectTitle(anchor.CategoryId) is { } title) anchor = title.Parent;
+        return anchor;
+    }
+
+    internal readonly record struct Vat(decimal? Rate, bool Invalid = false)
+    {
+        internal bool Matches(Vat other) => !Invalid && !other.Invalid && Rate == other.Rate;
+    }
+
+    internal static Vat ReadVat(XElement boq, XElement? origin)
+    {
+        foreach (var node in (origin?.AncestorsAndSelf() ?? []).Where(node => node.Name == Ns + "Item" || node.Name == Ns + "BoQCtgy"))
+            if (ReadVatDeclaration(node) is { } declared) return declared;
+        var infos = boq.Elements(Ns + "BoQInfo").Take(2).ToArray();
+        return infos.Length == 1 ? ReadVatDeclaration(infos[0]) ?? default : new(null, Invalid: infos.Length > 1);
+    }
+
+    // Missing declarations inherit. A present but invalid/ambiguous declaration must not
+    // look like absence to an importing overlay, nor fall back to a surrounding rate.
+    internal static Vat? ReadVatDeclaration(XElement node)
+    {
+        XElement? holder = node;
+        if (node.Name != Ns + "Item")
+        {
+            var totals = node.Elements(Ns + "Totals").Take(2).ToArray();
+            if (totals.Length > 1) return new(null, Invalid: true);
+            holder = totals.FirstOrDefault();
+        }
+        var rates = holder?.Elements(Ns + "VAT").Take(2).ToArray();
+        if (rates == null || rates.Length == 0) return null;
+        return rates.Length == 1 && !rates[0].HasElements && CatalogReaders.TryReadXmlDecimal(rates[0], out var value) && value is >= 0 and <= 100
+            ? new(value) : new(null, Invalid: true);
+    }
 
     public static AvaPriceSummary Calculate(AvaTemplate template, IEnumerable<(string ItemId, string Unit, decimal Quantity)> rows)
     {
@@ -259,8 +287,15 @@ public static class CatalogReaders
     {
         try
         {
-            using var input = new MemoryStream(bytes);
-            using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxBytes });
+            using var input = new MemoryStream(bytes, false);
+            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxBytes };
+            // Check the whole tree before any recursive layout, schema or markup processing.
+            using (var probe = XmlReader.Create(input, settings))
+                while (probe.Read())
+                    if (probe.NodeType == XmlNodeType.Element && probe.Depth >= 64)
+                        throw new InvalidDataException("XML-Verschachtelung überschreitet 64 Elementebenen.");
+            input.Position = 0;
+            using var reader = XmlReader.Create(input, settings);
             return XDocument.Load(reader).Root ?? throw new InvalidDataException("Leeres XML.");
         }
         catch (XmlException ex) { throw new InvalidDataException("Ungültiges XML: " + ex.Message, ex); }

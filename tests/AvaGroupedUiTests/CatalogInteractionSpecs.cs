@@ -124,7 +124,8 @@ internal static class CatalogInteractionSpecs
             Check(groups["LvActionsFiles"].Children.OfType<TextBlock>().Any(label => label.Text == "LV-Dateien")
                 && groups["LvActionsTitles"].Children.OfType<TextBlock>().Any(label => label.Text == "LV-Titel")
                 && groups["LvActionsPositions"].Children.OfType<TextBlock>().Any(label => label.Text == "LV-Positionen")
-                && Visual<Button>(groups["LvActionsFiles"]).Count() == 3
+                && Visual<Button>(groups["LvActionsFiles"]).Select(button => button.Name).SequenceEqual(
+                    ["LvImportSource", "LvImportSupplements", "LvExportSupplements", "LvExportComplete"])
                 && Visual<Button>(groups["LvActionsTitles"]).Count() == 3
                 && Visual<Button>(groups["LvActionsPositions"]).Count() == 6,
                 "LV title and position actions must be grouped with their related operations.");
@@ -413,11 +414,15 @@ internal static class CatalogInteractionSpecs
             {
                 Tabs(w).SelectedIndex = index; Pump(w);
                 var tree = Field<TreeView>(w, field);
+                tree.MaxWidth = 850; // The unified window is wider than the wrapped catalog headers.
                 var row = tree.Items.OfType<TreeViewItem>().First();
                 row.IsExpanded = true;
                 Pump(w);
                 var scroll = Visual<ScrollViewer>(tree).First();
-                var selected = Rows(tree).ElementAt(8);
+                scroll.ScrollToVerticalOffset(scroll.ScrollableHeight / 2);
+                Pump(w);
+                var anchor = VisibleAnchor(tree).Identity;
+                var selected = Rows(tree).First(item => AvaTreeNavigation.Identity(item).Equals(anchor));
                 var selectedKey = ((CatalogTreeNode)selected.Tag).Key;
                 selected.IsSelected = true;
                 EditorUi.RevealTreeRow(tree, selected);
@@ -425,7 +430,7 @@ internal static class CatalogInteractionSpecs
                 // Keep the selected row in the viewport while testing both offsets.
                 scroll.ScrollToHorizontalOffset(Math.Min(50, scroll.ScrollableWidth / 2)); Pump(w);
                 double top = scroll.VerticalOffset, left = scroll.HorizontalOffset;
-                Check(top > 0 && left > 0, "Inactive-tab fixture must scroll on both axes: " + field);
+                Check(top > 0 && left > 0, $"Inactive-tab fixture must scroll on both axes: {field} ({top}, {left}).");
                 InViewport(tree, selected);
                 Tabs(w).SelectedIndex = other; Pump(w);
                 Tabs(w).SelectedIndex = index; Pump(w);
@@ -460,6 +465,7 @@ internal static class CatalogInteractionSpecs
             w.Show(); Tabs(w).SelectedIndex = 1; Pump(w);
             var tree = Field<TreeView>(w, "bgkCatalogTree");
             var button = Visual<Button>(w).Single(b => Equals(b.Content, "BGK bearbeiten…"));
+            tree.MaxWidth = 850;
             Find(tree, "bgk:042").IsExpanded = true;
             var row = Find(tree, "typ:042:110");
             row.IsSelected = true;

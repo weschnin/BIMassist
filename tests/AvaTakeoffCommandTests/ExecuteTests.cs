@@ -840,6 +840,158 @@ internal static class ExecuteTests
             f.NoOutput(); Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);
             Equal(recalculate ? 2 : 1, AvaQuantityRunStorage.SaveCount);
         });
+        Test("register 8 recalculates the captured editor draft, never the older remembered file", f =>
+        {
+            var template = f.Template();
+            f.Remember(template);
+            var savedBytes = File.ReadAllBytes(f.TemplatePath);
+            template.Name = "Aktuelle Bearbeitung";
+            template.Mappings[0].Positions[0].Quantity!.ConstantValue = 17m;
+            var snapshot = new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, true);
+            template.Mappings[0].Positions[0].Quantity!.ConstantValue = 99m;
+
+            Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => { },
+                out _, out var report, snapshot));
+            var run = AvaQuantityRunStorage.LastRun!;
+            Equal(17m, run.Records.Single().Result);
+            Equal("Aktuelle Bearbeitung", TemplateJson.Deserialize(run.TemplateJson).Name);
+            Check(savedBytes.SequenceEqual(File.ReadAllBytes(f.TemplatePath)), "Recalculation changed the on-disk editing template");
+            Contains("ungespeicherter Bearbeitungsstand in LV/AVA", string.Join("\n", report.Lines()));
+            Equal(0, CommonDialog.Shown.Count);
+
+            template.Mappings[0].BgkKey = "NEVER-MATCH";
+            var invalid = new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, true);
+            Equal(Result.Failed, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => throw new Exception("Published an invalid draft"),
+                out _, out var blocked, invalid));
+            Check(ReferenceEquals(run, AvaQuantityRunStorage.LastRun), "Invalid draft replaced the committed run or fell back to the older file");
+            Contains("NEVER-MATCH", string.Join("\n", blocked.Lines()));
+            Equal(0, CommonDialog.Shown.Count);
+        });
+        Test("a clean recalculation makes a separate report available without writing a file", f =>
+        {
+            f.Remember(f.Template());
+            Equal(Result.Succeeded, f.Execute());
+            var oldRun = AvaQuantityRunStorage.LastRun;
+            var template = f.Template();
+            template.Mappings[0].Positions[0].Quantity!.ConstantValue = 7;
+            f.Remember(template);
+            var exportsBefore = Directory.GetFiles(f.Directory);
+
+            var result = AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => { },
+                out _, out var report);
+
+            Equal(Result.Succeeded, result);
+            Check(oldRun!.RunId != AvaQuantityRunStorage.LastRun!.RunId, "Expected the newly committed quantities");
+            Check(exportsBefore.Order().SequenceEqual(Directory.GetFiles(f.Directory).Order()), "The report must not auto-write a file");
+            Equal(0, CommonDialog.Shown.Count);
+            var path = Path.Combine(f.Directory, "Ergebnis.txt");
+            report.Save(path);
+            var text = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(path));
+            Contains("Erfolgreich berechnete LV-Positionen (1 Mengenzeile", text);
+            Contains("0010", text);
+            Contains("429496", text);
+            Contains("7 m", text);
+            Contains("Fehler (0)", text);
+            Contains(f.TemplatePath, text);
+            Contains("Umfang: alle Modellelement-Instanzen", text);
+            Contains("im Revit-Projekt bestätigt", text);
+        });
+        Test("a mixed recalculation exports all grouped diagnostics including failed rules of measured elements", f =>
+        {
+            var template = f.Template();
+            for (var index = 1; index <= 22; index++) AddMissingQuantity(template, "Mengenquelle " + index);
+            for (var index = 0; index < 101; index++) f.Document.Elements.Add(new FamilyInstance { Id = new(600000 + index) });
+            var unassignedType = new FamilySymbol { Id = new(201) };
+            unassignedType.BuiltIns[BuiltInParameter.ASSEMBLY_CODE] = new("BGK", SpecTypeId.String.Text, "999", StorageType.String);
+            unassignedType.BuiltIns[BuiltInParameter.ALL_MODEL_TYPE_COMMENTS] = new("Typ", SpecTypeId.String.Text, "03", StorageType.String);
+            var badType = new FamilySymbol { Id = new(202) };
+            badType.BuiltIns[BuiltInParameter.ASSEMBLY_CODE] = new("BGK", SpecTypeId.Length, 0d, StorageType.Double);
+            f.Document.Elements.AddRange([unassignedType, new FamilyInstance { Id = new(601000), TypeId = unassignedType.Id },
+                badType, new FamilyInstance { Id = new(601001), TypeId = badType.Id }]);
+
+            MappingRule Rule(params string[] inputs) => new()
+            {
+                BgkKey = "001", TypeNumber = "02",
+                Positions = [new() { LvItemId = "FirstItem", Quantity = new() { Kind = QuantityKind.Constant,
+                    ConstantValue = 2m, Source = null, Unit = "m" } }],
+                Conditions = inputs.Select(name => new RuleCondition { Source = new() { Kind = ParameterKind.LocalFamily,
+                    Name = name, Spec = "LENGTH", Scope = ParameterScope.Instance },
+                    Operator = ConditionOperator.Equal, Operand = OperandKind.Numeric, Number = 900, Unit = "m" }).ToList()
+            };
+            var falseInputs = Enumerable.Range(1, 5).Select(i => "Falscher Grenzwert " + i).ToArray();
+            foreach (var name in falseInputs) f.Instance.Parameters.Add(new(name, SpecTypeId.Length, 1d, StorageType.Double));
+            template.Mappings.Add(Rule(falseInputs));
+            template.Mappings.Add(Rule("Bedingung fehlt"));
+            f.Remember(template);
+
+            Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => { },
+                out _, out var report));
+            var path = Path.Combine(f.Directory, "Gemischtes-Ergebnis.txt");
+            report.Save(path);
+            var text = File.ReadAllText(path, Encoding.UTF8);
+            Contains("Erfolgreich berechnete LV-Positionen (1 Mengenzeile", text);
+            Contains("Fehlende BGK-/Typkennzeichnung (101, kein Fehler)", text);
+            Contains("Keine passende BGK-/Typzuordnung (1, kein Fehler)", text);
+            Contains("Nicht erfüllte Bedingungen (je Regel) (1, kein Fehler)", text);
+            Contains("Element 600100", text);
+            Contains("Falscher Grenzwert 5", text);
+            Contains("Fehler (24)", text);
+            Contains("Eingabefehler (1)", text);
+            Contains("Bedingungsfehler (1)", text);
+            Contains("Mengenfehler (22)", text);
+            Contains("Mengenquelle 22 |", text);
+            Equal(0, TaskDialog.ShownDialogs.Count);
+            Equal(0, CommonDialog.Shown.Count);
+        });
+        foreach (var mode in new[] { "zero", "preflight", "cancel", "storage" })
+        Test("recalculation records " + mode + " independently from the confirmed table", f =>
+        {
+            f.Remember(f.Template());
+            Equal(Result.Succeeded, f.Execute());
+            var previous = AvaQuantityRunStorage.LastRun;
+            switch (mode)
+            {
+                case "zero": f.Document.Elements.Remove(f.Instance); break;
+                case "preflight": var empty = f.Template(); empty.Mappings.Clear(); f.Remember(empty); break;
+                case "cancel": File.Delete(f.Settings); CommonDialog.OpenChoices.Enqueue(null); break;
+                case "storage": Transaction.NextCommitStatus = TransactionStatus.RolledBack; break;
+            }
+            var refreshed = false;
+            var outcome = AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => refreshed = true,
+                out _, out var report);
+            Equal(mode is "preflight" or "storage" ? Result.Failed : Result.Cancelled, outcome);
+            Check(!refreshed && ReferenceEquals(previous, AvaQuantityRunStorage.LastRun), "An unconfirmed attempt must not replace the table");
+            var text = string.Join("\n", report.Lines());
+            Contains(mode switch
+            {
+                "preflight" => "At least one mapping is required",
+                "cancel" => "Vorlagenauswahl abgebrochen",
+                "storage" => "Speicherung des neuen Mengenlaufs nicht durch Rücklesen bestätigt",
+                _ => "Keine Mengen ermittelt"
+            }, text);
+            if (mode == "zero") Check(!report.Summary.Contains("abgebrochen"), "No quantity is not a cancellation");
+            Contains(mode is "preflight" or "storage" ? "Fehler (1)" : "Fehler (0)", text);
+            var path = Path.Combine(f.Directory, "Versuch.txt");
+            report.Save(path);
+            Contains(report.Summary, File.ReadAllText(path, Encoding.UTF8));
+        });
+        Test("report publication never overwrites a file or creates a report at a configured settings path", f =>
+        {
+            f.Remember(f.Template());
+            Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => { },
+                out _, out var report));
+            var source = Path.Combine(f.Directory, "beliebige-Quelle.txt");
+            byte[] original = [0, 3, 5, 255];
+            File.WriteAllBytes(source, original);
+            var absent = Path.Combine(f.Directory, "Parameterwahl.txt");
+            Environment.SetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES", absent);
+            foreach (var path in new[] { source, absent })
+            {
+                try { report.Save(path); throw new Exception("Unexpected report publication at " + path); }
+                catch (Exception ex) when (ex is IOException or InvalidDataException) { }
+            }
+            Check(File.ReadAllBytes(source).SequenceEqual(original) && !File.Exists(absent), "Existing or reserved bytes were changed");
+        });
         foreach (var saveReport in new[] { false, true })
         Test("error report picker cancellation or confirmed full UTF-8 content; confirmed=" + saveReport, f =>
         {

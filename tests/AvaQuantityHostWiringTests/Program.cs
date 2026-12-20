@@ -6,15 +6,15 @@ if (root == null) throw new Exception("Repository not found");
 var host = File.ReadAllText(Path.Combine(root.FullName, "Ava/Revit/AvaQuantityRunWindowHost.cs"));
 var handler = File.ReadAllText(Path.Combine(root.FullName, "Commands/AvaX31ReviewCommand.cs"));
 void Check(bool yes, string message) { if (!yes) throw new Exception(message); }
-Check(host.Contains("message == AvaQuantityViewSettingsSession.SavedMessage) return;"),
-    "Successful asynchronous settings saves must not open modal warnings after the window closes.");
-Check(host.Contains("AvaQuantityViewSettingsStorage.Load(document)")
-    && host.Contains("new AvaQuantityViewSettingsSession(document,")
-    && host.Contains("settingsSession.Queue(") && host.Contains("settingsSession.Close()")
+Check(host.Contains("message != AvaQuantityViewSettingsSession.SavedMessage")
+    && host.Contains("!editor.IsStopping") && host.Contains("pane?.ShowStatus(message)"),
+    "Asynchronous settings status must route only errors to the live pane, not modal warnings after the workspace closes.");
+Check(host.Contains("AvaQuantityViewSettingsSession.Attach(document,")
+    && host.Contains("settingsSession!.Queue(") && host.Contains("settingsSession?.Close()")
     && host.Contains("postSettings:") && host.Contains("settings:"),
     "Window configuration must load/save inside its bound project using a close-safe settings session, not user globals.");
-Check(host.Contains("postMissing:") && host.Contains("handler.SetMissingRequest(")
-    && host.Contains("postExcel:") && host.Contains("handler.SetExcelRequest("),
+Check(host.Contains("postMissing: isolate => Post(h => h.SetMissingRequest(isolate))")
+    && host.Contains("postExcel: table => Post(h => h.SetExcelRequest(table))") && host.Contains("externalEvent.Raise()"),
     "Missing-element selection/isolation and configured Excel export must be wired through ExternalEvent.");
 Check(handler.Contains("public void SetExcelRequest(AvaQuantityTable table)")
     && handler.Contains("destination.SavePrepared(path, output => AvaQuantityXlsxWriter.WriteAndVerify(output, table))")
@@ -42,6 +42,8 @@ Check(isolation.Contains("X31ReviewTransactionRecovery.Resolve(", StringComparis
     && reset.Contains("!recovery.CanDispose", StringComparison.Ordinal),
     "Selection isolation and prior reset must retain unresolved transactions under the same terminal-status contract as computed-ID storage.");
 Console.WriteLine("PASS project-settings, missing-actions and Excel host wiring (production-source checks only; not live Revit)");
-RunRefreshTests.Run(host, handler, root.FullName);
+var workspace = File.ReadAllText(Path.Combine(root.FullName, "Ava/Revit/AvaTemplateWindowHost.cs"));
+RunRefreshTests.Run(host, workspace, handler, root.FullName);
 RevitSelectionBoundaryTests.Run(host, handler, root.FullName);
-ShutdownWiringTests.Run(File.ReadAllText(Path.Combine(root.FullName, "App.cs")), host);
+ExportProtectionBoundaryTests.Run(handler, root.FullName);
+ShutdownWiringTests.Run(File.ReadAllText(Path.Combine(root.FullName, "App.cs")), workspace);

@@ -185,11 +185,31 @@ public static partial class X82QuantityWriter
         using var input = new StringReader(result);
         using var reader = XmlReader.Create(input, SafeSettings());
         var serialized = XDocument.Load(reader);
-        var errors = new List<string>();
-        serialized.Validate(CatalogSchema.Value, (_, args) => errors.Add(args.Message));
-        if (errors.Count != 0)
-            throw new InvalidDataException("Ungültiger GAEB DA82/3.3-Katalog: " + string.Join("; ", errors.Take(5)));
+        ValidateCatalogSchema(serialized);
         return result;
+    }
+
+    internal static XDocument ReadCatalogImportSnapshot(Catalog<LvEntry> catalog, bool requireOfficialSchema)
+    {
+        var document = ReadVerifiedCatalog(new AvaTemplate { LvCatalog = catalog }, verifyPrices: requireOfficialSchema);
+        if (requireOfficialSchema)
+        {
+            ValidateCatalogSchema(document);
+            var boq = X31Writer.ValidateHierarchy(document);
+            var breakdown = LvBoqBreakdown.Read(boq);
+            if (document.Descendants(Ns + "Itemlist").Any(list =>
+                list.Ancestors(Ns + "BoQCtgy").Count() != breakdown.ItemDepth))
+                throw new InvalidDataException("Die Positionsebene stimmt nicht mit der originalen BoQBkdn überein.");
+        }
+        return document;
+    }
+
+    private static void ValidateCatalogSchema(XDocument document)
+    {
+        var errors = new List<string>();
+        document.Validate(CatalogSchema.Value, (_, args) => { if (errors.Count < 5) errors.Add(args.Message); });
+        if (errors.Count != 0)
+            throw new InvalidDataException("Ungültiger GAEB DA82/3.3-Katalog: " + string.Join("; ", errors));
     }
 
     // These are the elements whose ID attribute is xs:ID in the pinned DA82 schema.
@@ -377,20 +397,21 @@ public static partial class X82QuantityWriter
         }, paths, source);
     }
 
-    private static XDocument ReadVerifiedCatalog(AvaTemplate template)
+    private static XDocument ReadVerifiedCatalog(AvaTemplate template, bool verifyPrices = false)
     {
         var source = template.LvCatalog.Source ?? throw new InvalidDataException("Die LV-Quelle fehlt.");
         var bytes = LoadSnapshot(source);
+        // Verify through the depth-bounded catalog reader before building the preserved XML clone.
+        VerifyCatalogSnapshot(source, template.LvCatalog.Entries, bytes, verifyPrices);
         using var input = new MemoryStream(bytes, false);
         using var reader = XmlReader.Create(input, SafeSettings());
-        var document = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
-        VerifyCatalogSnapshot(source, template.LvCatalog.Entries, bytes);
-        return document;
+        return XDocument.Load(reader, LoadOptions.PreserveWhitespace);
     }
 
     private static byte[] LoadSnapshot(SourceStamp source)
     {
-        if (string.IsNullOrWhiteSpace(source.X82SnapshotBase64) || source.Sha256.Length != 64 || !source.Sha256.All(Uri.IsHexDigit))
+        if (string.IsNullOrWhiteSpace(source.X82SnapshotBase64) || source.X82SnapshotBase64.Length > ((CatalogReaders.MaxBytes + 2) / 3) * 4
+            || source.Sha256.Length != 64 || !source.Sha256.All(Uri.IsHexDigit))
             throw new InvalidDataException("Der verifizierbare X82-Quellsnapshot fehlt. Importieren Sie das LV erneut.");
         byte[] bytes;
         try { bytes = Convert.FromBase64String(source.X82SnapshotBase64); }
@@ -400,7 +421,7 @@ public static partial class X82QuantityWriter
         return bytes;
     }
 
-    private static void VerifyCatalogSnapshot(SourceStamp source, IReadOnlyList<LvEntry> entries, byte[] bytes)
+    private static void VerifyCatalogSnapshot(SourceStamp source, IReadOnlyList<LvEntry> entries, byte[] bytes, bool verifyPrices)
     {
         var read = CatalogReaders.ReadX82(new MemoryStream(bytes, false), source.FileName);
         if (read.Entries.Count != entries.Count) throw new InvalidDataException("Das AVA-LV weicht vom importierten X82-Snapshot ab.");
@@ -409,7 +430,8 @@ public static partial class X82QuantityWriter
         {
             if (!imported.Remove(entry.Id, out var actual) || actual.BoqId != entry.BoqId || actual.Ordinal != entry.Ordinal
                 || !actual.NumberParts.SequenceEqual(entry.NumberParts, StringComparer.Ordinal)
-                || actual.Text != entry.Text || actual.Description != entry.Description || actual.Unit != entry.Unit)
+                || actual.Text != entry.Text || actual.Description != entry.Description || actual.Unit != entry.Unit
+                || (verifyPrices && actual.UnitPrice != entry.UnitPrice))
                 throw new InvalidDataException("Die AVA-LV-Position „" + entry.Ordinal + "“ weicht vom unveränderten X82-Quellsnapshot ab.");
         }
     }

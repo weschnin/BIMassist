@@ -61,34 +61,44 @@ internal static class FileViewerUiTests
     }
     internal static void ViewerButtonsShareFileToolbar()
     {
-        var constructor = typeof(AvaQuantityRunWindow).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
-        Program.Check(constructor.GetParameters().Any(parameter => parameter.Name == "openX31Viewer"), "Mengenermittlung must offer independent X31/X82 file-viewer actions.");
-        var x31 = 0; var x82 = 0; var modelCalls = 0;
+        var x31 = 0; var x82 = 0; var modelCalls = 0; var calculations = 0;
         var run = new AvaQuantityRun(1, Guid.NewGuid(), DateTimeOffset.UtcNow, "Test", "", "Test", "{}", []);
-        var values = constructor.GetParameters().Select(parameter => parameter.Name switch
-        {
-            "run" => (object)run, "groupingOptions" => Array.Empty<GroupingParameterOption>(),
-            "postSelection" => (Action<IReadOnlyList<string>, bool>)((_, _) => modelCalls++),
-            "postX31" or "postX82" => (Action)(() => modelCalls++),
-            "postGrouping" => (Action<GroupingParameterOption?>)(_ => { }), "postRecalculate" => (Action<bool>)(_ => modelCalls++),
-            "openX31Viewer" => (Action)(() => x31++), "openX82Viewer" => (Action)(() => x82++),
-            "openTemplate" => (Action)(() => modelCalls++),
-            _ => parameter.DefaultValue
-        }).ToArray();
-        var window = (AvaQuantityRunWindow)constructor.Invoke(values);
+        var window = new AvaQuantityRunWindow(null, [], (_, _) => modelCalls++, () => modelCalls++, () => modelCalls++,
+            _ => modelCalls++, visible => { if (visible) calculations++; }, settings: new() { VisibleOnly = true, Grouping = "OZ" },
+            postMissing: _ => modelCalls++, postExcel: _ => modelCalls++, postReadSelection: () => modelCalls++,
+            postSetComputed: (_, _, _) => modelCalls++, postUncomputedIsolation: () => modelCalls++,
+            openX31Viewer: () => x31++, openX82Viewer: () => x82++);
+        window.Width = window.MinWidth;
+        var owner = new Window { Width = window.MinWidth + 32, Height = 760, Content = window };
         try
         {
-            window.Width = window.MinWidth;
-            window.Show();
-            window.UpdateLayout();
+            owner.Show();
+            owner.UpdateLayout();
+            Program.Check(ReferenceEquals(Window.GetWindow(window), owner), "Mengenermittlung must attach directly to the real host, without a hidden window.");
             var buttons = Descendants<Button>(window).ToDictionary(button => button.Content.ToString()!);
             var layout = (Grid)window.Content;
-            var currentRun = typeof(AvaQuantityRunWindow).GetProperty("CurrentRun", BindingFlags.Instance | BindingFlags.NonPublic);
-            Program.Check(currentRun != null && ReferenceEquals(currentRun.GetValue(window), run), "Host viewer metadata must be sourced from the current run.");
+            var x31Button = buttons["X31-Format Viewer"]; var x82Button = buttons["X82-Format Viewer"];
+            var recalculate = buttons["Neu berechnen"];
+            var report = buttons["Ergebnisbericht speichern …"];
+            Program.Check(window.CurrentRun == null && window.CaptureTable().Rows.Count == 0
+                && window.CaptureSettings() is { VisibleOnly: true, Grouping: "OZ" }, "No saved run must leave the table empty without overwriting existing preferences.");
+            Program.Check(!buttons.ContainsKey("AVA-Vorlage öffnen") && !report.IsEnabled
+                && buttons.Values.Where(button => button != x31Button && button != x82Button && button != recalculate)
+                    .All(button => !button.IsEnabled), "Run-dependent actions must be disabled until a real run, and obsolete template navigation must be absent.");
+            Program.Check(x31Button.IsEnabled && x82Button.IsEnabled && recalculate.IsEnabled,
+                "Both file viewers and recalculation must be available before the first run.");
+            recalculate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            x31Button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            x82Button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Program.Check(calculations == 1 && x31 == 1 && x82 == 1 && modelCalls == 0,
+                "Empty pane must honor recalculation scope and open viewers without posting a model/export action.");
+            window.SetRun(run);
+            Program.Check(ReferenceEquals(window.CurrentRun, run) && window.CaptureSettings().Grouping == "OZ"
+                && buttons["Fehlende Elemente selektieren"].IsEnabled && buttons["X31 Mengen exportieren"].IsEnabled,
+                "The first real run must restore the saved grouping and enable applicable model/export actions.");
             var replacement = run with { RunId = Guid.NewGuid(), TemplateJson = "new snapshot" };
             window.SetRun(replacement);
-            Program.Check(ReferenceEquals(currentRun!.GetValue(window), replacement), "SetRun must refresh the snapshot offered to file viewers.");
-            var x31Button = buttons["X31-Format Viewer"]; var x82Button = buttons["X82-Format Viewer"];
+            Program.Check(ReferenceEquals(window.CurrentRun, replacement), "SetRun must refresh the snapshot offered to file viewers.");
             Program.Check(x31Button.IsEnabled && x82Button.IsEnabled && Descendants<DataGrid>(window).Single().SelectedItems.Count == 0, "File viewers must be available without selected rows, even on an empty run.");
             var modelRow = buttons["Zeilen in Revit selektieren"].Parent;
             var fileRow = buttons["X31 Mengen exportieren"].Parent;
@@ -99,17 +109,17 @@ internal static class FileViewerUiTests
                 && new[] { "X31-Format Viewer", "X82-Format Viewer", "X82 LV exportieren", "Excel exportieren" }
                     .All(label => ReferenceEquals(buttons[label].Parent, fileRow)),
                 "Model actions must live on the first toolbar row, with the file viewers by the exports on the second.");
-            var templateButton = buttons["AVA-Vorlage öffnen"];
             var clear = buttons["Filter zurücksetzen"];
             var reset = buttons["Isolierung aufheben"];
-            Program.Check(templateButton.Parent is StackPanel options
+            Program.Check(clear.Parent is StackPanel options
                 && options.Children.OfType<CheckBox>().SingleOrDefault() is { Content: "Nur sichtbare Elemente" } scope
-                && options.Children.Cast<UIElement>().Skip(options.Children.IndexOf(scope) + 1).SequenceEqual([templateButton, clear, reset]),
-                "Template navigation and both reset actions belong immediately beside the scope checkbox.");
+                && options.Children.Cast<UIElement>().Skip(options.Children.IndexOf(scope) + 1).SequenceEqual([clear, reset, report]),
+                "Both reset actions stay beside the scope checkbox, before the independent attempt report.");
             Program.Check(!reset.IsEnabled, "Without a Revit isolation-reset callback, the heading action must be disabled.");
-            Program.Check(buttons.Values.Where(button => button != templateButton && button != clear && button != reset)
+            Program.Check(!report.IsEnabled, "Viewing quantity files must not create a recalculation report.");
+            Program.Check(buttons.Values.Where(button => button != clear && button != reset && button != report)
                 .All(button => ReferenceEquals(button.Parent, modelRow) || ReferenceEquals(button.Parent, fileRow)),
-                "Every action other than heading navigation and resets must be in one of the two toolbar rows.");
+                "Actions below the heading must be in one of the two toolbar rows.");
             foreach (var group in buttons.Values.GroupBy(button => button.Parent))
             {
                 Program.Check(group.Select(button => button.TranslatePoint(new Point(0, 0), layout).Y).Distinct().Count() == 1,
@@ -123,10 +133,14 @@ internal static class FileViewerUiTests
             }
             x31Button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             x82Button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Program.Check(x31 == 1 && x82 == 1 && modelCalls == 0, "File viewing must not reuse model actions or export callbacks.");
+            Program.Check(x31 == 2 && x82 == 2 && modelCalls == 0, "File viewing must not reuse model actions or export callbacks.");
+            window.SetRun(null);
+            Program.Check(window.CurrentRun == null && window.CaptureTable().Rows.Count == 0
+                && !buttons["X31 Mengen exportieren"].IsEnabled && recalculate.IsEnabled,
+                "Clearing the saved run must remove stale exportable data without disabling recalculation.");
         }
-        finally { window.Close(); }
-        Console.WriteLine("PASS STA Mengenermittlung two single-line toolbars at minimum width, viewers independent of model and exports");
+        finally { window.ClosePresentation(); owner.Close(); }
+        Console.WriteLine("PASS STA embedded Mengenermittlung at minimum width; recalculation and viewers work before the first run");
     }
     internal static void OwnedSessionsSurviveCancelAndFailure()
     {

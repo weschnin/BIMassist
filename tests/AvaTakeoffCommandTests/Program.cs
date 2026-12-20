@@ -9,13 +9,14 @@ while (root != null && !File.Exists(Path.Combine(root, "App.cs"))) root = Direct
 if (root == null) throw new Exception("Repository not found");
 void Check(bool yes, string message) { if (!yes) throw new Exception(message); }
 var app = File.ReadAllText(Path.Combine(root, "App.cs"));
-var ava = app.IndexOf("new PulldownButtonData(\"AVA\"", StringComparison.Ordinal);
+var ava = app.IndexOf("new PushButtonData(\"AVA\", \"LV/AVA\"", StringComparison.Ordinal);
 var info = app.IndexOf("new PushButtonData(\"BIMassist Info\"", StringComparison.Ordinal);
-Check(ava >= 0 && info > ava && app[ava..info].Contains("BIMassist.Commands.AvaQuantityTakeoffCommand")
+Check(ava >= 0 && info > ava && app[ava..info].Contains("BIMassist.Commands.AvaTemplateCommand")
+    && !app[ava..info].Contains("BIMassist.Commands.AvaQuantityTakeoffCommand")
     && !app[ava..info].Contains("BIMassist.Commands.BgkTransferFromReferenceCommand")
     && !app[ava..info].Contains("BIMassist.Commands.AvaLvViewerCommand")
     && !app.Contains("BIMassist.Commands.BGKManagerCommandStartup")
-    && !app.Contains("new PulldownButtonData(\"BGK\"", StringComparison.Ordinal), "AVA functions are not grouped under AVA or the obsolete BGK group remains");
+    && !app.Contains("new PulldownButtonData(\"BGK\"", StringComparison.Ordinal), "The direct LV/AVA workspace action must replace the old group and takeoff entry");
 var source = File.ReadAllText(Path.Combine(root, "Commands", "AvaQuantityTakeoffCommand.cs"));
 Check(!source.Contains("AvaGroupingDialog") && !source.Contains("AvaTakeoffOptionsWindow"),
     "The ribbon command must not open a separate grouping or scope dialog.");

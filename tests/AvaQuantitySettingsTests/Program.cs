@@ -30,8 +30,10 @@ internal static class Program
         Test("switching active project still saves only the bound project", SwitchedProject);
         Test("invalid UI state preserves earlier pending snapshot", InvalidQueue);
         Test("state queued during Pending transaction drains after recovery", QueueDuringPending);
+        Test("A to B to A reuses the draining writer and initializes from the latest accepted A settings", ReattachDrainingProject);
         Test("invalid entity is rejected instead of creating replacement history", InvalidEntity);
         Test("closed report sink cannot break save and event cleanup", ThrowingReportSink);
+        Test("shutdown stops open and closed draining sessions without touching the model or disposing unresolved transactions", ShutdownSessions);
         Console.WriteLine($"{passed} passed; {failed} failed");
         Environment.ExitCode = failed == 0 ? 0 : 1;
     }
@@ -244,6 +246,37 @@ internal static class Program
         session.Close(); session.Close(); Check(signal.Disposed, "Idle close retained event");
         Equal(0, document.TransactionStarts); document.App.Idle();
     }
+    private static void ShutdownSessions()
+    {
+        var old = new Document(); var (closed, scheduled, reports) = Open(old);
+        closed.Queue(State("old project edit")); closed.Close();
+        var current = new Document(); var (open, busy, _) = Open(current);
+        ExternalEvent.NextRaise = ExternalEventRequest.Denied; open.Queue(State("current project edit"));
+        var saving = new Document { CommitResult = TransactionStatus.Pending };
+        var (draining, pending, pendingReports) = Open(saving);
+        draining.Queue(State("pending")); pending.Fire(new UIApplication(saving.App));
+        draining.Queue(State("queued behind Pending")); draining.Close();
+        var transaction = saving.LastTransaction!;
+
+        var shutdown = typeof(AvaQuantityViewSettingsSession).GetMethod("ShutdownAll", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        var reportCount = reports.Count + pendingReports.Count;
+        Api.Run(() =>
+        {
+            Api.DisallowTransactions = true;
+            try { shutdown?.Invoke(null, null); shutdown?.Invoke(null, null); }
+            finally { Api.DisallowTransactions = false; }
+        });
+        Check(scheduled.Disposed && busy.Disposed && pending.Disposed, "Shutdown must release every settings ExternalEvent, even when no session is visibly open.");
+        Equal(0, old.App.IdlingSubscribers + current.App.IdlingSubscribers + saving.App.IdlingSubscribers);
+        Equal(0, Api.ForbiddenTransactionCalls);
+        Check(!transaction.Disposed && transaction.Status == TransactionStatus.Pending, "Shutdown disposed or changed an unresolved transaction.");
+        old.App.Idle(); current.App.Idle(); saving.App.Idle();
+        closed.Execute(new UIApplication(old.App)); open.Execute(new UIApplication(current.App)); draining.Execute(new UIApplication(saving.App));
+        Equal(0, old.TransactionStarts + current.TransactionStarts);
+        Equal(1, saving.TransactionStarts);
+        Equal(1, scheduled.RaiseCount); Equal(1, busy.RaiseCount); Equal(1, pending.RaiseCount);
+        Equal(reportCount, reports.Count + pendingReports.Count);
+    }
     private static void SwitchedProject()
     {
         var bound = new Document(); var active = new Document(); Save(active, State("other"));
@@ -274,6 +307,43 @@ internal static class Program
         signal.Fire(new UIApplication(document.App));
         Equal("latest", Load(document)!.Grouping); Equal(2, document.TransactionStarts); Equal(1, document.Stores.Count);
         Check(signal.Disposed, "Pending follow-up event was not released");
+    }
+    private static void ReattachDrainingProject()
+    {
+        var a = new Document(); var b = new Document();
+        Save(a, State("A saved")); Save(b, State("B saved"));
+        var (oldA, firstSignal, _) = Open(a);
+        a.CommitResult = TransactionStatus.Pending;
+        oldA.Queue(State("A saving")); firstSignal.Fire(new UIApplication(a.App));
+        var firstWrite = a.LastTransaction!;
+        oldA.Queue(State("A latest accepted")); oldA.Close();
+        var (sessionB, signalB, _) = Open(b);
+        sessionB.Queue(State("B changed")); sessionB.Close(); signalB.Fire(new UIApplication(b.App));
+
+        AvaQuantityViewSettingsSession? newA = null;
+        AvaQuantityViewSettings? initial = null;
+        Api.Run(() =>
+        {
+            var attach = typeof(AvaQuantityViewSettingsSession).GetMethod("Attach", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            if (attach == null)
+            {
+                initial = AvaQuantityViewSettingsStorage.Load(a);
+                newA = new(a, _ => { });
+                return;
+            }
+            object?[] args = [a, (Action<string>)(_ => { }), null];
+            newA = (AvaQuantityViewSettingsSession)attach.Invoke(null, args)!;
+            initial = (AvaQuantityViewSettings?)args[2];
+        });
+        Equal("A latest accepted", initial!.Grouping);
+        Check(ReferenceEquals(oldA, newA), "A reopened with an independent settings writer");
+        newA!.Queue(State("A newest")); newA.Close();
+        Check(!firstWrite.Disposed && firstSignal.RaiseCount == 1, "A posted a second write before the first finished");
+        Api.Run(() => firstWrite.CompletePending(TransactionStatus.Committed));
+        a.App.Idle(); a.CommitResult = TransactionStatus.Committed;
+        firstSignal.Fire(new UIApplication(a.App)); a.App.Idle();
+        Equal("A newest", Load(a)!.Grouping); Equal("B changed", Load(b)!.Grouping);
+        Check(firstWrite.Disposed && firstSignal.Disposed, "Retired writer did not finish and detach");
     }
     private static void InvalidEntity()
     {

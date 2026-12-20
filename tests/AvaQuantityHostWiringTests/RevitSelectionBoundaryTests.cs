@@ -14,13 +14,16 @@ internal static class RevitSelectionBoundaryTests
         var exports = handler.Members.OfType<MethodDeclarationSyntax>().Where(method => method.Identifier.ValueText is
             "ExportMeasuredX31" or "ExportMeasuredX82" or "ExportConfiguredExcel" or "CreateExportPicker"
             or "EnsureGaebExtension" or "SourceLv" or "ProtectedExportPaths" or "ChooseExportDestination").ToArray();
-        var shell = handler.RemoveNodes(exports, SyntaxRemoveOptions.KeepNoTrivia)!.ToFullString();
+        var exportContext = handler.Members.OfType<PropertyDeclarationSyntax>()
+            .Where(property => property.Identifier.ValueText == "CaptureEditorExportSource");
+        var shell = handler.RemoveNodes(exports.Cast<SyntaxNode>().Concat(exportContext), SyntaxRemoveOptions.KeepNoTrivia)!.ToFullString();
         var probe = """
             using System;
             using System.Collections.Generic;
             using System.Linq;
             using System.Globalization;
             using System.IO;
+            using System.Reflection;
             using BIMassist.Ava.Core;
             using BIMassist.Ava.Revit;
             """ + TestDoubles + "\n" + shell.Insert(shell.LastIndexOf('}'), """
@@ -37,13 +40,17 @@ internal static class RevitSelectionBoundaryTests
                     var app = new UIApplication(ui);
                     var window = new AvaQuantityRunWindow();
                     var handler = new X31ReviewExternalEventHandler(document, new HashSet<long>());
+                    AvaQuantityTakeoffCommand.Calls = 0;
+                    AvaQuantityTakeoffCommand.ReceivedTemplate = null;
+                    var draft = new AvaTakeoffTemplateSnapshot("working JSON", "working.json", true);
                     var computed = action.StartsWith("computed-", StringComparison.Ordinal);
                     var run = new AvaQuantityRun(1, Guid.NewGuid(), DateTimeOffset.UtcNow, "", "", "", "{}", []);
                     if (computed)
                     {
                         run = run with { Records = new[] { "42", "9007199254740993" }.Select(id =>
                             new AvaQuantityRecord(Guid.NewGuid(), "", "a", "01", "X", "St", id, "", "", "", "", "", "", 1)).ToArray() };
-                        AvaComputedElementStorage.Reset();
+                        AvaComputedElementStorage.Reset(action != "computed-last-marker");
+                        window.DisplayedComputedIds = AvaComputedElementStorage.Load(document);
                     }
                     else if (action.StartsWith("uncomputed", StringComparison.Ordinal) || action.StartsWith("missing-", StringComparison.Ordinal))
                     {
@@ -52,8 +59,10 @@ internal static class RevitSelectionBoundaryTests
                             new AvaQuantityRecord(Guid.NewGuid(), "", "a", "01", "X", "St", id, "", "", "", "", "", "", 1)).ToArray() };
                         AvaComputedElementStorage.Reset();
                     }
-                    handler.UpdateRun(run);
-                    handler.RunWindow = window;
+                    handler.UpdateRun(action == "statistics-snapshot" ? null : run);
+                    AvaQuantityTakeoffCommand.UpdatedRun = run with { RunId = Guid.NewGuid() };
+                    if (action != "legacy-select") handler.RunWindow = window;
+                    else handler.Window = new X31ReviewWindow();
                     var pending = action.StartsWith("uncomputed-pending", StringComparison.Ordinal) || action.StartsWith("computed-pending", StringComparison.Ordinal);
                     var pendingReset = action.StartsWith("reset-pending", StringComparison.Ordinal);
                     Transaction.DeferCommit = pending || pendingReset;
@@ -84,7 +93,9 @@ internal static class RevitSelectionBoundaryTests
                     else if (action.StartsWith("statistics-", StringComparison.Ordinal))
                     {
                         AvaQuantityTakeoffCommand.ZeroRows = action == "statistics-empty";
-                        handler.SetRecalculateRequest(false);
+                        if (action == "statistics-snapshot") handler.SetRecalculateRequest(true, draft);
+                        else handler.SetRecalculateRequest(false);
+                        if (AvaQuantityTakeoffCommand.Calls != 0) throw new Exception("Recalculation must wait for Execute.");
                     }
                     else if (action.StartsWith("reset", StringComparison.Ordinal))
                     {
@@ -96,21 +107,68 @@ internal static class RevitSelectionBoundaryTests
                     }
                     else if (computed)
                     {
-                        var request = handler.GetType().GetMethod("SetComputedRequest", [typeof(IEnumerable<string>), typeof(bool)]);
-                        if (request == null) throw new Exception("A computed-status request must specify mark or unmark.");
                         string[] ids = action == "computed-mark" ? ["9007199254740993", "9007199254740993"]
-                            : action == "computed-outside-run" ? ["42", "99"] : ["42"];
-                        request.Invoke(handler, [ids, action == "computed-mark"]);
+                            : action == "computed-outside-run" ? ["42", "99"]
+                            : action is "computed-marker-only-undo" or "computed-bulk-mark" or "computed-bulk-unmark"
+                                ? ["42", "9007199254740993"] : ["42"];
+                        if (action is "computed-marker-only-undo" or "computed-bulk-mark" or "computed-bulk-unmark")
+                            AvaComputedElementStorage.Replace([99, 9007199254740993L]); // Undo without changing the saved run.
+                        if (action == "computed-unrelated-marker-change")
+                            AvaComputedElementStorage.Replace([42, 77]);
+                        handler.SetComputedRequest(ids, action is "computed-mark" or "computed-noop" or "computed-bulk-mark",
+                            fromCheckbox: action is not ("computed-bulk-mark" or "computed-bulk-unmark" or "computed-noop"));
                         if (action == "computed-stale-run") handler.UpdateRun(run with { RunId = Guid.NewGuid() });
-                        if (action == "computed-last-marker") AvaComputedElementStorage.Reset(false);
                         if (action == "computed-storage-error") Transaction.RejectStorageWrite = true;
+                        if (action == "computed-unreadable-store") AvaComputedElementStorage.FailReads = true;
                     }
+                    else if (action is "refresh-x31" or "undo-x31") handler.SetX31Request();
+                    else if (action == "undo-xlsx") handler.SetExcelRequest(new AvaQuantityTable([], []));
+                    else if (action == "undo-independent-read") handler.SetReadSelectionRequest();
+                    else if (action == "undo-independent-reset") handler.SetResetIsolationRequest();
+                    else if (action == "undo-independent-recalculate") handler.SetRecalculateRequest(true, draft);
+                    else if (action == "refresh-x82") handler.SetX82Request();
+                    else if (action == "refresh-xlsx") handler.SetExcelRequest(new AvaQuantityTable([], []));
+                    else if (action == "refresh-missing") handler.SetMissingRequest(true);
+                    else if (action == "refresh-uncomputed") handler.SetUncomputedIsolationRequest();
+                    else if (action == "refresh-reset") handler.SetResetIsolationRequest();
+                    else if (action == "refresh-read") handler.SetReadSelectionRequest();
+                    else if (action == "refresh-recalculate") handler.SetRecalculateRequest(true, draft);
                     else handler.SetRequest(new X31SelectionPlan(["42"], false), action == "isolate");
+                    if (action.StartsWith("refresh-", StringComparison.Ordinal)
+                        && handler.UpdateRun(run with { TemplateJson = "changed content under same identity" }))
+                        window.ShowStatus(X31ReviewExternalEventHandler.StaleRunAction);
+                    if (action == "equivalent-refresh") handler.UpdateRun(run with { Records = run.Records.ToList() });
                     if (closed) { handler.RunWindow = null; handler.CancelRequest(); }
-                    AvaQuantityRunWindowHost.IsShuttingDown = shuttingDown;
+                    AvaTemplateWindowHost.IsShuttingDown = shuttingDown;
                     app.InCallback = true;
+                    AvaQuantityRunStorage.Read = () =>
+                    {
+                        if (!app.InCallback) throw new Exception("Stored run read outside Execute");
+                        if (action == "undo-unreadable" || action == "legacy-select" || action.StartsWith("undo-independent", StringComparison.Ordinal))
+                            throw new InvalidDataException("Stored run unreadable");
+                        return action.StartsWith("undo-", StringComparison.Ordinal) || action == "computed-archived-run"
+                            ? run with { TemplateJson = "different stored snapshot after Undo" } : run;
+                    };
                     handler.Execute(app);
                     handler.Execute(app); // Consumed or cancelled requests may not run a second time.
+                    if (action == "computed-unreadable-store")
+                    {
+                        if (AvaComputedElementStorage.Writes != 0 || Transaction.Disposals != 0 || window.Marked.Length != 0
+                            || !window.Status.Contains("Marker schema prevents reading", StringComparison.Ordinal))
+                            throw new Exception("A failed marker read must not open a write transaction or publish new checkbox values.");
+                        AvaComputedElementStorage.FailReads = false;
+                    }
+                    else if (action == "computed-marker-only-undo")
+                    {
+                        if (AvaComputedElementStorage.Writes != 0 || Transaction.Disposals != 0
+                            || !AvaComputedElementStorage.Load(document).SetEquals([99, 9007199254740993L]))
+                            throw new Exception("Marker-only Undo in the SAME run: the first stale checkbox click must not overwrite the restored markers.");
+                        if (!window.DisplayedComputedIds.SetEquals([99, 9007199254740993L])
+                            || !window.Status.Contains("erneut", StringComparison.Ordinal))
+                            throw new Exception("The stale click must refresh the checkboxes and tell the user to retry.");
+                        handler.SetComputedRequest(["42", "9007199254740993"], !window.DisplayedComputedIds.Contains(42), fromCheckbox: true);
+                        handler.Execute(app);
+                    }
                     if (action == "missing-select-pending")
                     {
                         app.RaiseIdling();
@@ -147,6 +205,16 @@ internal static class RevitSelectionBoundaryTests
                         if (action == "uncomputed-pending-project")
                             app.Current = new UIDocument(new Document(2), new View { Id = view.Id }, otherSelection);
                         if (action == "uncomputed-pending-selection-error") selection.RejectWrite = true;
+                        if (action == "uncomputed-pending-closed") handler.RunWindow = null;
+                        if (action == "uncomputed-pending-shutdown")
+                        {
+                            handler.RunWindow = null; // previously retired pane, no current host
+                            AvaTemplateWindowHost.IsShuttingDown = true;
+                            handler.GetType().Assembly.GetType("BIMassist.Ava.Revit.AvaIdlingSubscription")
+                                ?.GetMethod("ShutdownAll", BindingFlags.NonPublic | BindingFlags.Static)?.Invoke(null, null);
+                            if (app.IdlingSubscriberCount != 0 || Transaction.Disposals != 0 || Transaction.Rollbacks != 0)
+                                throw new Exception("Shutdown must detach the retired isolation callback without touching its Pending transaction.");
+                        }
                         Transaction.CompleteCommit(action == "uncomputed-pending-rollback"
                             ? TransactionStatus.RolledBack : TransactionStatus.Committed);
                         app.RaiseIdling();
@@ -160,7 +228,9 @@ internal static class RevitSelectionBoundaryTests
                     return new object[] { selection.Reads, selection.Writes, selection.Ids.Select(id => id.Value).ToArray(),
                         view.Resets, view.Isolations, Transaction.Commits, window.Marked, window.Status, ui.ViewReads,
                         view.TemporaryActive, Transaction.Rollbacks, Transaction.Disposals,
-                        computed ? AvaComputedElementStorage.Load(document).Order().ToArray() : Array.Empty<long>() };
+                        computed ? AvaComputedElementStorage.Load(document).Order().ToArray() : Array.Empty<long>(), window.Attempt,
+                        window.PresentationSteps.ToArray(), AvaQuantityTakeoffCommand.Calls,
+                        ReferenceEquals(AvaQuantityTakeoffCommand.ReceivedTemplate, draft), AvaQuantityTakeoffCommand.ReceivedTemplate == null };
                 }
             """);
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
@@ -169,7 +239,9 @@ internal static class RevitSelectionBoundaryTests
             "Ava/Core/X31ReviewReader.cs", "Ava/Core/AvaComputedElementIds.cs", "Ava/Revit/X31ReviewTransactionRecovery.cs" };
         var trees = paths.Select(path => CSharpSyntaxTree.ParseText(File.ReadAllText(Path.Combine(root, path))))
             .Prepend(CSharpSyntaxTree.ParseText("global using System; global using System.Linq; global using System.Collections.Generic;"))
-            .Append(CSharpSyntaxTree.ParseText(probe));
+            .Append(CSharpSyntaxTree.ParseText(probe))
+            .Append(CSharpSyntaxTree.ParseText(File.ReadAllText(Path.Combine(root, "Ava/Revit/AvaIdlingSubscription.cs"))
+                .Replace("using Autodesk.Revit.UI;", "").Replace("using Autodesk.Revit.UI.Events;", "")));
         var compilation = CSharpCompilation.Create("RevitSelectionBoundaryProbe", trees, references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
         using var buffer = new MemoryStream();
@@ -189,6 +261,24 @@ internal static class RevitSelectionBoundaryTests
         }
         static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
         var failed = new List<string>();
+        foreach (var action in new[] { "refresh-select", "refresh-missing", "refresh-uncomputed", "refresh-x31", "refresh-x82", "refresh-xlsx" })
+        {
+            var stale = Exercise(action);
+            Check((int)stale[1] == 0 && (int)stale[5] == 0 && ((string)stale[7]).Contains("Bitte erneut versuchen", StringComparison.Ordinal),
+                $"{action}: A changed snapshot with the same run ID must cancel the old action and ask for retry. Status: {stale[7]}");
+        }
+        foreach (var action in new[] { "undo-select", "undo-x31", "undo-xlsx", "undo-unreadable" })
+        {
+            var stale = Exercise(action);
+            Check((int)stale[1] == 0 && (int)stale[5] == 0 && ((string)stale[7]).Contains("erneut", StringComparison.OrdinalIgnoreCase),
+                $"{action}: Undo or an unreadable stored run must prevent a stale action without reopening the ribbon. Status: {stale[7]}");
+        }
+        Check((int)Exercise("undo-independent-read")[0] == 1 && (int)Exercise("undo-independent-reset")[3] == 1
+            && (int)Exercise("undo-independent-recalculate")[15] == 1 && (int)Exercise("legacy-select")[1] >= 1,
+            "Current selection, reset, recalculation and legacy file review must not depend on stored-run access.");
+        Check((int)Exercise("equivalent-refresh")[1] == 1, "A content-identical reload must preserve the staged selection.");
+        Check((int)Exercise("refresh-reset")[3] == 1 && (int)Exercise("refresh-read")[0] == 1 && (int)Exercise("refresh-recalculate")[15] == 1,
+            "A new run must not cancel independent reset, current Revit selection read, or explicit draft recalculation.");
         try
         {
             var select = Exercise("select");
@@ -207,7 +297,7 @@ internal static class RevitSelectionBoundaryTests
                          Exercise("read", sourceValid: false), Exercise("read", activeValid: false), Exercise("read", shutdown: true) })
                 Check((int)rejected[0] == 0 && (int)rejected[1] == 0 && ((long[])rejected[6]).Length == 0,
                     "A mismatched, invalid, closed or shutting-down project/window must not read or deliver IDs.");
-            Check(host.Contains("postReadSelection: () => Post(handler.SetReadSelectionRequest)", StringComparison.Ordinal)
+            Check(host.Contains("postReadSelection: () => Post(h => h.SetReadSelectionRequest())", StringComparison.Ordinal)
                 && host.Contains("externalEvent.Raise()", StringComparison.Ordinal), "The modeless button must post through the registered ExternalEvent.");
         }
         catch (Exception ex) { failed.Add(ex.Message); }
@@ -250,15 +340,29 @@ internal static class RevitSelectionBoundaryTests
                 && ((string)completedReset[7]).Contains(rollback ? "nicht aufgehoben" : "ist ausgeschaltet", StringComparison.Ordinal),
                 "A standalone reset must report only the confirmed terminal result and preserve selection.");
         }
-        Check(host.Contains("postResetIsolation: () => Post(handler.SetResetIsolationRequest)", StringComparison.Ordinal),
+        Check(host.Contains("postResetIsolation: () => Post(h => h.SetResetIsolationRequest())", StringComparison.Ordinal),
             "Standalone reset must run through the modeless ExternalEvent.");
         foreach (var action in new[] { "statistics-measured", "statistics-empty" })
         {
             var report = Exercise(action);
-            Check(((string)report[7]).Contains("BGK-Statistik: 2 ohne Kennzeichnung, 1 ohne Zuordnung.", StringComparison.Ordinal)
-                && !((string)report[7]).Contains("abgebrochen", StringComparison.Ordinal),
-                "Informational BGK counts must remain visible after recalculation, including zero-row outcomes.");
+            var attempt = (string)report[13];
+            Check(attempt.Contains("BGK-Statistik: 2 ohne Kennzeichnung, 1 ohne Zuordnung.", StringComparison.Ordinal)
+                && !attempt.Contains("abgebrochen", StringComparison.Ordinal),
+                "Informational BGK counts must reach the independently savable attempt, including zero-row outcomes.");
+            Check((int)report[15] == 1 && (bool)report[17]
+                && ((string[])report[14]).SequenceEqual(action == "statistics-empty" ? ["attempt"] : ["run", "attempt"]),
+                "A default recalculation must execute once without a snapshot and install the report separately from any saved run refresh.");
         }
+        var fromDraft = Exercise("statistics-snapshot");
+        Check((int)fromDraft[15] == 1 && (bool)fromDraft[16] && ((string[])fromDraft[14]).SequenceEqual(["run", "attempt"]),
+            "A first calculation must deliver the exact queued working template snapshot before publishing its run and attempt.");
+        var rejectedRecalculate = Exercise("statistics-measured", same: false);
+        Check((int)rejectedRecalculate[15] == 0 && ((string[])rejectedRecalculate[14]).SequenceEqual(["attempt"])
+            && ((string)rejectedRecalculate[13]).Contains("nicht gestartet", StringComparison.Ordinal),
+            "A document preflight rejection must leave a savable attempt without executing takeoff.");
+        foreach (var abandoned in new[] { Exercise("statistics-snapshot", closed: true), Exercise("statistics-snapshot", shutdown: true) })
+            Check((int)abandoned[15] == 0 && ((string[])abandoned[14]).Length == 0,
+                "Queued recalculation must not run or publish a report after the pane closes or the workspace shuts down.");
         var pendingCommit = Exercise("uncomputed-pending");
         Check((int)pendingCommit[1] == 1 && ((long[])pendingCommit[2]).SequenceEqual([9007199254740993L]),
             "Confirmed Pending uncomputed isolation must select its original 64-bit complement exactly once.");
@@ -294,7 +398,9 @@ internal static class RevitSelectionBoundaryTests
             "An unreadable rollback status must retain the transaction and report uncertainty, not dispose or report a preserved view as confirmed.");
         foreach (var (action, expected) in new (string, long[])[]
         {
-            ("computed-mark", [42, 99, 9007199254740993L]), ("computed-unmark", [99]), ("computed-pending", [99]), ("computed-last-marker", [])
+            ("computed-mark", [42, 99, 9007199254740993L]), ("computed-unmark", [99]), ("computed-pending", [99]), ("computed-last-marker", []),
+            ("computed-marker-only-undo", [42, 99, 9007199254740993L]), ("computed-unrelated-marker-change", [77]),
+            ("computed-bulk-mark", [42, 99, 9007199254740993L]), ("computed-bulk-unmark", [99])
         })
         {
             var result = Exercise(action);
@@ -303,25 +409,35 @@ internal static class RevitSelectionBoundaryTests
                 action + ": Update exactly the requested run's 64-bit IDs, preserve other IDs and show the confirmed project state without changing the model selection or view.");
         }
         foreach (var rejected in new[] { Exercise("computed-outside-run"), Exercise("computed-stale-run"),
-                     Exercise("computed-unmark", same: false), Exercise("computed-unmark", closed: true), Exercise("computed-pending-rollback") })
+                     Exercise("computed-archived-run"), Exercise("computed-unmark", same: false), Exercise("computed-unmark", closed: true),
+                     Exercise("computed-pending-rollback"), Exercise("computed-unreadable-store") })
             Check(((long[])rejected[12]).SequenceEqual([42L, 99L]) && ((long[])rejected[6]).Length == 0,
                 "A stale, invalid, closed, switched or rolled-back computed edit must not change stored or displayed status.");
         var storageError = Exercise("computed-storage-error");
         Check((int)storageError[5] == 0 && (int)storageError[10] == 1 && ((long[])storageError[12]).SequenceEqual([42L, 99L])
             && ((string)storageError[7]).Contains("Berechnungsstatus", StringComparison.Ordinal),
             "A rejected status write must roll back and report an error about the status, not an isolation error.");
-        Check(host.Contains("postSetComputed: (ids, isComputed) => Post(() => handler.SetComputedRequest(ids, isComputed))", StringComparison.Ordinal),
-            "Mark and unmark must reach the same document-checked ExternalEvent.");
-        var hostBody = host[(host.IndexOf("public static void Show(", StringComparison.Ordinal))..];
-        var reuseBranch = hostBody[..hostBody.IndexOf("currentWindow?.Close()", StringComparison.Ordinal)];
-        Check(reuseBranch.Contains("AvaComputedElementStorage.Load(document)", StringComparison.Ordinal)
-            && reuseBranch.Contains("SetComputedElementIds", StringComparison.Ordinal),
-            "Reopening the current-project ribbon action must refresh saved computed IDs in the still-open table.");
+        var noOp = Exercise("computed-noop");
+        Check((int)noOp[5] == 0 && (int)noOp[11] == 0 && ((long[])noOp[12]).SequenceEqual([42L, 99L]),
+            "An already satisfied marking request must not open a transaction or write a new Undo entry.");
+
+
         if (failed.Count > 0) throw new Exception(string.Join("\n", failed));
-        Console.WriteLine("PASS actual selection/isolation handler with API doubles: requests, originating project, 64-bit snapshots, no view changes on selection, checked isolate");
+        var closedWhilePending = Exercise("uncomputed-pending-closed");
+        Check((int)closedWhilePending[1] == 0 && (int)closedWhilePending[11] == 1,
+            "A retired pane must allow normal transaction recovery without applying deferred selection.");
+        var pendingAtShutdown = Exercise("uncomputed-pending-shutdown");
+        Check((int)pendingAtShutdown[1] == 0 && (int)pendingAtShutdown[11] == 0,
+            "After shutdown no late selection, status or transaction disposal may run.");
+        Console.WriteLine("PASS actual Revit handler with API doubles: run and marker-only Undo, explicit bulk markers, failed reads, selection, isolation and shutdown");
     }
 
     private const string TestDoubles = """
+        namespace Autodesk.Revit.Exceptions
+        {
+            class ApplicationException(string message) : System.Exception(message);
+            class ArgumentException(string message) : ApplicationException(message);
+        }
         interface IExternalEventHandler { }
         sealed record ElementId(long Value);
         class Element { }
@@ -342,6 +458,7 @@ internal static class RevitSelectionBoundaryTests
             public bool InCallback { get => ui.Selection.InCallback; set => ui.Selection.InCallback = value; }
             public UIDocument ActiveUIDocument => InCallback ? Current : throw new Exception("Outside callback");
             public event EventHandler<IdlingEventArgs>? Idling;
+            public int IdlingSubscriberCount => Idling?.GetInvocationList().Length ?? 0;
             public void RaiseIdling()
             {
                 Current.Selection.InCallback = true;
@@ -412,14 +529,24 @@ internal static class RevitSelectionBoundaryTests
                     : v.AddUncomputed ? [42, 44, v.UncomputedId] : [42, 44])
                     .Where(id => !ids.Contains(id)).Select(id => new ElementId(id)).ToArray();
         }
+        static class AvaQuantityRunStorage
+        {
+            public static Func<AvaQuantityRun?> Read = null!;
+            public static AvaQuantityRun? Load(Document document) => Read();
+        }
         static class AvaComputedElementStorage
         {
             private static readonly HashSet<long> Ids = [42];
-            public static void Reset(bool includeOther = true) { Ids.Clear(); Ids.Add(42); if (includeOther) Ids.Add(99); }
-            public static IReadOnlySet<long> Load(Document d) => Ids.ToHashSet();
+            public static bool FailReads;
+            public static int Writes;
+            public static void Reset(bool includeOther = true) { Replace(includeOther ? [42, 99] : [42]); FailReads = false; Writes = 0; }
+            public static void Replace(IEnumerable<long> ids) { Ids.Clear(); Ids.UnionWith(ids); }
+            public static IReadOnlySet<long> Load(Document d) => FailReads
+                ? throw new Autodesk.Revit.Exceptions.ArgumentException("Marker schema prevents reading") : Ids.ToHashSet();
             public static void Save(Document d, IEnumerable<long> ids)
             {
                 if (!Transaction.Open) throw new Exception("Missing checked transaction");
+                Writes++;
                 var previous = Ids.ToArray();
                 Transaction.Restore = () => { Ids.Clear(); Ids.UnionWith(previous); };
                 Ids.Clear(); Ids.UnionWith(ids);
@@ -480,21 +607,40 @@ internal static class RevitSelectionBoundaryTests
         {
             public bool IsVisible => true;
             public long[] Marked = [];
+            public IReadOnlySet<long> DisplayedComputedIds = new HashSet<long>();
             public string Status = "";
+            public string Attempt = "";
+            public List<string> PresentationSteps = [];
+            public void SetAttemptReport(string summary, Action<string> save) { Attempt = summary; PresentationSteps.Add("attempt"); }
             public void MarkRevitSelection(IReadOnlyCollection<long> ids) => Marked = ids.ToArray();
-            public void SetComputedElementIds(IReadOnlyCollection<long> ids) => Marked = ids.ToArray();
+            public bool IsComputedElementId(long id) => DisplayedComputedIds.Contains(id);
+            public void SetComputedElementIds(IReadOnlyCollection<long> ids) { Marked = ids.ToArray(); DisplayedComputedIds = ids.ToHashSet(); }
             public void ShowStatus(string message) => Status = message;
-            public void SetRun(AvaQuantityRun run) => throw new Exception("Unexpected run refresh");
+            public void SetRun(AvaQuantityRun run) => PresentationSteps.Add("run");
         }
-        static class AvaQuantityRunWindowHost { public static bool IsShuttingDown { get; set; } }
-        static class AvaTemplateCommand { public static void Open(UIApplication app, AvaQuantityRunWindow window) => throw new Exception("Unexpected template"); }
+        static class AvaTemplateWindowHost { public static bool IsShuttingDown { get; set; } }
         enum Result { Succeeded, Cancelled, Failed }
+        sealed class AvaQuantityAttemptReport(string summary)
+        {
+            public string Summary => summary;
+            public void Save(string path) => throw new Exception("Unexpected automatic report save");
+            public static AvaQuantityAttemptReport NotStarted(AvaQuantityRun? run, bool visibleOnly, string reason)
+                => new("Neuberechnung nicht gestartet: " + reason);
+        }
         static class AvaQuantityTakeoffCommand
         {
             public static bool ZeroRows;
-            public static Result Recalculate(UIApplication app, bool visibleOnly, Action<AvaQuantityRun> updated, out string message)
+            public static int Calls;
+            public static AvaQuantityRun UpdatedRun = null!;
+            public static AvaTakeoffTemplateSnapshot? ReceivedTemplate;
+            public static Result Recalculate(UIApplication app, bool visibleOnly, Action<AvaQuantityRun> updated, out string message,
+                out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? template = null)
             {
+                Calls++;
+                ReceivedTemplate = template;
                 message = "BGK-Statistik: 2 ohne Kennzeichnung, 1 ohne Zuordnung.";
+                report = new(message);
+                if (!ZeroRows) updated(UpdatedRun);
                 return ZeroRows ? Result.Cancelled : Result.Succeeded;
             }
         }

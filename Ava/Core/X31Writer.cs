@@ -336,7 +336,7 @@ public static class X31Writer
         return inserted;
     }
 
-    private static XElement ValidateHierarchy(XDocument source)
+    internal static XElement ValidateHierarchy(XDocument source)
     {
         var boqs = source.Descendants(SourceNs + "BoQ").ToArray();
         if (boqs.Length != 1) throw new InvalidDataException("DA31 unterstützt genau ein Quell-LV pro Export; mehrere BoQs nicht zusammenfassen.");

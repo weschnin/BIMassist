@@ -393,4 +393,12 @@ public sealed class TemplateEditor
         var candidate = TemplateJson.Copy(Document);
         change(candidate); EnsureEditableCandidate(Document, candidate, allowInvalidDraft); return candidate;
     }
+
+    internal void ApplyLvImport(AvaTemplate expected, string expectedJson, string? expectedPath, AvaTemplate prepared)
+    {
+        if (!ReferenceEquals(expected, Document) || FilePath != expectedPath || TemplateJson.Serialize(Document) != expectedJson)
+            throw new InvalidDataException("Die Vorlage wurde seit der X82-Vorschau geändert. Bitte den Import neu starten.");
+        if (!HasErrors(prepared)) allowInvalidDraft = false;
+        Document = prepared;
+    }
 }
