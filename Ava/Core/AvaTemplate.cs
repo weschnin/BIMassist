@@ -18,6 +18,12 @@ public sealed class ParameterSource
     [JsonRequired] public string Spec { get; set; } = "TEXT";
     [JsonRequired] public ParameterScope Scope { get; set; } = ParameterScope.Type;
     [JsonRequired] public string BuiltInId { get; set; } = "";
+    internal string ScopedName => $"{Name} ({Scope switch
+    {
+        ParameterScope.Instance => "Instanz",
+        ParameterScope.Type => "Typ",
+        _ => "unbekannte Geltung"
+    }})";
     public override string ToString() => $"{Name} | {Spec} | {Scope} | " + (Kind switch
     {
         ParameterKind.SharedGuid => SharedGuid.ToString(), ParameterKind.BuiltIn => BuiltInId,
@@ -42,8 +48,10 @@ public sealed class RuleCondition
     public bool AllowCustomUnit { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public ConditionJoin JoinWithPrevious { get; set; }
-    public override string ToString() => (JoinWithPrevious == ConditionJoin.Or ? "ODER: " : "UND: ") +
-        $"{Source.Name} {Operator} " + (Operand == OperandKind.Numeric ? Number.ToString(System.Globalization.CultureInfo.InvariantCulture) + " " + Unit
+    public override string ToString() => ToScopedString();
+    internal string ToScopedString() => Describe(Source.ScopedName);
+    private string Describe(string sourceLabel) => (JoinWithPrevious == ConditionJoin.Or ? "ODER: " : "UND: ") +
+        $"{sourceLabel} {Operator} " + (Operand == OperandKind.Numeric ? Number.ToString(System.Globalization.CultureInfo.InvariantCulture) + " " + Unit
             + (AllowCustomUnit ? " (manuell, Rohwert ohne Umrechnung)" : "") : Operand == OperandKind.Boolean ? Boolean.ToString() : Text);
 }
 internal static class ConditionNumberComparison

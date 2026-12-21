@@ -32,6 +32,7 @@ internal static class Program
         Directory.CreateDirectory(directory);
         try
         {
+            TemplateSaveTests.Run(Test, directory);
             Test("workspace remembers successful validated template across instances", () => {
                 var path = Template("working.json", "Working template");
                 var workspaceType = typeof(TemplateEditor).Assembly.GetType("BIMassist.Ava.Core.AvaWorkspace");
@@ -82,7 +83,7 @@ internal static class Program
                 File.Delete(good); Reject(() => workspace.LoadLast(), "Vorlageneditor");
                 File.WriteAllText(good, "bad json"); Reject(() => workspace.LoadLast(), "Vorlageneditor");
                 var invalid = new AvaTemplate { Name = "Invalid", Mappings = [new MappingRule { BgkKey = "unknown" }] };
-                TemplateJson.Save(good, invalid); Reject(() => workspace.LoadLast(), "Vorlageneditor");
+                File.WriteAllText(good, TemplateJson.Serialize(invalid)); Reject(() => workspace.LoadLast(), "Vorlageneditor");
                 string settings = Path.Combine(directory, "bad-path-settings.json");
                 File.WriteAllText(settings, "{\"LastTemplatePath\":\"\\u0000\"}");
                 Reject(() => new AvaWorkspace(settings).LoadLast(), "Vorlageneditor");
@@ -113,12 +114,12 @@ internal static class Program
                 try
                 {
                     Check(Field<TemplateEditor>(window, "editor").FilePath == null, "constructor performed autoload before Loaded");
-                    TemplateJson.Save(path, new AvaTemplate { Name = "At Loaded", ReviewScope = "Alle Bauteile" });
+                    File.WriteAllText(path, TemplateJson.Serialize(new AvaTemplate { Name = "At Loaded", ReviewScope = "Alle Bauteile" }));
                     window.Show();
                     var editor = Field<TemplateEditor>(window, "editor");
                     Check(editor.Document.Name == "At Loaded" && editor.FilePath == path && !editor.IsDirty, "Loaded did not load current saved template");
                     ((TextBox)window.FindName("ProfileName")).Text = "Keep live edits";
-                    TemplateJson.Save(path, new AvaTemplate { Name = "Do not reload", ReviewScope = "Alle Bauteile" });
+                    File.WriteAllText(path, TemplateJson.Serialize(new AvaTemplate { Name = "Do not reload", ReviewScope = "Alle Bauteile" }));
                     window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
                     Check(ReferenceEquals(editor, Field<TemplateEditor>(window, "editor")) && editor.Document.Name == "Keep live edits" && editor.IsDirty, "repeated Loaded replaced live edits");
                 }
@@ -392,7 +393,7 @@ internal static class Program
                 string imported = Template("portable.json", "Imported"), exported = Path.Combine(directory, "exported.json");
                 var importedDocument = TemplateJson.Load(imported);
                 importedDocument.BgkCatalog = new(new("manual", "BIMassist manuell bearbeitet", ""), [new("01-10", "Bearbeitete BGK", "", [new("100", "Bearbeiteter Typ")])]);
-                TemplateJson.Save(imported, importedDocument);
+                File.WriteAllText(imported, TemplateJson.Serialize(importedDocument));
                 byte[] original = File.ReadAllBytes(working), source = File.ReadAllBytes(imported);
                 Check(Call<bool>(window, "OpenPath", imported, true), "import failed");
                 var editor = Field<TemplateEditor>(window, "editor");
@@ -414,6 +415,7 @@ internal static class Program
                 Hook(window, "DraftPrompt", (Func<int, bool>)(_ => true));
                 Hook(window, "SavePathSelector", (Func<string?>)(() => target));
                 Exception? error = null;
+                var concurrent = TemplateJson.Serialize(new AvaTemplate { Name = "Changed during confirmation" });
                 Hook(window, "ErrorReporter", (Action<Exception>)(ex => error = ex));
                 try
                 {
@@ -425,7 +427,7 @@ internal static class Program
                     overwrite!.SetValue(window, (Func<string, bool>)(path => {
                         Check(path == expected, "Overwrite did not identify exact target");
                         prompts++;
-                        if (changeDuringPrompt) File.WriteAllText(path, "changed during confirmation");
+                        if (changeDuringPrompt) File.WriteAllText(path, concurrent);
                         return confirm;
                     }));
                     ((TextBox)window.FindName("ProfileName")).Text = "Edited";
@@ -433,7 +435,7 @@ internal static class Program
                         "Declined Save As touched file or reported failure");
                     Check(Field<TemplateEditor>(window, "editor").IsDirty && workspace.LastTemplatePath == working, "Decline updated editing state");
                     confirm = true; changeDuringPrompt = true;
-                    Check(!Call<bool>(window, "Save", true) && error is IOException && File.ReadAllText(target) == "changed during confirmation",
+                    Check(!Call<bool>(window, "Save", true) && error is IOException && File.ReadAllText(target) == concurrent,
                         "Stale Save As overwrote a changed destination or hid its failure");
                     error = null; changeDuringPrompt = false;
                     Check(Call<bool>(window, "Save", true) && prompts == 3 && error == null && TemplateJson.Load(target).Name == "Edited",
@@ -454,6 +456,175 @@ internal static class Program
                         "Normal Save did not perform the intentional working-file update");
                 }
                 finally { window.Close(); }
+            });
+            foreach (string change in new[] { "different template", "same template bytes changed", "deleted", "during draft confirmation", "after successful save" })
+            Test("ordinary Save refuses a working file changed since its read or successful save: " + change, () => {
+                string path = Template("conflict-working-" + Guid.NewGuid().ToString("N") + ".json", "Opened");
+                var workspace = new AvaWorkspace(Path.Combine(directory, "conflict-settings-" + Guid.NewGuid().ToString("N") + ".json"));
+                if (change != "different template") workspace.Remember(path);
+                var window = Window(workspace);
+                Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => MessageBoxResult.No));
+                var errors = new List<Exception>();
+                Hook(window, "ErrorReporter", (Action<Exception>)errors.Add);
+                int draftPrompts = 0;
+                byte[]? external = null;
+                void ChangeFile()
+                {
+                    if (change == "deleted") { File.Delete(path); return; }
+                    if (change == "same template bytes changed") File.AppendAllText(path, "\n ");
+                    else File.WriteAllText(path, TemplateJson.Serialize(new AvaTemplate { Name = "Coworker" }));
+                    external = File.ReadAllBytes(path);
+                }
+                Hook(window, "DraftPrompt", (Func<int, bool>)(_ => {
+                    draftPrompts++;
+                    if (change == "during draft confirmation") ChangeFile();
+                    return true;
+                }));
+                Hook(window, "OverwritePrompt", (Func<string, bool>)(_ => throw new Exception("Ordinary Save offered to overwrite a conflict")));
+                try
+                {
+                    if (change == "different template") Check(Call<bool>(window, "OpenPath", path, false), "Manual open failed");
+                    var name = (TextBox)window.FindName("ProfileName");
+                    if (change == "after successful save")
+                    {
+                        name.Text = "Saved first edit";
+                        Check(Call<bool>(window, "Save", false), "Initial ordinary Save failed: " + string.Join("; ", errors));
+                        name.Text = "Saved second edit";
+                        Check(Call<bool>(window, "Save", false) && TemplateJson.Load(path).Name == name.Text,
+                            "Second ordinary Save did not use the first save as its baseline");
+                    }
+                    var editor = Field<TemplateEditor>(window, "editor");
+                    name.Text = "Unsaved local edit";
+                    if (change != "during draft confirmation") ChangeFile();
+                    draftPrompts = 0;
+                    Check(!Call<bool>(window, "Save", false), "Ordinary Save silently replaced a changed working file");
+                    Check(draftPrompts == (change == "during draft confirmation" ? 1 : 0), "Conflict was not checked before draft confirmation");
+                    Check(errors.Count == 1 && errors[0].Message.Contains("Speichern unter", StringComparison.Ordinal)
+                        && errors[0].Message.Contains("neu öffnen", StringComparison.Ordinal), "Conflict did not explain how to keep both versions");
+                    Check(ReferenceEquals(Field<TemplateEditor>(window, "editor"), editor) && editor.FilePath == path
+                        && editor.IsDirty && editor.Document.Name == name.Text && workspace.LastTemplatePath == path,
+                        "Conflict changed the editor, working path, or dirty state");
+                    Check(external == null ? !File.Exists(path) : external.SequenceEqual(File.ReadAllBytes(path)), "Conflict changed the disk version");
+                    if (change == "different template")
+                    {
+                        var copy = Template("conflict-copy.json", "Previous copy");
+                        Hook(window, "SavePathSelector", (Func<string?>)(() => copy));
+                        int replacements = 0;
+                        Hook(window, "OverwritePrompt", (Func<string, bool>)(target => { Check(target == copy, "Wrong Save As target"); return ++replacements == 2; }));
+                        Check(!Call<bool>(window, "Save", true) && editor.IsDirty && TemplateJson.Load(copy).Name == "Previous copy", "Declined conflict Save As changed the copy");
+                        Check(Call<bool>(window, "Save", true) && TemplateJson.Load(copy).Name == name.Text
+                            && external!.SequenceEqual(File.ReadAllBytes(path)), "Confirmed conflict Save As did not preserve both versions");
+                    }
+                }
+                finally { window.Close(); }
+            });
+            Test("path-only template writers cannot replace a file or create configured settings", () => {
+                var editor = new TemplateEditor();
+                string path = Template("path-only-existing.json", "Existing template");
+                var before = File.ReadAllBytes(path);
+                Action<string>[] writers = [target => TemplateJson.Save(target, editor.Document), editor.SaveAs, editor.Export];
+                foreach (var write in writers)
+                {
+                    try { write(path); throw new Exception("A path-only writer replaced an existing file without consent"); }
+                    catch (IOException) { }
+                    Check(File.ReadAllBytes(path).SequenceEqual(before), "A path-only writer modified the existing file");
+                    foreach (string key in new[] { "BIMASSIST_AVA_WORKSPACE_SETTINGS", "BIMASSIST_AVA_PARAMETER_CHOICES" })
+                    {
+                        string reserved = Path.Combine(directory, key + ".json");
+                        string? prior = Environment.GetEnvironmentVariable(key);
+                        try
+                        {
+                            Environment.SetEnvironmentVariable(key, reserved);
+                            Reject(() => write(reserved));
+                            Check(!File.Exists(reserved), "A path-only writer created a reserved settings file");
+                        }
+                        finally { Environment.SetEnvironmentVariable(key, prior); }
+                    }
+                }
+            });
+            Test("template Save, Save As and portable export reject a wrong JSON file before any overwrite prompt", () => {
+                string working = Template("wrong-file-working.json", "Working");
+                string other = Path.Combine(directory, "wrong-file-other.json");
+                const string wrong = "{\"LastTemplatePath\":\"Some other workspace\"}";
+                File.WriteAllText(other, wrong);
+                var workspace = new AvaWorkspace(Path.Combine(directory, "wrong-file-settings.json")); workspace.Remember(working);
+                var window = Window(workspace);
+                var errors = new List<Exception>(); int overwritePrompts = 0;
+                Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => MessageBoxResult.No));
+                Hook(window, "DraftPrompt", (Func<int, bool>)(_ => true));
+                Hook(window, "SavePathSelector", (Func<string?>)(() => other));
+                Hook(window, "OverwritePrompt", (Func<string, bool>)(_ => { overwritePrompts++; return true; }));
+                Hook(window, "ErrorReporter", (Action<Exception>)(errors.Add));
+                try
+                {
+                    ((TextBox)window.FindName("ProfileName")).Text = "Not on disk";
+                    File.WriteAllText(working, wrong);
+                    Check(!Call<bool>(window, "Save", false), "Save replaced a non-template now at the active path");
+                    Check(!Call<bool>(window, "Save", true), "Save As replaced a non-template");
+                    Reject(() => Call<object?>(window, "ExportPath", other));
+                    Check(overwritePrompts == 0 && errors.Count == 2 && errors[0] is IOException && errors[1] is InvalidDataException,
+                        "Wrong files should be rejected before requesting consent");
+                    Check(File.ReadAllText(working) == wrong && File.ReadAllText(other) == wrong, "A wrong file was changed");
+                    Check(Field<TemplateEditor>(window, "editor").IsDirty && workspace.LastTemplatePath == working,
+                        "Failed save advanced the baseline or changed the workspace");
+                }
+                finally { window.Close(); }
+            });
+            // Opt-in: use only an explicitly supplied disposable local/mapped/loopback test root.
+            if (Environment.GetEnvironmentVariable("BIMASSIST_AVA_TEMPLATE_SAVE_TEST_ROOT") is { Length: > 0 } testRoot)
+            Test("Save, Save As and portable export publish correct files on the supplied filesystem", () => {
+                string targetDir = Path.Combine(testRoot, "bimassist-template-test-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(targetDir);
+                try
+                {
+                    string working = Path.Combine(targetDir, "working.json"), target = Path.Combine(targetDir, "save-as.json"),
+                        copy = Path.Combine(targetDir, "copy.json");
+                    var workspace = new AvaWorkspace(Path.Combine(directory, "filesystem-settings.json"));
+                    var window = Window(workspace);
+                    string selected = working; int prompts = 0;
+                    var errors = new List<Exception>();
+                    Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => MessageBoxResult.No));
+                    Hook(window, "DraftPrompt", (Func<int, bool>)(_ => true));
+                    Hook(window, "SavePathSelector", (Func<string?>)(() => selected));
+                    Hook(window, "OverwritePrompt", (Func<string, bool>)(path => { Check(path == selected, "Wrong replace target"); prompts++; return true; }));
+                    Hook(window, "ErrorReporter", (Action<Exception>)(errors.Add));
+                    try
+                    {
+                        var name = (TextBox)window.FindName("ProfileName");
+                        name.Text = "New file";
+                        Check(Call<bool>(window, "Save", false), "New template: " + string.Join("; ", errors));
+                        name.Text = "Existing active file";
+                        Check(Call<bool>(window, "Save", false) && TemplateJson.Load(working).Name == name.Text && prompts == 0,
+                            "Active Save: " + string.Join("; ", errors));
+                        File.Copy(working, target); File.Copy(working, copy);
+                        selected = target; name.Text = "Save As";
+                        Check(Call<bool>(window, "Save", true) && TemplateJson.Load(target).Name == name.Text && prompts == 1,
+                            "Confirmed Save As: " + string.Join("; ", errors));
+                        selected = copy; name.Text = "Portable copy";
+                        Call<object?>(window, "ExportPath", copy);
+                        Check(TemplateJson.Load(copy).Name == name.Text && prompts == 2 && TemplateJson.Load(working).Name == "Existing active file"
+                            && workspace.LastTemplatePath == target && Field<TemplateEditor>(window, "editor").IsDirty
+                            && Directory.GetFiles(targetDir).Length == 3, "Portable export changed editor state or left temporary files");
+                        if (Environment.GetEnvironmentVariable("BIMASSIST_AVA_TEMPLATE_SAVE_TEST_LOCAL_ROOT") is { Length: > 0 } localRoot)
+                        {
+                            string physicalDir = Path.Combine(localRoot, Path.GetFileName(targetDir));
+                            Check(!string.Equals(physicalDir, targetDir, StringComparison.OrdinalIgnoreCase)
+                                && File.ReadAllBytes(Path.Combine(physicalDir, "working.json")).SequenceEqual(File.ReadAllBytes(working)),
+                                "The opt-in roots must give distinct names for the same test directory");
+                            foreach (string file in new[] { "working.json", "absent-settings.json" })
+                            foreach (var (selectedRoot, protectedRoot) in new[] { (targetDir, physicalDir), (physicalDir, targetDir) })
+                            {
+                                var chosen = Path.Combine(selectedRoot, file);
+                                var protectedPath = Path.Combine(protectedRoot, file);
+                                Reject(() => AvaTemplateDestination.Choose(chosen, new AvaTemplate(), [protectedPath],
+                                    _ => throw new Exception("A protected alias was offered for replacement")));
+                            }
+                            Check(!File.Exists(Path.Combine(physicalDir, "absent-settings.json")), "An absent protected alias was created");
+                        }
+                    }
+                    finally { window.Close(); }
+                }
+                finally { Directory.Delete(targetDir, true); }
             });
             Test("failed Save As preserves working path baseline and last successful path", () => {
                 string working = Template("failed-save-working.json", "Before"); var workspace = new AvaWorkspace(Path.Combine(directory, "failed-save-settings.json")); workspace.Remember(working);

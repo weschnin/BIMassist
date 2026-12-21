@@ -16,11 +16,13 @@ internal static class CatalogInteractionSpecs
     {
         ThemeSelectorIsAtTopRight();
         NewBgkIsCommittedAndRevealedThroughActiveFilter();
+        CatalogRowsUseCompactLeftPaddingAndKeepExpanders();
         CatalogTypesAreSortedAfterAdding();
         LvActionsUsePlainNames();
         TemplateButtonStylesReserveRedForDestructiveActions();
-        ValidationMessageColumnHasFullTextTooltip();
+        ValidationShowsReadableWarningsAtMinimumSize();
         MappingMoveButtonsUseAccessibleArrows();
+        MappingConditionLabelsShowSavedScope();
         MappingSearchFiltersExactPaths();
         OnlyBgkCatalogSourceRowIsRemoved();
         LvPriceLabelsDistinguishMissingFromZero();
@@ -81,6 +83,36 @@ internal static class CatalogInteractionSpecs
                 "The accepted BGK is not selected/revealed through a stale search filter.");
             Check(Find(tree, "bgk:03").IsExpanded, "New nested BGK must expand its existing parent.");
             InViewport(tree, (TreeViewItem)tree.SelectedItem);
+        }
+        finally { w.Close(); }
+    }
+
+    private static void CatalogRowsUseCompactLeftPaddingAndKeepExpanders()
+    {
+        var fixture = Fixture();
+        fixture.LvCatalog.Entries.Add(new("lv", "b", ["01", "001"], "01.001", "Service", "", "St"));
+        var w = Window(fixture);
+        try
+        {
+            w.Show();
+            foreach (var (index, treeName) in new[] { (1, "bgkCatalogTree"), (2, "lvCatalogTree") })
+            {
+                Tabs(w).SelectedIndex = index; Pump(w);
+                var pane = (FrameworkElement)Tabs(w).SelectedContent;
+                var tree = Field<TreeView>(w, treeName);
+                var root = tree.Items.OfType<TreeViewItem>().First();
+                double Left(TreeViewItem row) => ((FrameworkElement)row.Header).TranslatePoint(new Point(), pane).X;
+                double rootLeft = Left(root);
+                Check(rootLeft is >= 19 and <= 27, $"{treeName}: root label is not at compact left padding ({rootLeft} DIP).");
+                var expander = (ToggleButton)root.Template.FindName("Expander", root);
+                Check(expander.IsVisible && expander.ActualWidth >= 16, $"{treeName}: root lost its expander.");
+                expander.IsChecked = false; Pump(w);
+                Check(!root.IsExpanded, $"{treeName}: expander did not collapse its branch.");
+                expander.IsChecked = true; Pump(w);
+                var child = root.Items.OfType<TreeViewItem>().First();
+                Check(root.IsExpanded && Left(child) - rootLeft is >= 18 and <= 22,
+                    $"{treeName}: expander did not reveal the child at one indentation level.");
+            }
         }
         finally { w.Close(); }
     }
@@ -184,18 +216,65 @@ internal static class CatalogInteractionSpecs
         finally { w.Close(); }
     }
 
-    private static void ValidationMessageColumnHasFullTextTooltip()
+    private static void ValidationShowsReadableWarningsAtMinimumSize()
     {
-        var w = Window(Fixture());
+        var fixture = Fixture();
+        fixture.BgkCatalog.Entries.Add(new("44-65", "Duplicate fixture", "", [new("130", "Type")]));
+        fixture.BgkCatalog.Entries.Add(new("09-20", "Overlap fixture", "", [new("550", "Type")]));
+        fixture.LvCatalog.Entries.Add(new("pos-a", "b", ["01", "001"], "01.001", "Beton", "", "m³"));
+        fixture.LvCatalog.Entries.Add(new("pos-b", "b", ["01", "002"], "01.002", "Schalung", "", "m²"));
+        MappingRule Rule(string bgk, string type, string item, string unit, ParameterScope scope, bool value) => new()
+        {
+            BgkKey = bgk, TypeNumber = type,
+            Conditions = [new() { Source = new() { Kind = ParameterKind.ByName, Name = "Freigabe", Spec = "YESNO", Scope = scope },
+                Operand = OperandKind.Boolean, Boolean = value }],
+            Positions = [new() { LvItemId = item, Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 1, Unit = unit } }]
+        };
+        var exactA = Rule("44-65", "130", "pos-a", "m³", ParameterScope.Instance, true);
+        var exactB = Rule("44-65", "130", "pos-a", "m³", ParameterScope.Instance, true);
+        var possibleA = Rule("09-20", "550", "pos-a", "m³", ParameterScope.Instance, true);
+        var possibleB = Rule("09-20", "550", "pos-b", "m²", ParameterScope.Type, false);
+        fixture.Mappings.AddRange([exactA, exactB, possibleA, possibleB]);
+        var w = Window(fixture);
         try
         {
+            w.Width = w.MinWidth; w.Height = w.MinHeight;
             w.Show(); Tabs(w).SelectedIndex = 6; Pump(w);
-            var column = Visual<DataGrid>(w).SelectMany(grid => grid.Columns.OfType<DataGridTextColumn>())
-                .SingleOrDefault(candidate => Equals(candidate.Header, "Diagnose"));
-            var tooltip = column?.ElementStyle?.Setters.OfType<Setter>()
-                .SingleOrDefault(setter => setter.Property == ToolTipService.ToolTipProperty);
-            Check(tooltip?.Value is System.Windows.Data.Binding binding && binding.Path?.Path == "Message",
-                "Validation diagnosis cells must expose the complete message in a tooltip when the grid clips it.");
+            var grid = Visual<DataGrid>(w).Single();
+            var details = (TextBox)w.FindName("ValidationDetails");
+            var editor = Field<TemplateEditor>(w, "editor");
+            string before = TemplateJson.Serialize(editor.Document);
+            var findings = grid.Items.Cast<Diagnostic>().ToArray();
+            Check(findings.Length == 2 && findings.All(d => d.Code == "MULTIPLE_RULES"), "Fixture must produce only the two overlap findings.");
+
+            void Expect(string bgk, string type, string title, MappingRule first, MappingRule second, string conditionB, string positionB)
+            {
+                var finding = findings.Single(d => d.Path == $"({bgk}, {type})");
+                grid.SelectedItem = finding; Pump(w);
+                var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(finding);
+                var visible = Visual<DataGridCell>(row).SelectMany(Visual<TextBlock>).ToArray();
+                var summary = visible.SingleOrDefault(text => text.Text.StartsWith(title, StringComparison.Ordinal));
+                Check(visible.Any(text => text.Text == "Warnung") && visible.Any(text => text.Text == finding.Path)
+                    && visible.All(text => text.Text != "MULTIPLE_RULES"), "Validation rows must show German warning labels and the affected BGK/type, not the technical code.");
+                Check(summary is { TextWrapping: TextWrapping.Wrap, IsVisible: true }
+                    && summary.TranslatePoint(new Point(), grid).X + summary.ActualWidth <= grid.ActualWidth + 1,
+                    "Readable diagnosis summary does not fit the grid viewport at minimum window width.");
+                Check(details.IsReadOnly && details.TextWrapping == TextWrapping.Wrap && details.ActualHeight >= 150
+                    && details.VerticalScrollBarVisibility == ScrollBarVisibility.Auto, "Full diagnosis needs a usable selectable, wrapped and scrollable pane.");
+                details.SelectAll();
+                Check(details.SelectedText == finding.Message && details.Text.StartsWith(title, StringComparison.Ordinal), "The complete diagnosis must be selectable without opening another window.");
+                var firstStart = details.Text.IndexOf(first.Id.ToString(), StringComparison.Ordinal);
+                var secondStart = details.Text.IndexOf(second.Id.ToString(), StringComparison.Ordinal);
+                Check(firstStart >= 0 && secondStart > firstStart, "Details must name the exact first and second rule IDs in order.");
+                var firstBlock = details.Text[firstStart..secondStart];
+                var secondBlock = details.Text[secondStart..];
+                Check(firstBlock.Contains("Freigabe (Instanz) = Ja") && firstBlock.Contains("OZ 01.001 – Beton (m³)")
+                    && secondBlock.Contains(conditionB) && secondBlock.Contains(positionB), "Each rule must identify its own conditions and LV positions.");
+                Check(details.Text.Contains("je LV-Position addiert") && details.Text.Contains("keine Priorität"), "Details must explain the additive consequence rather than a priority or else rule.");
+            }
+            Expect("44-65", "130", "Exaktes Duplikat", exactA, exactB, "Freigabe (Instanz) = Ja", "OZ 01.001 – Beton (m³)");
+            Expect("09-20", "550", "Mögliche Überlappung", possibleA, possibleB, "Freigabe (Typ) = Nein", "OZ 01.002 – Schalung (m²)");
+            Check(before == TemplateJson.Serialize(editor.Document), "Displaying and selecting findings must not change user rules.");
         }
         finally { w.Close(); }
     }
@@ -218,6 +297,36 @@ internal static class CatalogInteractionSpecs
                 Check(peer.GetName() == actionName && Equals(button.ToolTip, actionName),
                     $"{name} must expose '{actionName}' as its accessible name and tooltip.");
             }
+        }
+        finally { w.Close(); }
+    }
+
+    private static void MappingConditionLabelsShowSavedScope()
+    {
+        var fixture = Fixture();
+        fixture.LvCatalog.Entries.Add(new("lv", "b", ["01"], "01", "Service", "", "St"));
+        RuleCondition Condition(string name, ParameterScope scope) => new()
+        {
+            Source = new() { Kind = ParameterKind.ByName, Name = name, Scope = scope, Spec = "YESNO" },
+            Operand = OperandKind.Boolean, Boolean = true
+        };
+        var rule = new MappingRule
+        {
+            BgkKey = "03", TypeNumber = "110", Positions = [new() { LvItemId = "lv" }],
+            Conditions = [Condition("Typ-Schalter", ParameterScope.Instance), Condition("Instanz-Schalter", ParameterScope.Type),
+                Condition("Gleichnamig", ParameterScope.Instance), Condition("Gleichnamig", ParameterScope.Type)]
+        };
+        fixture.Mappings.Add(rule);
+        var w = Window(fixture);
+        try
+        {
+            w.Show(); Tabs(w).SelectedIndex = 4; Pump(w);
+            ((Button)w.FindName("MappingExpandAll")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump(w);
+            var row = Find(Field<TreeView>(w, "mappings"), "rule:" + rule.Id);
+            var label = ((TextBlock)row.Header).Text;
+            Check(row.IsVisible && new[] { "Typ-Schalter (Instanz)", "Instanz-Schalter (Typ)", "Gleichnamig (Instanz)", "Gleichnamig (Typ)" }
+                .All(label.Contains), "Zuordnungen must put each saved scope immediately after its parameter name. Got: " + label);
         }
         finally { w.Close(); }
     }

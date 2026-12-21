@@ -453,7 +453,7 @@ internal static class Program
                     bytes[Encoding.UTF8.GetByteCount(json.AsSpan(0, nameStart))] = 0xFF;
                     File.WriteAllBytes(malformed, bytes);
                     foreach (bool dirty in new[] { false, true }) {
-                        editor.SaveAs(active, AvaExportDestination.Choose(active, [], _ => true)
+                        editor.SaveAs(active, AvaTemplateDestination.Choose(active, editor.Document, [], _ => true)
                             ?? throw new Exception("Test overwrite consent was unexpectedly cancelled."), []);
                         if (dirty) editor.Document.Name = "Unsaved metadata";
                         var document = editor.Document; var before = TemplateJson.Serialize(document);

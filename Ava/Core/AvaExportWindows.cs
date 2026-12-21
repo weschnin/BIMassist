@@ -87,6 +87,7 @@ internal sealed class AvaExportWindows : IDisposable
 
     internal static bool SamePath(string first, string second) => string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
     internal static FileAttributes GetAttributes(SafeFileHandle handle) => (FileAttributes)Information(handle).Attributes;
+    internal static uint GetLinkCount(SafeFileHandle handle) => Information(handle).Links;
     // Stream disposal must not close the handle used for subsequent rename or recovery.
     internal static FileStream BorrowReadStream(SafeFileHandle handle) =>
         new(new SafeFileHandle(handle.DangerousGetHandle(), ownsHandle: false), FileAccess.Read);
@@ -151,7 +152,7 @@ internal sealed class AvaExportWindows : IDisposable
         throw IoError("Datei oder Ordner kann nicht sicher geöffnet werden: " + path, error);
     }
 
-    private static string FinalPath(SafeFileHandle handle, uint flags)
+    internal static string FinalPath(SafeFileHandle handle, uint flags)
     {
         var buffer = new StringBuilder(512);
         while (true)

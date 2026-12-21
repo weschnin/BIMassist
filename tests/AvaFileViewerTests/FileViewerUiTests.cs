@@ -80,10 +80,11 @@ internal static class FileViewerUiTests
             var x31Button = buttons["X31-Format Viewer"]; var x82Button = buttons["X82-Format Viewer"];
             var recalculate = buttons["Neu berechnen"];
             var report = buttons["Ergebnisbericht speichern …"];
+            var missingDetails = buttons["Fehlende ElementIDs anzeigen (0) …"];
             Program.Check(window.CurrentRun == null && window.CaptureTable().Rows.Count == 0
                 && window.CaptureSettings() is { VisibleOnly: true, Grouping: "OZ" }, "No saved run must leave the table empty without overwriting existing preferences.");
             Program.Check(!buttons.ContainsKey("AVA-Vorlage öffnen") && !report.IsEnabled
-                && buttons.Values.Where(button => button != x31Button && button != x82Button && button != recalculate)
+                && buttons.Values.Where(button => button != x31Button && button != x82Button && button != recalculate && button != missingDetails)
                     .All(button => !button.IsEnabled), "Run-dependent actions must be disabled until a real run, and obsolete template navigation must be absent.");
             Program.Check(x31Button.IsEnabled && x82Button.IsEnabled && recalculate.IsEnabled,
                 "Both file viewers and recalculation must be available before the first run.");
@@ -117,7 +118,7 @@ internal static class FileViewerUiTests
                 "Both reset actions stay beside the scope checkbox, before the independent attempt report.");
             Program.Check(!reset.IsEnabled, "Without a Revit isolation-reset callback, the heading action must be disabled.");
             Program.Check(!report.IsEnabled, "Viewing quantity files must not create a recalculation report.");
-            Program.Check(buttons.Values.Where(button => button != clear && button != reset && button != report)
+            Program.Check(buttons.Values.Where(button => button != clear && button != reset && button != report && button != missingDetails)
                 .All(button => ReferenceEquals(button.Parent, modelRow) || ReferenceEquals(button.Parent, fileRow)),
                 "Actions below the heading must be in one of the two toolbar rows.");
             foreach (var group in buttons.Values.GroupBy(button => button.Parent))

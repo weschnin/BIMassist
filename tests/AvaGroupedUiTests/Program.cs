@@ -17,6 +17,7 @@ internal static class Program
     {
         try
         {
+            TestConditionLabelsMatchMappingTree();
             CatalogInteractionSpecs.Run();
             TestModelessBgkCompletionLifetime();
             TestModelessMappingCommit();
@@ -704,6 +705,45 @@ internal static class Program
         }
         Console.WriteLine("PASS reopening and accepting numeric conditions preserves the exact saved unit and OR connector");
     }
+    private static void TestConditionLabelsMatchMappingTree()
+    {
+        var (template, rule) = ConditionFixture();
+        rule.Conditions.RemoveAt(2);
+        rule.Conditions[1].Number = rule.Conditions[0].Number;
+        rule.Conditions[1].JoinWithPrevious = ConditionJoin.And;
+        rule.Conditions[1].Source.Scope = ParameterScope.Type;
+        var treeLabel = MappingTreeModel.Build(template).Single().Children.Single().Children.Single().Label;
+        string instance = "UND: DN (Instanz) Equal 100 mm", type = "UND: DN (Typ) Equal 100 mm";
+        Check(treeLabel.Contains(instance) && treeLabel.Contains(type), "The mapping tree must distinguish identical condition names by scope.");
+        var window = new MappingEditorWindow(template, rule) { ShowInTaskbar = false };
+        try
+        {
+            var tab = Tabs(window)[1];
+            var list = ((DockPanel)tab.Content).Children.OfType<ListBox>().Single();
+            window.Show();
+            tab.IsSelected = true;
+            Expect(instance, type);
+            list.SelectedIndex = 1;
+            ClickInTab(tab, "Duplizieren");
+            Expect(instance, type, type);
+            ClickInTab(tab, "Nach oben");
+            ClickInTab(tab, "Nach oben");
+            Expect(type, instance, type);
+            ClickInTab(tab, "Entfernen");
+            Expect(instance, type);
+
+            void Expect(params string[] labels)
+            {
+                Pump(window); Layout(window);
+                var rendered = Enumerable.Range(0, list.Items.Count)
+                    .Select(index => VisualChildren<TextBlock>((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(index)).Single().Text);
+                Check(rendered.SequenceEqual(labels), "The condition list must render the mapping tree's scoped labels initially and after refreshing the draft.");
+            }
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS mapping condition list preserves scoped labels across draft changes");
+    }
+
     private static void TestConditionOrderingAndDuplication()
     {
         var (template, rule) = ConditionFixture();
@@ -961,7 +1001,7 @@ internal static class Program
                 && System.Text.Json.JsonSerializer.Serialize(editor.Document.BgkCatalog) == originalCatalog,
                 "Removing an empty BGK must leave the catalog and both branches available");
             editor.Document.HiddenMappingGroups = ["bgk:44-30", "bgk:44-30/typ:110"];
-            editor.SaveAs(path, AvaExportDestination.Choose(path, [], _ => true), []);
+            editor.SaveAs(path, AvaTemplateDestination.Choose(path, editor.Document, [], _ => true), []);
             var reopened = new AvaTemplateWindow { PendingPrompt = () => MessageBoxResult.No };
             try
             {

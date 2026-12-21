@@ -3,6 +3,8 @@ namespace BIMassist.Ava.Core;
 public enum DiagnosticSeverity { Warning, Error }
 public sealed record Diagnostic(DiagnosticSeverity Severity, string Code, string Path, string Message)
 {
+    public string SeverityLabel => Severity == DiagnosticSeverity.Error ? "Fehler" : "Warnung";
+    public string Summary { get; init; } = Message;
     internal Guid? FirstRuleId { get; init; }
     internal Guid? SecondRuleId { get; init; }
     public override string ToString() => $"{(Severity == DiagnosticSeverity.Error ? "Fehler" : "Hinweis")} [{Code}] {Path}: {Message}";
@@ -254,19 +256,25 @@ public static class TemplateValidator
                             && ConditionSignature(leftRule.Conditions) == ConditionSignature(rightRule.Conditions);
                         string relationship = !sameConditions ? "Mögliche Überlappung (nicht als identisch nachgewiesen)"
                             : PositionSignature(leftRule) == PositionSignature(rightRule)
-                                ? "Identische Bedingungen und Positionen (einschließlich Mengenvorschriften)"
+                                ? "Exaktes Duplikat: Identische Bedingungen und Positionen (einschließlich Mengenvorschriften)"
                                 : "Identische Bedingungen; unterschiedliche Positionen oder Mengenvorschriften";
-                        string conditionDetails = sameConditions
-                            ? $"Bedingungen (beide Regeln): {DescribeConditions(leftRule.Conditions)}"
-                            : $"Bedingungen der ersten Regel: {DescribeConditions(leftRule.Conditions)}; der zweiten: {DescribeConditions(rightRule.Conditions)}";
-                        string Positions(MappingRule rule) => string.Join(", ", rule.Positions.Select(p =>
-                            lvById[p.LvItemId].FirstOrDefault() is { } lv ? $"OZ {lv.Ordinal} [LV-ID {p.LvItemId}]" : $"LV-ID {p.LvItemId}"));
+                        string DescribeRule(MappingRule rule)
+                        {
+                            var positions = rule.Positions.Count == 0 ? "keine" : string.Join("; ", rule.Positions.Select(p =>
+                            {
+                                string lvLabel = lvById[p.LvItemId].FirstOrDefault() is { } lv
+                                    ? $"OZ {lv.Ordinal} – {lv.Text} ({lv.Unit}) [LV-ID {p.LvItemId}]"
+                                    : $"LV-ID {p.LvItemId} (nicht im Katalog)";
+                                return $"{lvLabel}: {DescribeQuantity(p.Quantity)}";
+                            }));
+                            return $"Regel: {rule.Id}\nBedingungen: {DescribeConditions(rule.Conditions)}\nLV-Positionen und Mengenvorschriften: {positions}";
+                        }
                         result.Add(new(DiagnosticSeverity.Warning, "MULTIPLE_RULES", group.Key.ToString(),
-                            $"{relationship}. {conditionDetails}.\n" +
-                            $"Positionen der ersten Regel: {Positions(leftRule)}; der zweiten: {Positions(rightRule)}. " +
-                            "Alle passenden Leistungspositionen werden addiert; es gibt keine Priorität oder Else-Regel. " +
-                            "Gewünschte Mehrfachleistungen sind zulässig; Bedingungen und Positionen prüfen.\n" +
-                            $"Regeln: {leftRule.Id} und {rightRule.Id}") { FirstRuleId = leftRule.Id, SecondRuleId = rightRule.Id });
+                            $"{relationship}.\n" +
+                            "Wenn beide Regeln für dasselbe Element passen, werden die erfolgreich ermittelten Mengen je LV-Position addiert. " +
+                            "Es gibt keine Priorität oder Else-Regel. Gewünschte Mehrfachleistungen sind zulässig.\n\n" +
+                            $"{DescribeRule(leftRule)}\n\n{DescribeRule(rightRule)}")
+                            { Summary = relationship, FirstRuleId = leftRule.Id, SecondRuleId = rightRule.Id });
                     }
         }
         if (template.Mappings.Count == 0) Warn("NO_MAPPINGS", "Profil", "Noch keine Zuordnungen.");
@@ -302,7 +310,7 @@ public static class TemplateValidator
         };
         return string.Join(" ", conditions.Select((condition, index) =>
             $"{(index == 0 ? "" : condition.JoinWithPrevious == ConditionJoin.Or ? "ODER " : "UND ")}" +
-            $"{condition.Source.Name} ({(condition.Source.Scope == ParameterScope.Instance ? "Instanz" : "Typ")}) " +
+            $"{condition.Source.ScopedName} " +
             $"{Operator(condition.Operator)} {Value(condition)} [{condition.Source.Spec}; {Identity(condition.Source)}]"));
     }
 
@@ -327,9 +335,29 @@ public static class TemplateValidator
         return System.Text.Json.JsonSerializer.Serialize(branches.OrderBy(s => s, StringComparer.Ordinal));
     }
 
+    private static string DescribeQuantity(QuantitySource? quantity)
+    {
+        if (quantity == null) return "Menge nicht definiert";
+        string number(decimal? value) => value?.ToString("0.############################", System.Globalization.CultureInfo.GetCultureInfo("de-DE")) ?? "nicht definiert";
+        string Source(ParameterSource source) => $"{source.ScopedName} [{source.Spec}; {source.Kind}" +
+            (source.Kind == ParameterKind.SharedGuid ? ", GUID " + source.SharedGuid.ToString("D")
+                : source.Kind == ParameterKind.BuiltIn ? ", BuiltIn " + source.BuiltInId : "") + "]";
+        return quantity.Kind switch
+        {
+            QuantityKind.Constant => $"Festwert {number(quantity.ConstantValue)} {quantity.Unit}",
+            QuantityKind.Parameter when quantity.Source is { } source =>
+                $"Direktquelle {Source(source)} → {quantity.Unit}{(quantity.AllowCustomUnit ? " (manuelle Einheit, Rohwert ohne Umrechnung)" : "")}",
+            QuantityKind.Formula => $"Formel {quantity.Expression} → {quantity.Unit}; Eingänge: " +
+                (quantity.Variables.Count == 0 ? "keine" : string.Join(", ", quantity.Variables.Select(v =>
+                    $"{v.Name} = {Source(v.Source)} in {v.Unit}"))),
+            _ => $"Unbekannte Mengenart {quantity.Kind}"
+        };
+    }
+
     private static string PositionSignature(MappingRule rule) => System.Text.Json.JsonSerializer.Serialize(rule.Positions
         .Select(p => System.Text.Json.JsonSerializer.Serialize(new { p.LvItemId, p.Quantity }))
         .OrderBy(s => s, StringComparer.Ordinal));
+
 
     private static List<ProvenCondition[]> ViableBranches(IReadOnlyList<RuleCondition> conditions,
         HashSet<RuleCondition> proofInputs)

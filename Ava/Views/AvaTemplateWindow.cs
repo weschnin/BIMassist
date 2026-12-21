@@ -85,8 +85,8 @@ public sealed class AvaTemplateWindow : Window
     private readonly Dictionary<(string Key, string? Bgk, string? Type), bool> mappingExpansion = new();
     private bool mappingResultsFiltered, clearingMappingSearch;
 
-    private readonly W.TreeView bgkCatalogTree = new() { Margin = new Thickness(6) };
-    private readonly W.TreeView lvCatalogTree = new() { Margin = new Thickness(6) };
+    private readonly W.TreeView bgkCatalogTree = CatalogTree();
+    private readonly W.TreeView lvCatalogTree = CatalogTree();
     private readonly AvaTreeNavigation bgkNavigation, lvNavigation, mappingNavigation;
     private readonly Dictionary<(string Kind, string Id, string? Parent), bool> bgkCatalogTreeExpansion = new();
     private readonly Dictionary<(string Kind, string Id, string? Parent), bool> lvCatalogTreeExpansion = new();
@@ -208,26 +208,41 @@ public sealed class AvaTemplateWindow : Window
         tabs.Items.Add(new W.TabItem { Header = "5  Zuordnungen", Content = MappingTab() });
         AddColumn(checklist, "Art", "Kind", 130); AddColumn(checklist, "Gilt für", "AppliesTo", 290); AddColumn(checklist, "Abgeleitete Anforderung", "Requirement", 1, true);
         tabs.Items.Add(new W.TabItem { Header = "6  Abgeleitete Prüfliste", Content = checklist });
-        AddColumn(diagnostics, "Schwere", "Severity", 85); AddColumn(diagnostics, "Code", "Code", 170); AddColumn(diagnostics, "Bereich", "Path", 230); AddColumn(diagnostics, "Diagnose", "Message", 1, true);
-        var validation = new W.DockPanel();
-        var detailPanel = new W.DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+        diagnostics.RowHeight = double.NaN; // Override the shared single-line row height so wrapped cells can grow.
+        AddColumn(diagnostics, "Schweregrad", nameof(Diagnostic.SeverityLabel), 115);
+        AddColumn(diagnostics, "Bereich (BGK, Typ)", nameof(Diagnostic.Path), 230);
+        AddColumn(diagnostics, "Diagnose", nameof(Diagnostic.Summary), 1, true);
+        var validation = new W.Grid();
+        validation.RowDefinitions.Add(new W.RowDefinition { Height = new GridLength(2, GridUnitType.Star) });
+        validation.RowDefinitions.Add(new W.RowDefinition { Height = new GridLength(3, GridUnitType.Star) });
+        var detailPanel = new W.DockPanel { Margin = new Thickness(6, 4, 6, 6) };
+        var detailHeading = EditorUi.Text("Vollständige Diagnose – oben eine Zeile auswählen");
+        W.DockPanel.SetDock(detailHeading, W.Dock.Top); detailPanel.Children.Add(detailHeading);
         var detailButtons = new W.StackPanel { Orientation = W.Orientation.Horizontal };
         var firstRule = EditorUi.Button("Erste Regel bearbeiten", () => { if (diagnostics.SelectedItem is Diagnostic finding) EditDiagnosticMapping(finding); });
         var secondRule = EditorUi.Button("Zweite Regel bearbeiten", () => { if (diagnostics.SelectedItem is Diagnostic finding) EditDiagnosticMapping(finding, second: true); });
         secondRule.Name = "ValidationSecondRule"; RegisterName(secondRule.Name, secondRule);
         detailButtons.Children.Add(firstRule); detailButtons.Children.Add(secondRule);
         W.DockPanel.SetDock(detailButtons, W.Dock.Bottom); detailPanel.Children.Add(detailButtons);
-        var details = new W.TextBox { Name = "ValidationDetails", IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Height = 115,
+        var details = new W.TextBox { Name = "ValidationDetails", IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = W.ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top };
         RegisterName(details.Name, details);
         System.Windows.Automation.AutomationProperties.SetName(details, "Vollständige Diagnose");
-        details.SetBinding(W.TextBox.TextProperty, new Binding("SelectedItem.Message") { Source = diagnostics,
-            Mode = System.Windows.Data.BindingMode.OneWay, FallbackValue = "", TargetNullValue = "" });
         detailPanel.Children.Add(details);
         detailButtons.Visibility = Visibility.Collapsed;
-        diagnostics.SelectionChanged += (_, _) => detailButtons.Visibility = diagnostics.SelectedItem is Diagnostic { SecondRuleId: not null }
-            ? Visibility.Visible : Visibility.Collapsed;
-        W.DockPanel.SetDock(detailPanel, W.Dock.Bottom); validation.Children.Add(detailPanel); validation.Children.Add(diagnostics);
+        diagnostics.SelectionChanged += (_, _) =>
+        {
+            var finding = diagnostics.SelectedItem as Diagnostic;
+            detailHeading.Text = finding == null ? "Vollständige Diagnose – oben eine Zeile auswählen"
+                : $"Vollständige Diagnose – {finding.SeverityLabel}: {finding.Path}";
+            detailHeading.ToolTip = finding?.Code;
+            details.Text = finding?.Message ?? "";
+            details.Select(0, 0);
+            details.ScrollToHome();
+            detailButtons.Visibility = finding?.SecondRuleId != null ? Visibility.Visible : Visibility.Collapsed;
+        };
+        validation.Children.Add(diagnostics);
+        W.Grid.SetRow(detailPanel, 1); validation.Children.Add(detailPanel);
         tabs.Items.Add(new W.TabItem { Header = "7  Validierung", Content = validation });
         SetQuantityContent(null);
         tabs.Items.Add(quantityTab);
@@ -546,7 +561,8 @@ public sealed class AvaTemplateWindow : Window
             if (string.IsNullOrWhiteSpace(path) || closing || !IsSaveCurrent(originalEditor, document)) return;
             EnsureSaveExtension(path, ".x82");
             path = Path.GetFullPath(path);
-            var destination = ChooseSaveDestination(path, document);
+            var destination = AvaExportDestination.Choose(path, ProtectedSavePaths(), ConfirmFileReplacement,
+                document.LvCatalog.Source, () => ProtectedSavePaths());
             if (destination == null || closing || !IsSaveCurrent(originalEditor, document)) return;
             X82QuantityWriter.SaveCatalog(path, document, supplementsOnly, ProtectedSavePaths(), destination);
             status.Text = supplementsOnly
@@ -1121,14 +1137,18 @@ public sealed class AvaTemplateWindow : Window
             {
                 var replacement = new TemplateEditor();
                 if (import) replacement.ImportDraftJson(TemplateJson.Serialize(TemplateJson.Load(path)));
-                else replacement.OpenDraft(TemplateJson.Load(Path.GetFullPath(path)), Path.GetFullPath(path));
+                else
+                {
+                    string fullPath = Path.GetFullPath(path);
+                    replacement.OpenDraft(TemplateJson.LoadSnapshot(fullPath), fullPath);
+                }
                 return replacement;
             }
             var candidate = ReadCandidate();
             bool hadPendingEdits = editor.IsDirty;
             if (!ConfirmPending()) return false;
             if (hadPendingEdits) candidate = ReadCandidate();
-            if (!import) workspace.RememberForEditing(candidate.FilePath!);
+            if (!import) workspace.RememberValidatedPath(candidate.FilePath!);
             editor = candidate;
             importedTemplatePath = import ? Path.GetFullPath(path) : null;
             childEditors.Cancel();
@@ -1145,11 +1165,16 @@ public sealed class AvaTemplateWindow : Window
             var originalEditor = editor;
             var document = editor.Document;
             TemplateEditor.EnsureValid(document);
+            string json = TemplateJson.Serialize(document);
+            string? path = originalEditor.FilePath;
+            string? workingPath = !saveAs && path != null ? Path.GetFullPath(path) : null;
+            // Check the bytes from the open or last publish before requesting draft consent,
+            // then use the same checked snapshot again at publication (no locks held in the UI).
+            var destination = workingPath == null ? null : AvaTemplateDestination.ChooseWorking(workingPath, document,
+                ProtectedSavePaths(workingPath), originalEditor.WorkingFileHash, () => ProtectedSavePaths(workingPath));
             var warnings = TemplateValidator.Validate(document).Count(d => d.Severity == DiagnosticSeverity.Warning);
             if (warnings > 0 && !(DraftPrompt?.Invoke(warnings) ?? (System.Windows.MessageBox.Show(this, $"{warnings} Hinweise in der Validierung. Als Entwurf speichern?", "AVA-Vorlage", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes))) return false;
-            string? path = originalEditor.FilePath;
-            bool saveWorking = !saveAs && path != null;
-            if (!saveWorking)
+            if (workingPath == null)
             {
                 if (SavePathSelector != null) path = SavePathSelector();
                 else { var dialog = SaveDialog("AVA-Vorlage speichern"); if (dialog.ShowDialog(this) != true) return false; path = dialog.FileName; }
@@ -1158,14 +1183,14 @@ public sealed class AvaTemplateWindow : Window
             }
             if (!IsSaveCurrent(originalEditor, document)) return false;
             string selectedPath = Path.GetFullPath(path!);
-            var workingPath = saveWorking ? selectedPath : null;
-            var destination = ChooseSaveDestination(selectedPath, document, workingPath);
-            if (destination == null || !IsSaveCurrent(originalEditor, document)) return false;
+            destination ??= ChooseSaveDestination(selectedPath, document);
+            if (destination == null || !IsSaveCurrent(originalEditor, document) || TemplateJson.Serialize(document) != json) return false;
 
             // Until both writes succeed, retain the previous editing path and dirty baseline.
-            var candidate = new TemplateEditor(); candidate.ImportJson(TemplateJson.Serialize(document));
+            var candidate = new TemplateEditor(); candidate.ImportJson(json);
             candidate.SaveAs(selectedPath, destination, ProtectedSavePaths(workingPath));
-            try { workspace.Remember(selectedPath); }
+            if (workingPath != null) originalEditor.NoteWorkingFilePublication(candidate);
+            try { workspace.RememberValidatedPath(selectedPath); }
             catch (Exception ex) when (IsSaveError(ex))
             {
                 throw new IOException("Vorlage gespeichert unter „" + selectedPath + "“, aber der Arbeitsbereich konnte nicht aktualisiert werden: " + ex.Message, ex);
@@ -1222,12 +1247,12 @@ public sealed class AvaTemplateWindow : Window
             ProtectTemplate(editor.FilePath), importedTemplatePath, sourcePath, LvExportProjectPath]).ToArray();
     }
 
-    private AvaExportDestination? ChooseSaveDestination(string path, AvaTemplate document, string? workingPath = null) =>
-        AvaExportDestination.Choose(path, ProtectedSavePaths(workingPath), target => workingPath != null ||
-            (OverwritePrompt?.Invoke(target) ?? (System.Windows.MessageBox.Show(this,
-                "Die vorhandene Datei ersetzen?\n\n" + target, "AVA – Datei ersetzen?", MessageBoxButton.YesNo,
-                MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)),
-            document.LvCatalog.Source, () => ProtectedSavePaths(workingPath));
+    private AvaTemplateDestination? ChooseSaveDestination(string path, AvaTemplate document) =>
+        AvaTemplateDestination.Choose(path, document, ProtectedSavePaths(), ConfirmFileReplacement, () => ProtectedSavePaths());
+
+    private bool ConfirmFileReplacement(string path) => OverwritePrompt?.Invoke(path) ??
+        (System.Windows.MessageBox.Show(this, "Die vorhandene Datei ersetzen?\n\n" + path, "AVA – Datei ersetzen?", MessageBoxButton.YesNo,
+            MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes);
     private void PostSelectedBgk(Func<BgkRevitType, BgkRevitRequest> makeRequest)
     {
         // The parent BGK and the selected type carry their original IDs. Never
@@ -1533,7 +1558,9 @@ public sealed class AvaTemplateWindow : Window
                     var item = new W.TreeViewItem
                     {
                         Tag = node,
-                        Header = new W.TextBlock { Text = node.Label, FontWeight = node.IsLvSupplement || node.IsLvProjectTitle ? System.Windows.FontWeights.Bold : System.Windows.FontWeights.Normal, TextWrapping = TextWrapping.Wrap, MaxWidth = 1000, Margin = new Thickness(3, 4, 3, 4) },
+                        Padding = new Thickness(2, 4, 8, 4),
+                        // A capped, stretched header centers itself in a wide row. Keep the cap for wrapping, not alignment.
+                        Header = new W.TextBlock { Text = node.Label, FontWeight = node.IsLvSupplement || node.IsLvProjectTitle ? System.Windows.FontWeights.Bold : System.Windows.FontWeights.Normal, TextWrapping = TextWrapping.Wrap, MaxWidth = 1000, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 3, 4) },
                         IsExpanded = expansion.GetValueOrDefault(node.Identity)
                     };
                     EditorUi.SelectTreeItemOnClick(item);
@@ -1580,11 +1607,13 @@ public sealed class AvaTemplateWindow : Window
         var rows = editor.Document.ParameterCatalog.Entries.Select(p => new CatalogRow(p.Guid.ToString(), p.Spec, p.Name, p.Group));
         catalog.ItemsSource = rows.Where(r => r.ToString().Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
     }
+    private static W.TreeView CatalogTree() => new() { Margin = new Thickness(0, 6, 6, 6), Padding = new Thickness(0, 4, 4, 4) };
     private static W.DataGrid Table() => new() { AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false, CanUserDeleteRows = false, SelectionMode = W.DataGridSelectionMode.Single, HeadersVisibility = W.DataGridHeadersVisibility.Column, GridLinesVisibility = W.DataGridGridLinesVisibility.Horizontal, Margin = new Thickness(6), EnableRowVirtualization = true };
     private void AddColumn(W.DataGrid grid, string header, string path, double width, bool star = false)
     {
         var style = new Style(typeof(W.TextBlock), (Style)FindResource("Ui.TextBlock")); style.Setters.Add(new Setter(W.TextBlock.TextWrappingProperty, TextWrapping.Wrap)); style.Setters.Add(new Setter(W.TextBlock.MarginProperty, new Thickness(4)));
-        if (path == "Message") style.Setters.Add(new Setter(W.ToolTipService.ToolTipProperty, new Binding(path)));
+        if (grid == diagnostics && path == nameof(Diagnostic.Summary))
+            style.Setters.Add(new Setter(W.ToolTipService.ToolTipProperty, new Binding(nameof(Diagnostic.Message))));
         grid.Columns.Add(new W.DataGridTextColumn { Header = header, Binding = new Binding(path), Width = new W.DataGridLength(width, star ? W.DataGridLengthUnitType.Star : W.DataGridLengthUnitType.Pixel), MinWidth = 50, ElementStyle = style });
     }
 

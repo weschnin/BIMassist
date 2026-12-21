@@ -69,8 +69,11 @@ internal static class OverlapDiagnosticsTests
         t.Mappings = [a, b];
 
         string message = Overlaps(t).Single().Message;
-        Check(message.Contains("Bedingungen (beide Regeln):", StringComparison.Ordinal),
-            "Duplicate diagnostics must expose a readable summary of the actual conditions");
+        int first = message.IndexOf(a.Id.ToString(), StringComparison.Ordinal);
+        int second = message.IndexOf(b.Id.ToString(), StringComparison.Ordinal);
+        Check(first >= 0 && second > first, "Duplicate diagnostics must identify both rule sections");
+        var firstRule = message[first..second];
+        var secondRule = message[second..];
         foreach (var condition in new[]
         {
             "AVA_EinhaeuptigeSchalung (Instanz) = Ja",
@@ -78,7 +81,8 @@ internal static class OverlapDiagnosticsTests
             "Breite (Typ) ≤ 0,6 m",
             "AVA_Bauteilhoehe (Instanz) ≤ 3 m"
         })
-            Check(message.Contains(condition, StringComparison.Ordinal), "Missing condition explanation: " + condition);
+            Check(firstRule.Contains(condition, StringComparison.Ordinal) && secondRule.Contains(condition, StringComparison.Ordinal),
+                "Missing condition explanation in a rule section: " + condition);
         Console.WriteLine("PASS duplicate-rule warnings explain the exact human-readable condition set");
     }
 

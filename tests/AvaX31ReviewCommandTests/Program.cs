@@ -17,7 +17,8 @@ internal static class Program
         {
             if (!condition) throw new Exception(message);
         }
-        var cases = new Action[] { QuantityRunWindowTests.MandatoryCatalogColumns, QuantityRunWindowTests.DescriptionFitsAllRecords, QuantityRunWindowTests.MarksCurrentRevitSelection };
+        var cases = new Action[] { QuantityRunWindowTests.MandatoryCatalogColumns, QuantityRunWindowTests.DescriptionFitsAllRecords,
+            QuantityRunWindowTests.NativeHeaderGrippersPersistManualWidths, QuantityRunWindowTests.MarksCurrentRevitSelection };
         var failures = new List<Exception>();
         foreach (var test in cases)
             try { test(); }

@@ -805,7 +805,7 @@ internal static class ExecuteTests
             Equal(Result.Failed, f.Execute()); f.NoOutput();
             var details = TaskDialog.ShownDialogs.Single().ExpandedContent;
             Contains(f.TemplatePath, details); Contains("BGK 001 / Typ 02", details);
-            Contains("LV 0010", details); Contains("AVA_DN Equal 625 mm", details);
+            Contains("LV 0010", details); Contains("AVA_DN (Typ) Equal 625 mm", details);
             Contains(template.Mappings[0].Id.ToString(), details);
             Check(!details.Contains("Element 429496: Element 429496"), "Element prefix is duplicated");
             Equal(0, CommonDialog.Shown.Count); Equal(0, TaskDialog.Confirmations.Count);

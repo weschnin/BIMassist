@@ -67,7 +67,7 @@ internal static class Program
             edit.Positions[2].Quantity!.ConstantValue = 9.75m;
             reopened.UpsertMapping(edit);
             SaveWithOverwriteConsent(reopened, saved);
-            reopened.Export(exported, AvaExportDestination.Choose(exported, [], _ => true)
+            reopened.Export(exported, AvaTemplateDestination.Choose(exported, reopened.Document, [], _ => true)
                 ?? throw new Exception("Test overwrite consent was unexpectedly cancelled."), []);
             var final = TemplateJson.Load(exported);
             NoErrors(final);
@@ -79,7 +79,7 @@ internal static class Program
     }
 
     private static void SaveWithOverwriteConsent(TemplateEditor editor, string path) =>
-        editor.SaveAs(path, AvaExportDestination.Choose(path, [], _ => true)
+        editor.SaveAs(path, AvaTemplateDestination.Choose(path, editor.Document, [], _ => true)
             ?? throw new Exception("Test overwrite consent was unexpectedly cancelled."), []);
 
     private static void ManualIntegerUnit()

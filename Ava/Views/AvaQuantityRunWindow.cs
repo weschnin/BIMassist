@@ -27,6 +27,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
 
     private const string ResultFormat = "0.###";
     private const string PriceFormat = "0.00";
+    private const double MaxPersistedColumnWidth = 10000; // Width limit shared by the persisted layout and XLSX export.
     private static readonly CultureInfo PriceCulture = CultureInfo.GetCultureInfo("de-DE");
     private const string ComputedHelp = "Der Status wird pro Revit-ElementID gespeichert. Alle Zeilen mit derselben ElementID teilen diesen Status. "
         + "Bei einer ausgewählten Zeile gilt die Änderung für alle ausgewählten Zeilen, sonst nur für die angeklickte Zeile.";
@@ -39,6 +40,9 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private readonly Action<bool> postRecalculate;
     private readonly Action<IReadOnlyList<string>, bool, bool>? postSetComputed;
     private readonly TextBlock status;
+    private readonly Button missingSelectionDetails;
+    private long[] missingSelectionIds = [];
+    private Window? missingSelectionWindow;
     private readonly TextBlock financialTotals;
     private readonly TextBlock financialWarning;
     private readonly TextBlock netAmount;
@@ -257,6 +261,8 @@ internal sealed class AvaQuantityRunWindow : UserControl
             CanUserDeleteRows = false,
             CanUserSortColumns = true,
             CanUserReorderColumns = true,
+            CanUserResizeColumns = true,
+            MaxColumnWidth = MaxPersistedColumnWidth,
             CanUserResizeRows = false,
             SelectionMode = DataGridSelectionMode.Extended,
             SelectionUnit = DataGridSelectionUnit.FullRow,
@@ -287,7 +293,6 @@ internal sealed class AvaQuantityRunWindow : UserControl
         AddColumn("BGK", nameof(RunRow.Bgk), 100, mandatory: true);
         AddColumn("Typ", nameof(RunRow.BgkTypeNumber), 85, mandatory: true);
         descriptionColumn = AddColumn("Beschreibung", nameof(RunRow.BgkTypeDescription), 120, mandatory: true);
-        descriptionColumn.CanUserResize = false;
         var descriptionText = new Style(typeof(TextBlock), DataGridTextColumn.DefaultElementStyle);
         // The spreadsheet/settings formats cap widths; exceptionally long text stays readable by wrapping.
         descriptionText.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.Wrap));
@@ -358,7 +363,17 @@ internal sealed class AvaQuantityRunWindow : UserControl
         footer.Children.Add(financialLine);
         financialWarning = ThemedText(new TextBlock { TextWrapping = TextWrapping.Wrap }, "Brush.Error");
         footer.Children.Add(financialWarning);
-        footer.Children.Add(status);
+        missingSelectionDetails = new Button
+        {
+            Name = "QuantityMissingSelectionDetails", Content = "Fehlende ElementIDs anzeigen (0) …", Visibility = Visibility.Collapsed,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8, 4, 0, 0)
+        };
+        missingSelectionDetails.Click += (_, _) => ShowMissingSelectionDetails();
+        var statusLine = new DockPanel();
+        DockPanel.SetDock(missingSelectionDetails, Dock.Right);
+        statusLine.Children.Add(missingSelectionDetails);
+        statusLine.Children.Add(status);
+        footer.Children.Add(statusLine);
         Grid.SetRow(footer, 4);
         layout.Children.Add(footer);
         Content = layout;
@@ -403,6 +418,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         cellMenu.Opened -= BuildCellMenu;
         cellMenu.IsOpen = columnMenu.IsOpen = false;
         saveAttempt = null;
+        SetMissingSelectionIds([]);
         attemptReportWindow?.Close();
         attemptReportWindow = null;
         foreach (var observer in columnObservers)
@@ -486,6 +502,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         if (presentationClosed) return;
         bool hadRun = CurrentRun != null;
         if (hadRun) preferredGrouping = SelectedGrouping();
+        if (!ReferenceEquals(CurrentRun, run)) SetMissingSelectionIds([]);
         CurrentRun = run;
         var previousSuppression = suppressSettings;
         suppressSettings = true;
@@ -559,7 +576,6 @@ internal sealed class AvaQuantityRunWindow : UserControl
 
     private void FitContentColumns(IEnumerable<DataGridColumn> columns)
     {
-        const double maxWidth = 10000; // Width limit shared by the persisted layout and XLSX export.
         var culture = grid.Language.GetEquivalentCulture();
         var font = new Typeface(grid.FontFamily, grid.FontStyle, FontWeights.SemiBold, grid.FontStretch);
         var dpi = VisualTreeHelper.GetDpi(grid).PixelsPerDip;
@@ -569,8 +585,16 @@ internal sealed class AvaQuantityRunWindow : UserControl
             if (manuallySizedColumns.Contains(column)) continue;
             double width = 60;
             var texts = (column is DataGridTextColumn
-                    ? rows.Select(row => row.Cell(ColumnKey(column.SortMemberPath)) is { } value
-                        ? value is decimal number ? FormatNumber(number, column.SortMemberPath, culture) : value.ToString() ?? "" : "")
+                    ? rows.Select(row => column.SortMemberPath switch
+                    {
+                        nameof(RunRow.UnitPrice) => row.UnitPriceText,
+                        nameof(RunRow.LinePrice) => row.LinePriceText,
+                        var property => row.Cell(ColumnKey(property)) switch
+                        {
+                            decimal number => FormatNumber(number, property, culture),
+                            var value => value?.ToString() ?? ""
+                        }
+                    })
                     : Enumerable.Empty<string>())
                 .Append(column.Header?.ToString() ?? "").Distinct(StringComparer.Ordinal);
             foreach (var text in texts)
@@ -579,9 +603,9 @@ internal sealed class AvaQuantityRunWindow : UserControl
                 var measured = new FormattedText(text, culture, grid.FlowDirection, font, grid.FontSize, Brushes.Black, null, formatting, dpi);
                 // Include header sort/filter chrome and every row, including virtualized rows.
                 width = Math.Max(width, Math.Ceiling(measured.WidthIncludingTrailingWhitespace + 40));
-                if (width >= maxWidth) break;
+                if (width >= MaxPersistedColumnWidth) break;
             }
-            column.Width = new DataGridLength(Math.Min(width, maxWidth));
+            column.Width = new DataGridLength(Math.Min(width, MaxPersistedColumnWidth));
         }
     }
 
@@ -842,7 +866,9 @@ internal sealed class AvaQuantityRunWindow : UserControl
         {
             if (!columns.TryGetValue(setting.Key, out var column) || !restored.Add(setting.Key)) continue;
             if (column is not MandatoryColumn) column.Visibility = setting.Visible ? Visibility.Visible : Visibility.Collapsed;
-            if (column != descriptionColumn && double.IsFinite(setting.Width) && setting.Width > 0) column.Width = new DataGridLength(setting.Width);
+            // Older descriptions were never resizable; their auto-fitted width is not a user preference.
+            if ((column != descriptionColumn || setting.ManuallySized) && double.IsFinite(setting.Width) && setting.Width > 0)
+                column.Width = new DataGridLength(setting.Width);
             if (setting.ManuallySized) manuallySizedColumns.Add(column);
             order.Add(column);
         }
@@ -915,17 +941,65 @@ internal sealed class AvaQuantityRunWindow : UserControl
         postSelection(selected, isolate);
     }
 
+    private void SetMissingSelectionIds(long[] ids)
+    {
+        if (missingSelectionIds.SequenceEqual(ids)) return;
+        missingSelectionIds = ids;
+        missingSelectionDetails.Visibility = ids.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        missingSelectionDetails.Content = $"Fehlende ElementIDs anzeigen ({ids.Length}) …";
+        missingSelectionWindow?.Close();
+    }
+
+    private void ShowMissingSelectionDetails()
+    {
+        if (presentationClosed || missingSelectionIds.Length == 0 || Window.GetWindow(this) is not { IsVisible: true } owner) return;
+        if (missingSelectionWindow is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+        var details = new TextBox
+        {
+            IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Margin = new Thickness(12),
+            Text = string.Join(Environment.NewLine, missingSelectionIds.Select(id => id.ToString(CultureInfo.InvariantCulture)))
+        };
+        AutomationProperties.SetName(details, "Revit-ElementIDs ohne Datensatz");
+        var window = new Window
+        {
+            Title = $"Revit-Auswahl – {missingSelectionIds.Length} Element(e) ohne Datensatz",
+            Owner = owner, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = 440, Height = 420, MinWidth = 340, MinHeight = 220, Content = details
+        };
+        BIMassist.UI.Services.ThemeService.Apply(window);
+        missingSelectionWindow = window;
+        window.Closed += (_, _) => missingSelectionWindow = null;
+        window.Show();
+        details.Focus();
+    }
+
     internal void MarkRevitSelection(IReadOnlyCollection<long> elementIds)
     {
+        if (presentationClosed) return;
         var ids = elementIds.ToHashSet();
         if (ids.Count == 0)
         {
             grid.ReplaceSelectedRows([]);
+            SetMissingSelectionIds([]);
             ShowStatus("Keine Elemente in Revit ausgewählt. Die Tabellenmarkierung wurde aufgehoben.");
             return;
         }
 
-        var matches = rows.Where(row => row.RevitElementIdNumber is { } id && ids.Contains(id)).ToHashSet();
+        var matches = new HashSet<RunRow>();
+        var missingIds = new HashSet<long>(ids);
+        // Compare with the complete current run, not the filtered view.
+        foreach (var row in rows)
+        {
+            if (row.RevitElementIdNumber is not { } id || !ids.Contains(id)) continue;
+            matches.Add(row);
+            missingIds.Remove(id);
+        }
         var removedFilters = columnFilters.Where(filter => matches.Any(row => !filter.Value.Contains(FilterValue(row, filter.Key))))
             .Select(filter => filter.Key).ToArray();
         foreach (var column in removedFilters) columnFilters.Remove(column);
@@ -946,8 +1020,8 @@ internal sealed class AvaQuantityRunWindow : UserControl
         var visibleMatches = grid.Items.Cast<RunRow>().Where(matches.Contains).ToArray();
         grid.ReplaceSelectedRows(visibleMatches);
         if (visibleMatches.Length > 0) grid.ScrollIntoView(visibleMatches[0]);
-        var matchedIds = matches.Select(row => row.RevitElementIdNumber).Distinct().Count();
-        ShowStatus($"{visibleMatches.Length} Tabellenzeile(n) markiert. {ids.Count - matchedIds} Revit-Element(e) ohne Datensatz."
+        SetMissingSelectionIds(missingIds.Order().ToArray());
+        ShowStatus($"{visibleMatches.Length} Tabellenzeile(n) markiert. {missingIds.Count} Revit-Element(e) ohne Datensatz im aktuellen Mengenlauf."
             + (removedFilters.Length == 0 ? "" : $" Tabellenfilter zurückgesetzt, damit alle passenden Zeilen sichtbar sind: {string.Join(", ", removedFilters.Select(column => column.Header))}."));
     }
 
@@ -1006,12 +1080,22 @@ internal sealed class AvaQuantityRunWindow : UserControl
         DataGridTextColumn column = mandatory ? new MandatoryColumn() : new DataGridTextColumn();
         column.Header = header;
         column.SortMemberPath = property == nameof(RunRow.RevitElementId) ? nameof(RunRow.RevitElementIdNumber) : property;
-        column.Binding = new Binding(property)
+        column.Binding = new Binding(property switch
+        {
+            nameof(RunRow.UnitPrice) => nameof(RunRow.UnitPriceText),
+            nameof(RunRow.LinePrice) => nameof(RunRow.LinePriceText),
+            _ => property
+        })
         {
             Mode = BindingMode.OneWay,
-            StringFormat = IsPriceColumn(property) ? PriceFormat : property == nameof(RunRow.Result) ? ResultFormat : null,
-            ConverterCulture = IsPriceColumn(property) ? PriceCulture : null
+            StringFormat = property == nameof(RunRow.Result) ? ResultFormat : null
         };
+        if (IsPriceColumn(property))
+        {
+            var priceText = new Style(typeof(TextBlock), DataGridTextColumn.DefaultElementStyle);
+            priceText.Setters.Add(new Setter(TextBlock.TextAlignmentProperty, TextAlignment.Right));
+            column.ElementStyle = priceText;
+        }
         column.Width = new DataGridLength(width);
         if (mandatory) column.MinWidth = Math.Min(width, 100);
         column.CanUserReorder = true;
@@ -1155,6 +1239,10 @@ internal sealed class AvaQuantityRunWindow : UserControl
         public bool MissingPrice => !unitPrice.HasValue;
         public decimal? UnitPrice => unitPrice is { } price ? RoundPrice(price) : null;
         public decimal? LinePrice => linePrice;
+        // Presentation only; sorting, filtering and export still use the nullable decimal amounts.
+        public string UnitPriceText => UnitPrice is { } price
+            ? price.ToString(PriceFormat, PriceCulture) + (string.IsNullOrWhiteSpace(Unit) ? " €" : " €/" + Unit) : "";
+        public string LinePriceText => LinePrice is { } price ? price.ToString(PriceFormat, PriceCulture) + " €" : "";
         public bool IsComputed => computed;
         public string Kurztext => record.Kurztext;
         public string Unit => record.Unit;

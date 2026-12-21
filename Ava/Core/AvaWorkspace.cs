@@ -41,18 +41,18 @@ public sealed class AvaWorkspace
     }
 
     public void Remember(string path)
-        => Remember(path, requireSemanticValidation: true);
+    {
+        EnsureTemplatePath(path);
+        TemplateEditor.EnsureValid(TemplateJson.Load(path));
+        RememberValidatedPath(path);
+    }
 
-    internal void RememberForEditing(string path)
-        => Remember(path, requireSemanticValidation: false);
-
-    private void Remember(string path, bool requireSemanticValidation)
+    // The editor already validated the bytes it opened or published; don't read a possibly newer file here.
+    internal void RememberValidatedPath(string path)
     {
         EnsureTemplatePath(path);
         string fullPath = Path.GetFullPath(path);
         string fullSettingsPath = Path.GetFullPath(settingsPath);
-        var template = TemplateJson.Load(fullPath);
-        if (requireSemanticValidation) TemplateEditor.EnsureValid(template);
         Directory.CreateDirectory(Path.GetDirectoryName(fullSettingsPath)!);
         string temporary = fullSettingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -67,21 +67,21 @@ public sealed class AvaWorkspace
     }
 
     /// <summary>Loads and semantically validates the last template for quantity calculation.</summary>
-    public AvaTemplate LoadLast() => LoadLast(requireSemanticValidation: true);
+    public AvaTemplate LoadLast() => LoadLastSnapshot(requireSemanticValidation: true).Template;
 
     /// <summary>Loads a structurally valid working template so the editor can display and repair semantic diagnostics.</summary>
-    internal AvaTemplate LoadLastForEditing() => LoadLast(requireSemanticValidation: false);
+    internal (AvaTemplate Template, string Hash) LoadLastForEditing() => LoadLastSnapshot(requireSemanticValidation: false);
 
-    private AvaTemplate LoadLast(bool requireSemanticValidation)
+    private (AvaTemplate Template, string Hash) LoadLastSnapshot(bool requireSemanticValidation)
     {
         try
         {
             if (settingsError != null) throw new InvalidDataException(settingsError);
             if (string.IsNullOrWhiteSpace(LastTemplatePath)) throw new InvalidDataException("Noch keine AVA-Vorlage gespeichert oder geöffnet.");
             if (!Path.IsPathFullyQualified(LastTemplatePath)) throw new InvalidDataException("Der gespeicherte Vorlagenpfad ist nicht absolut.");
-            var template = TemplateJson.Load(LastTemplatePath);
-            if (requireSemanticValidation) TemplateEditor.EnsureValid(template);
-            return template;
+            var snapshot = TemplateJson.LoadSnapshot(LastTemplatePath);
+            if (requireSemanticValidation) TemplateEditor.EnsureValid(snapshot.Template);
+            return snapshot;
         }
         catch (Exception ex) when (IsFileError(ex))
         {

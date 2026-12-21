@@ -16,44 +16,49 @@ public sealed class TemplateEditor
 {
     public AvaTemplate Document { get; private set; } = new();
     public string? FilePath { get; private set; }
+    internal string? WorkingFileHash { get; private set; }
     private bool allowInvalidDraft;
     internal bool AllowsInvalidDraft => allowInvalidDraft;
     private string baseline;
     public bool IsDirty => TemplateJson.Serialize(Document) != baseline;
     public TemplateEditor() { baseline = TemplateJson.Serialize(Document); }
-    public void New() { Document = new(); FilePath = null; allowInvalidDraft = false; baseline = TemplateJson.Serialize(Document); }
+    public void New() { Document = new(); FilePath = null; WorkingFileHash = null; allowInvalidDraft = false; baseline = TemplateJson.Serialize(Document); }
     public void Open(string path)
     {
-        var candidate = TemplateJson.Load(path); EnsureValid(candidate);
-        Document = candidate; FilePath = path; allowInvalidDraft = false; baseline = TemplateJson.Serialize(candidate);
+        var (candidate, hash) = TemplateJson.LoadSnapshot(path); EnsureValid(candidate);
+        Document = candidate; FilePath = path; WorkingFileHash = hash; allowInvalidDraft = false; baseline = TemplateJson.Serialize(candidate);
     }
-    internal void OpenDraft(AvaTemplate candidate, string path)
+    internal void OpenDraft((AvaTemplate Template, string Hash) snapshot, string path)
     {
-        var draft = TemplateJson.Copy(candidate);
+        var draft = snapshot.Template;
         EnsureStructurallyValid(draft);
-        Document = draft; FilePath = path; allowInvalidDraft = HasErrors(draft); baseline = TemplateJson.Serialize(draft);
+        Document = draft; FilePath = path; WorkingFileHash = snapshot.Hash; allowInvalidDraft = HasErrors(draft); baseline = TemplateJson.Serialize(draft);
     }
     public void ImportJson(string json)
     {
         var candidate = TemplateJson.Deserialize(json); EnsureValid(candidate);
-        Document = candidate; FilePath = null; allowInvalidDraft = false; baseline = "";
+        Document = candidate; FilePath = null; WorkingFileHash = null; allowInvalidDraft = false; baseline = "";
     }
     internal void ImportDraftJson(string json)
     {
         var candidate = TemplateJson.Deserialize(json);
         EnsureStructurallyValid(candidate);
-        Document = candidate; FilePath = null; allowInvalidDraft = HasErrors(candidate); baseline = "";
+        Document = candidate; FilePath = null; WorkingFileHash = null; allowInvalidDraft = HasErrors(candidate); baseline = "";
     }
     public void SaveAs(string path) => SaveAs(path, null, []);
 
-    internal void SaveAs(string path, AvaExportDestination? destination, IEnumerable<string?> protectedPaths)
+    internal void SaveAs(string path, AvaTemplateDestination? destination, IEnumerable<string?> protectedPaths)
     {
-        EnsureValid(Document); TemplateJson.SaveChecked(path, Document, destination, protectedPaths);
+        EnsureValid(Document); WorkingFileHash = TemplateJson.SaveChecked(path, Document, destination, protectedPaths);
         FilePath = path; allowInvalidDraft = false; baseline = TemplateJson.Serialize(Document);
     }
+
+    // Publishing and updating per-user settings are separate writes. Remember the bytes we wrote
+    // to the established path even if a settings failure keeps the pending-edit guard in place.
+    internal void NoteWorkingFilePublication(TemplateEditor saved) => WorkingFileHash = saved.WorkingFileHash;
     public void Export(string path) => Export(path, null, []);
 
-    internal void Export(string path, AvaExportDestination? destination, IEnumerable<string?> protectedPaths)
+    internal void Export(string path, AvaTemplateDestination? destination, IEnumerable<string?> protectedPaths)
     {
         EnsureValid(Document); TemplateJson.SaveChecked(path, Document, destination, protectedPaths.Append(FilePath));
     }

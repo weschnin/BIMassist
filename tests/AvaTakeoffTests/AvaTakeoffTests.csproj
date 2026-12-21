@@ -16,6 +16,8 @@
     <Compile Include="../../Ava/Core/TemplateJson.cs" Link="Core/TemplateJson.cs" />
     <Compile Include="../../Ava/Core/AvaExportDestination.cs" Link="Core/AvaExportDestination.cs" />
     <Compile Include="../../Ava/Core/AvaExportWindows.cs" Link="Core/AvaExportWindows.cs" />
+    <Compile Include="../../Ava/Core/AvaTemplateDestination.cs" Link="Core/AvaTemplateDestination.cs" />
+    <Compile Include="../../Ava/Core/AvaTemplateWindows.cs" Link="Core/AvaTemplateWindows.cs" />
     <Compile Include="../../Ava/Core/QuantityFormula.cs" Link="Core/QuantityFormula.cs" />
     <Compile Include="../../Ava/Core/UnitCatalog.cs" Link="Core/UnitCatalog.cs" />
     <Compile Include="../../Ava/Core/QuantityTakeoff.cs" Link="Core/QuantityTakeoff.cs" Condition="Exists('../../Ava/Core/QuantityTakeoff.cs')" />

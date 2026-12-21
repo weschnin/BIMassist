@@ -2,7 +2,9 @@ using BIMassist.Ava.Core;
 using BIMassist.Ava.Views;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 
 internal static class QuantityRunWindowTests
 {
@@ -30,8 +32,16 @@ internal static class QuantityRunWindowTests
         foreach (var child in System.Windows.LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
             foreach (var descendant in Descendants<T>(child)) yield return descendant;
     }
-    private static TextBlock Status(AvaQuantityRunWindow window) => ((Grid)window.Content).Children.OfType<StackPanel>()
-        .Single(panel => System.Windows.Controls.Grid.GetRow(panel) == 4).Children.OfType<TextBlock>()
+    private static IEnumerable<T> VisualDescendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if (child is T match) yield return match;
+            foreach (var descendant in VisualDescendants<T>(child)) yield return descendant;
+        }
+    }
+    private static TextBlock Status(AvaQuantityRunWindow window) => Descendants<TextBlock>(window)
         .Single(text => text.Name == "QuantityStatus");
     internal static ComboBox Grouping(AvaQuantityRunWindow window) => Descendants<ComboBox>((Grid)window.Content)
         .Single(combo => combo.DisplayMemberPath == "DisplayName");
@@ -231,6 +241,60 @@ internal static class QuantityRunWindowTests
         finally { ClosePane(window); }
     }
 
+    internal static void NativeHeaderGrippersPersistManualWidths()
+    {
+        var saved = new AvaQuantityViewSettings
+        {
+            Columns = [new("BgkTypeDescription", 0, true, 110), new("Result", 1, true, 170, true)],
+            UsesIndependentColumnOrder = true
+        };
+        var run = Run(Record() with { BgkTypeDescription = "Eine Bauteilbeschreibung" });
+        var changed = new List<AvaQuantityViewSettings>();
+        var pane = WithSettings(run, saved, changed.Add);
+        try
+        {
+            ShowPane(pane);
+            var grid = Grid(pane);
+            pane.UpdateLayout();
+            foreach (var (column, index) in grid.Columns.OrderBy(column => column.DisplayIndex).Select((column, i) => (column, i)))
+            {
+                grid.ScrollIntoView(grid.Items[0], column);
+                pane.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                pane.UpdateLayout();
+                var header = VisualDescendants<DataGridColumnHeader>(grid).SingleOrDefault(header => header.Column == column)
+                    ?? throw new Exception($"The scrolled-to {column.Header} header must be realized.");
+                var thumb = (Thumb)header.Template.FindName("PART_RightHeaderGripper", header);
+                var prior = column.ActualWidth;
+                Check(thumb.IsVisible, $"{column.Header} must expose its native resize gripper.");
+                thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+                thumb.RaiseEvent(new DragDeltaEventArgs(26, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+                thumb.RaiseEvent(new DragCompletedEventArgs(26, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+                pane.UpdateLayout();
+                Check(Math.Abs(column.ActualWidth - prior - 26) < 1
+                    && changed.Count > 0 && changed[^1].Columns[index] is { ManuallySized: true } resized
+                    && Math.Abs(resized.Width - column.ActualWidth) < 1,
+                    $"Dragging {column.Header} must resize it and post its manual width.");
+                Check(changed[^1].Columns.Count(setting => setting.ManuallySized) == Math.Max(2, index + 1),
+                    $"Dragging {column.Header} must not turn untouched auto widths into manual widths.");
+            }
+            var manual = Capture(pane);
+            var recalculated = Run(Record() with { BgkTypeDescription = new string('W', 250), Kurztext = new string('X', 80) });
+            pane.SetRun(recalculated);
+            Check(Capture(pane).Columns.SequenceEqual(manual.Columns), "Recalculation must retain manually dragged widths and order.");
+            var decoded = AvaQuantityViewSettingsCodec.Deserialize(AvaQuantityViewSettingsCodec.Serialize(manual));
+            var reopened = WithSettings(recalculated, decoded, _ => { });
+            try
+            {
+                ShowPane(reopened);
+                reopened.UpdateLayout();
+                Check(Capture(reopened).Columns.SequenceEqual(manual.Columns), "Reopening must restore every width and the saved order, including Beschreibung.");
+            }
+            finally { ClosePane(reopened); }
+        }
+        finally { ClosePane(pane); }
+        Console.WriteLine("PASS: native header resize on every quantity column, with manual widths retained on recalculation and reopen (real WPF).");
+    }
+
     internal static void MarksCurrentRevitSelection()
     {
         var records = new[] { Record("12") with { FamilyName = "Show", TypeName = "A" },
@@ -272,7 +336,7 @@ internal static class QuantityRunWindowTests
             button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Check(requests == 1 && outbound == 0 && grid.SelectedItems.Count == 1,
                 "The explicit click must post only a read request, without modifying table selection before the result.");
-            window.MarkRevitSelection([12, 12, 9007199254740993L, 2, 999]);
+            window.MarkRevitSelection([12, 12, 9007199254740993L, 2, 999, 808, 999]);
             window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             var selected = grid.SelectedItems.Cast<object>().Select(item => Value(item, "RevitElementId")).ToHashSet();
             Check(selected.SetEquals(["12", "00012", "2", "9007199254740993"]) && grid.SelectedItems.Count == 5 && outbound == 0,
@@ -287,25 +351,66 @@ internal static class QuantityRunWindowTests
                 "Marking must scroll to the first match in the displayed group order, not the lowest matched ID.");
             var status = Status(window);
             var clear = Button(window, "Filter zurücksetzen");
-            Check(status.Text.Contains("5 Tabellenzeile(n) markiert") && status.Text.Contains("Tabellenfilter zurückgesetzt") && status.Text.EndsWith("Familie.")
-                && status.Text.Contains("1 Revit-Element(e) ohne Datensatz") && !ids.Contains("3") && clear.IsEnabled,
-                "The result must disclose removing the conflicting filter and retain compatible filters.");
+            var mixedStatus = status.Text;
+            var owner = Window.GetWindow(window)!;
+            var detailButton = Descendants<Button>(window).SingleOrDefault(item => item.Name == "QuantityMissingSelectionDetails");
+            Check(detailButton is { IsVisible: true, IsEnabled: true } && !mixedStatus.Contains("808"),
+                "Missing selection IDs must be available from a visible action, not embedded in the footer status.");
+            void OpenDetails() => detailButton!.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            OpenDetails();
+            var detailWindow = owner.OwnedWindows.OfType<Window>().Single();
+            var detail = Descendants<TextBox>(detailWindow).Single();
+            Check(detail.Text.Split(Environment.NewLine).SequenceEqual(["808", "999"]),
+                "The action must show exactly the distinct missing IDs for a mixed selection.");
+            detailWindow.Close();
+            Check(mixedStatus.Contains("5 Tabellenzeile(n) markiert") && mixedStatus.Contains("Tabellenfilter zurückgesetzt") && mixedStatus.EndsWith("Familie.")
+                && mixedStatus.Contains("2 Revit-Element(e) ohne Datensatz") && !ids.Contains("3") && clear.IsEnabled,
+                "A mixed selection must report the missing count from the complete run, disclose conflicting filters and retain compatible filters.");
             family = OpenCellMenu(grid, "FamilyName");
             Toggle(family, "Hide");
             Invoke(family, "Anwenden");
             window.MarkRevitSelection([9007199254740993L]);
             Check(grid.SelectedItems.Count == 1 && Equals(Value(grid.SelectedItems[0]!, "RevitElementId"), "9007199254740993")
+                && status.Text.Contains("0 Revit-Element(e) ohne Datensatz") && !status.Text.Contains("ElementIDs:")
                 && status.Text.Contains("Tabellenfilter zurückgesetzt"),
                 "A conflicting filter must refresh the visible rows even when the numeric ID sort is already in place.");
-            window.MarkRevitSelection([999]);
-            Check(grid.SelectedItems.Count == 0 && clear.IsEnabled && !GridIds(grid).Contains("3"),
-                "A nonmatching selection clears stale marks but does not clear unrelated filters.");
+            var beforeUnmatched = GridIds(grid);
+            var heightBeforeMissing = grid.ActualHeight;
+            var missing = Enumerable.Range(10000, 2000).Select(id => (long)id).Append(9007199254740994L).ToArray();
+            window.MarkRevitSelection(missing.Reverse().Concat(missing.Take(2)).ToArray());
+            window.UpdateLayout();
+            var entirelyUnmatchedStatus = status.Text;
+            Check(grid.SelectedItems.Count == 0 && clear.IsEnabled && GridIds(grid).SequenceEqual(beforeUnmatched)
+                && entirelyUnmatchedStatus.Contains("0 Tabellenzeile(n) markiert. 2001 Revit-Element(e) ohne Datensatz")
+                && !entirelyUnmatchedStatus.Contains("Tabellenfilter zurückgesetzt"),
+                "An entirely unmatched selection must report the missing count, clear stale marks, and keep filters and row order.");
+            Check(grid.ActualHeight >= heightBeforeMissing - 32 && !entirelyUnmatchedStatus.Contains("9007199254740994"),
+                "A large missing selection must not consume the grouped table viewport.");
+            window.ShowStatus("Status einer anderen Aktion");
+            OpenDetails();
+            OpenDetails();
+            detailWindow = owner.OwnedWindows.OfType<Window>().Single();
+            detail = Descendants<TextBox>(detailWindow).Single();
+            detailWindow.UpdateLayout();
+            Check(detail is { IsReadOnly: true, VerticalScrollBarVisibility: ScrollBarVisibility.Auto }
+                && detail.Text.Split(Environment.NewLine).SequenceEqual(missing.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                && detail.ActualHeight < 600 && VisualDescendants<ScrollViewer>(detail).Any(scroll => scroll.ScrollableHeight > 0),
+                "Unrelated status changes must leave every missing ID available in one bounded, scrollable detail window.");
+            detail.SelectAll();
+            Check(detail.SelectedText == detail.Text && ApplicationCommands.Copy.CanExecute(null, detail),
+                "All IDs must be selectable and copyable with the native command.");
             window.MarkRevitSelection([]);
-            Check(grid.SelectedItems.Count == 0 && status.Text.Contains("Keine Elemente in Revit ausgewählt") && outbound == 0,
-                "An empty Revit selection must clear stale row marks without writing back to Revit.");
+            Check(grid.SelectedItems.Count == 0 && status.Text.Contains("Keine Elemente in Revit ausgewählt") && outbound == 0
+                && !detailWindow.IsVisible && !detailButton!.IsVisible,
+                "An empty selection must clear the details and stale row marks without writing back to Revit.");
+            window.MarkRevitSelection([999]);
+            OpenDetails();
+            var closingDetail = owner.OwnedWindows.OfType<Window>().Single();
+            window.ClosePresentation();
+            Check(!closingDetail.IsVisible, "Closing the pane must close its missing-ID details.");
         }
         finally { ClosePane(window); }
-        Console.WriteLine("PASS: Revit-selection read button and filtered/grouped multi-row marking (real WPF).");
+        Console.WriteLine("PASS: Revit-selection marking, exact missing IDs for mixed/unmatched selections, and filter/group/scroll behavior (real WPF).");
     }
 
     private static bool IsInGridViewport(DataGrid grid, DataGridColumn column, object item)
@@ -439,18 +544,9 @@ internal static class QuantityRunWindowTests
         {
             ShowPane(window); window.UpdateLayout();
             var grid = Grid(window);
-            static IEnumerable<T> Descendants<T>(DependencyObject node) where T : DependencyObject
-            {
-                for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(node); i++)
-                {
-                    var child = System.Windows.Media.VisualTreeHelper.GetChild(node, i);
-                    if (child is T match) yield return match;
-                    foreach (var nested in Descendants<T>(child)) yield return nested;
-                }
-            }
             void Click(string property)
             {
-                var header = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grid)
+                var header = VisualDescendants<DataGridColumnHeader>(grid)
                     .Single(h => (h.Column as DataGridTextColumn)?.Binding is System.Windows.Data.Binding binding && binding.Path.Path == property);
                 typeof(System.Windows.Controls.Primitives.DataGridColumnHeader)
                     .GetMethod("OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -177,53 +178,52 @@ public static class TemplateJson
         [JsonRequired] public decimal? ConstantValue { get; set; }
         [JsonRequired] public string Unit { get; set; } = "";
     }
-    public static AvaTemplate Load(string path)
+    public static AvaTemplate Load(string path) => LoadSnapshot(path).Template;
+
+    internal static (AvaTemplate Template, string Hash) LoadSnapshot(string path)
     {
         using var stream = File.OpenRead(path);
+        var bytes = CatalogReaders.ReadBytes(stream);
+        return (Read(bytes), Hash(bytes));
+    }
+
+    internal static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+
+    internal static AvaTemplate Read(ReadOnlySpan<byte> bytes)
+    {
         try
         {
-            return Deserialize(new UTF8Encoding(false, true).GetString(CatalogReaders.ReadBytes(stream)).TrimStart('\uFEFF'));
+            return Deserialize(new UTF8Encoding(false, true).GetString(bytes).TrimStart('\uFEFF'));
         }
         catch (DecoderFallbackException ex)
         {
             throw new InvalidDataException("Ungültige UTF-8-Kodierung der AVA-Vorlage.", ex);
         }
     }
-    public static void Save(string path, AvaTemplate template)
-    {
-        var json = Serialize(template);
-        Deserialize(json); // verify structure before touching the destination
-        var fullPath = Path.GetFullPath(path);
-        var temporary = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporary, json, new UTF8Encoding(false));
-            // A same-directory replacement preserves the existing file if writing the temporary fails.
-            if (File.Exists(fullPath)) File.Replace(temporary, fullPath, null);
-            else File.Move(temporary, fullPath);
-            if (File.ReadAllText(fullPath, Encoding.UTF8) != json) throw new IOException("Gespeicherte Datei konnte nicht verifiziert werden.");
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
-    }
+    /// <summary>Save a structurally valid draft to a new file. Replacement needs editor authorization.</summary>
+    public static void Save(string path, AvaTemplate template) => SaveCore(path, template, null, [], requireSemanticValidation: false);
 
-    internal static void SaveChecked(string path, AvaTemplate template, AvaExportDestination? destination,
-        IEnumerable<string?> protectedPaths)
+    internal static string SaveChecked(string path, AvaTemplate template, AvaTemplateDestination? destination,
+        IEnumerable<string?> protectedPaths) => SaveCore(path, template, destination, protectedPaths, requireSemanticValidation: true);
+
+    private static string SaveCore(string path, AvaTemplate template, AvaTemplateDestination? destination,
+        IEnumerable<string?> protectedPaths, bool requireSemanticValidation)
     {
-        var source = template.LvCatalog.Source;
-        var paths = AvaExportDestination.UserSettingsPaths().Concat(protectedPaths)
-            .Append(source != null && Path.IsPathFullyQualified(source.FileName) ? source.FileName : null)
-            .ToArray();
+        var paths = protectedPaths.ToArray();
         var bytes = new UTF8Encoding(false, true).GetBytes(Serialize(template));
-        (destination ?? AvaExportDestination.NewFile(path, paths)).SavePrepared(path, output =>
+        var hash = Hash(bytes);
+        (destination ?? AvaTemplateDestination.Choose(path, template, paths)!).SavePrepared(path, template, paths, output =>
         {
             output.Write(bytes);
             output.Flush();
             output.Position = 0;
-            var saved = new UTF8Encoding(false, true).GetString(CatalogReaders.ReadBytes(output));
-            if (!string.Equals(saved, Encoding.UTF8.GetString(bytes), StringComparison.Ordinal))
+            var saved = CatalogReaders.ReadBytes(output);
+            if (!saved.AsSpan().SequenceEqual(bytes))
                 throw new IOException("Die gespeicherte JSON-Datei stimmt nicht mit der geprüften Ausgabe überein.");
-            TemplateEditor.EnsureValid(Deserialize(saved));
-        }, paths, source);
+            var readBack = Read(saved);
+            if (requireSemanticValidation) TemplateEditor.EnsureValid(readBack);
+        });
+        return hash;
     }
     public static T Copy<T>(T value) => JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value, Options), Options)!;
     private static void CheckJson(JsonElement element, string name, bool allowNull = false)

@@ -83,7 +83,7 @@ internal static class Program
             window.Width = window.MinWidth;
             ShowPane(window); Pump();
             var layout = (Grid)window.Content;
-            var toolbarButtons = Descendants(window).OfType<Button>().Where(button => button.Content is string).ToArray();
+            var toolbarButtons = Descendants(window).OfType<Button>().Where(button => button.Content is string && button.Name != "QuantityMissingSelectionDetails").ToArray();
             Check(toolbarButtons.Length >= 14, "All quantity actions must remain individually visible.");
             foreach (var theme in new[] { BIMassist.UI.Services.UiTheme.Light, BIMassist.UI.Services.UiTheme.Dark })
             {
@@ -150,9 +150,11 @@ internal static class Program
     private static void FinancialColumnsAndFilters()
     {
         var template = Template();
-        template.LvCatalog.Entries[0] = template.LvCatalog.Entries[0] with { UnitPrice = 10.005m };
-        template.LvCatalog.Entries[2] = template.LvCatalog.Entries[2] with { UnitPrice = 5m };
-        var run = Run(template);
+        template.LvCatalog.Entries[0] = template.LvCatalog.Entries[0] with { UnitPrice = 10.005m, Unit = "m²" };
+        template.LvCatalog.Entries[1] = template.LvCatalog.Entries[1] with { Unit = "St" };
+        var fixture = Run(template);
+        var run = fixture with { Records = [fixture.Records[0] with { Unit = "m²" },
+            fixture.Records[1] with { Unit = "St" }, fixture.Records[2]] };
         var window = Window(run);
         try
         {
@@ -164,16 +166,30 @@ internal static class Program
             Check(Column("Einheit").DisplayIndex == Column("Ergebnis").DisplayIndex + 1
                 && ep.DisplayIndex == Column("Einheit").DisplayIndex + 1 && gp.DisplayIndex == ep.DisplayIndex + 1,
                 "Einheit follows Ergebnis, with EP and GP immediately after it.");
-            var first = grid.Items[0];
-            grid.ScrollIntoView(first, gp); Pump();
-            Check((ep.GetCellContent(first) as TextBlock)?.Text == "10,01"
-                && (gp.GetCellContent(first) as TextBlock)?.Text == "20,01",
-                "EP and GP must show two decimals; GP uses the full source EP before rounding.");
+            void CheckPrices(int index, string expectedEp, string expectedGp)
+            {
+                var row = grid.Items[index];
+                grid.ScrollIntoView(row, gp); Pump();
+                var epText = ep.GetCellContent(row) as TextBlock;
+                var gpText = gp.GetCellContent(row) as TextBlock;
+                Check(epText?.Text == expectedEp && gpText?.Text == expectedGp,
+                    $"Row {index + 1} prices: expected '{expectedEp}' / '{expectedGp}', got '{epText?.Text}' / '{gpText?.Text}'.");
+                Check(epText is { TextAlignment: TextAlignment.Right, HorizontalAlignment: HorizontalAlignment.Stretch }
+                    && gpText is { TextAlignment: TextAlignment.Right, HorizontalAlignment: HorizontalAlignment.Stretch },
+                    "Both price cells must align their text with the right edge.");
+            }
+            CheckPrices(0, "10,01 €/m²", "20,01 €");
+            CheckPrices(1, "0,00 €/St", "0,00 €");
+            CheckPrices(2, "", "");
+            var table = window.CaptureTable();
+            Check(table.Rows.Select(row => row[ep.DisplayIndex]).SequenceEqual(new object?[] { 10.01m, 0m, null })
+                && table.Rows.Select(row => row[gp.DisplayIndex]).SequenceEqual(new object?[] { 20.01m, 0m, null }),
+                "Excel must receive unchanged numeric EP/GP values and null for missing prices.");
             var net = Descendants(window).OfType<TextBlock>().Single(t => t.Name == "QuantityNetAmount");
-            Check(net.Text == "30,01 €", "Initial total must include all row amounts.");
+            Check(net.Text == "20,01 €", "Initial total must include all priced rows.");
             var filter = typeof(AvaQuantityRunWindow).GetMethod("SetColumnFilter", BindingFlags.NonPublic | BindingFlags.Instance)!;
-            filter.Invoke(window, [Column("OZ"), new HashSet<object> { "1" }]); Pump();
-            Check(grid.Items.Count == 1 && net.Text == "20,01 €", "Filtering must immediately change the net total.");
+            filter.Invoke(window, [Column("OZ"), new HashSet<object> { "2" }]); Pump();
+            Check(grid.Items.Count == 1 && net.Text == "0,00 €", "Filtering must immediately change the net total.");
             filter.Invoke(window, [Column("OZ"), new HashSet<object>()]); Pump();
             Check(grid.Items.Count == 0 && net.Text == "0,00 €", "An empty view must not retain old totals.");
             window.SetRun(run with { Records = [run.Records[0] with { Result = 1m }] }); Pump();

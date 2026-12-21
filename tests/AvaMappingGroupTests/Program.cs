@@ -23,6 +23,27 @@ internal static class Program
                     foreach (var name in names)
                         Check(type.GetProperty(name)!.IsDefined(typeof(System.Text.Json.Serialization.JsonRequiredAttribute), false), type.Name + "." + name + " must be required");
             });
+            Test("Multiple-rule diagnosis names each rule's distinct quantity prescription", () => {
+                var template = ValidTemplate();
+                var first = template.Mappings.Single();
+                first.Conditions = [new RuleCondition {
+                    Source = new() { Kind = ParameterKind.ByName, Name = "DN", Spec = "LENGTH", Scope = ParameterScope.Instance },
+                    Operator = ConditionOperator.Equal, Operand = OperandKind.Numeric, Number = 100, Unit = "mm" }];
+                first.Positions = [new MappingPosition { LvItemId = "piece", Quantity = new QuantitySource {
+                    Kind = QuantityKind.Constant, Source = null, ConstantValue = 2, Unit = "St" } }];
+                var second = TemplateJson.Copy(first);
+                second.Id = Guid.NewGuid(); second.Positions[0].Id = Guid.NewGuid();
+                second.Positions[0].Quantity = new QuantitySource { Kind = QuantityKind.Formula, Source = null,
+                    Expression = "Length / 2", Unit = "St", Variables = [new FormulaVariable { Name = "Length",
+                        Source = new() { Kind = ParameterKind.ByName, Name = "Length", Spec = "LENGTH", Scope = ParameterScope.Type }, Unit = "m" }] };
+                template.Mappings.Add(second);
+                var diagnostic = TemplateValidator.Validate(template).Single(d => d.Code == "MULTIPLE_RULES");
+                Check(diagnostic.Message.Contains("OZ 01 – Stück (St)") && diagnostic.Message.Contains("Festwert 2 St")
+                    && diagnostic.Message.Contains("Formel Length / 2 → St") && diagnostic.Message.Contains("Length (Typ)")
+                    && diagnostic.Message.Contains("in m") && diagnostic.Message.Contains(first.Id.ToString())
+                    && diagnostic.Message.Contains(second.Id.ToString()),
+                    "Both human-readable quantity prescriptions, units, bindings, LV identity and rule IDs must be visible.");
+            });
             Test("Two sibling positions retain independent quantities and validate without group conflict", () => {
                 var template = ValidTemplate();
                 var serialized = TemplateJson.Serialize(template);
@@ -367,7 +388,7 @@ internal static class Program
                 try {
                     foreach (bool dirty in new[] { false, true }) {
                         string active = Path.Combine(directory, "active.json");
-                        editor.SaveAs(active, AvaExportDestination.Choose(active, [], _ => true)
+                        editor.SaveAs(active, AvaTemplateDestination.Choose(active, editor.Document, [], _ => true)
                             ?? throw new Exception("Test overwrite consent was unexpectedly cancelled."), []);
                         if (dirty) editor.Document.Name = "Unsaved";
                         var before = TemplateJson.Serialize(editor.Document); var document = editor.Document; var activePath = editor.FilePath;
@@ -410,7 +431,7 @@ internal static class Program
                 try {
                     foreach (bool dirty in new[] { false, true }) {
                         string active = Path.Combine(directory, "active.json");
-                        editor.SaveAs(active, AvaExportDestination.Choose(active, [], _ => true)
+                        editor.SaveAs(active, AvaTemplateDestination.Choose(active, editor.Document, [], _ => true)
                             ?? throw new Exception("Test overwrite consent was unexpectedly cancelled."), []);
                         if (dirty) editor.Document.Name = "Unsaved metadata";
                         var document = editor.Document; var before = TemplateJson.Serialize(document); var path = editor.FilePath;
