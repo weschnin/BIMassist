@@ -157,12 +157,20 @@ internal sealed class AvaTemplateDestination
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var existing = BorrowReadStream(original);
         const FileAttributes ordinary = FileAttributes.Archive | FileAttributes.Normal;
-        const AccessControlSections security = AccessControlSections.Access | AccessControlSections.Owner | AccessControlSections.Group;
+        // SMB redirectors may report a mapped owner/group for a new staging handle even though
+        // the inherited DACL is identical. Preserve the effective access policy; ownership alone
+        // is not a reason to block an explicitly confirmed template replacement.
+        const AccessControlSections security = AccessControlSections.Access;
         var special = attributes & ~ordinary;
-        if ((special & ~FileAttributes.Compressed) != 0 || special != (GetAttributes(output.SafeFileHandle) & ~ordinary)
-            || existing.GetAccessControl().GetSecurityDescriptorSddlForm(security) != output.GetAccessControl().GetSecurityDescriptorSddlForm(security)
-            || HasNamedStream(original))
-            throw new IOException("Die vorhandene Vorlage hat abweichende Dateiattribute, Zugriffsrechte oder Datenströme. Speichern Sie unter einem neuen Namen.");
+        bool attributesMatch = (special & ~FileAttributes.Compressed) == 0
+            && special == (GetAttributes(output.SafeFileHandle) & ~ordinary);
+        bool accessMatches = existing.GetAccessControl().GetSecurityDescriptorSddlForm(security)
+            == output.GetAccessControl().GetSecurityDescriptorSddlForm(security);
+        bool hasNamedStreams = HasNamedStream(original);
+        if (!attributesMatch || !accessMatches || hasNamedStreams)
+            throw new IOException("Die vorhandene Vorlage hat abweichende Dateiattribute, Zugriffsrechte oder Datenströme. "
+                + $"Prüfung: Attribute={(attributesMatch ? "OK" : "abweichend")}, Zugriffsrechte={(accessMatches ? "OK" : "abweichend")}, "
+                + $"zusätzliche Datenströme={(hasNamedStreams ? "vorhanden oder nicht prüfbar" : "keine")}. Speichern Sie unter einem neuen Namen.");
     }
 
     private sealed record FileState(FileId Id, long Length, DateTime Creation, DateTime Write, FileAttributes Attributes, string Hash);
@@ -218,7 +226,9 @@ internal sealed class AvaTemplateDestination
         }
     }
 
-    private static string UniqueName(string purpose, string extension) => ".ava-" + purpose + "-" + Guid.NewGuid().ToString("N") + extension;
+    // Do not lead with a dot: SMB/Samba shares commonly map dotfiles to the Hidden attribute,
+    // which disappears when the stage is renamed to a normal AVA filename and breaks replacement.
+    private static string UniqueName(string purpose, string extension) => "ava-" + purpose + "-" + Guid.NewGuid().ToString("N") + extension;
 
     private static string Normalize(string path)
     {

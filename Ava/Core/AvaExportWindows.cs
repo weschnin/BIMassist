@@ -175,6 +175,17 @@ internal sealed class AvaExportWindows : IDisposable
         return id;
     }
 
+    // FILE_ID_INFO is not implemented consistently by redirectors used for mapped SMB drives.
+    // The older handle query is already required for attributes/link counts and exposes the same
+    // volume + file-index identity contract on those filesystems.
+    internal static FileId LegacyIdentity(SafeFileHandle handle)
+    {
+        var info = Information(handle);
+        ulong index = ((ulong)info.IndexHigh << 32) | info.IndexLow;
+        if (index == 0) throw new IOException(AliasMessage);
+        return new FileId(info.VolumeSerial, index, 0);
+    }
+
     private static IOException IoError(string message, int error) =>
         new(message + " (" + new Win32Exception(error).Message + ")", unchecked((int)0x80070000) | error);
 

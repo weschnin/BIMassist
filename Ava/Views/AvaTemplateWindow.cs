@@ -1183,12 +1183,12 @@ public sealed class AvaTemplateWindow : Window
             }
             if (!IsSaveCurrent(originalEditor, document)) return false;
             string selectedPath = Path.GetFullPath(path!);
-            destination ??= ChooseSaveDestination(selectedPath, document);
+            destination ??= ChooseSaveDestination(selectedPath, document, allowTemplateTargets: saveAs);
             if (destination == null || !IsSaveCurrent(originalEditor, document) || TemplateJson.Serialize(document) != json) return false;
 
             // Until both writes succeed, retain the previous editing path and dirty baseline.
             var candidate = new TemplateEditor(); candidate.ImportJson(json);
-            candidate.SaveAs(selectedPath, destination, ProtectedSavePaths(workingPath));
+            candidate.SaveAs(selectedPath, destination, ProtectedSavePaths(workingPath, allowTemplateTargets: saveAs));
             if (workingPath != null) originalEditor.NoteWorkingFilePublication(candidate);
             try { workspace.RememberValidatedPath(selectedPath); }
             catch (Exception ex) when (IsSaveError(ex))
@@ -1235,20 +1235,22 @@ public sealed class AvaTemplateWindow : Window
             throw new InvalidDataException("Wählen Sie einen Dateinamen mit der Erweiterung " + extension + ".");
     }
 
-    private string?[] ProtectedSavePaths(string? workingPath = null)
+    private string?[] ProtectedSavePaths(string? workingPath = null, bool allowTemplateTargets = false)
     {
         var sourcePath = importedLvSource is { } imported && imported.Stamp == editor.Document.LvCatalog.Source
             ? imported.Path : null;
-        // Only ordinary Save may use the exact established working path. Settings,
-        // imported sources and the bound Revit project remain protected even then.
-        string? ProtectTemplate(string? path) => workingPath != null && path != null &&
+        // Save As is an explicit, target-specific user choice: existing AVA templates,
+        // including the current one, may be replaced after confirmation. Settings, source
+        // catalogs and the bound Revit project remain protected.
+        string? ProtectTemplate(string? path) => allowTemplateTargets ? null : workingPath != null && path != null &&
             string.Equals(Path.GetFullPath(path), workingPath, StringComparison.OrdinalIgnoreCase) ? null : path;
         return AvaExportDestination.UserSettingsPaths().Concat([workspace.SettingsPath, ProtectTemplate(workspace.LastTemplatePath),
-            ProtectTemplate(editor.FilePath), importedTemplatePath, sourcePath, LvExportProjectPath]).ToArray();
+            ProtectTemplate(editor.FilePath), allowTemplateTargets ? null : importedTemplatePath, sourcePath, LvExportProjectPath]).ToArray();
     }
 
-    private AvaTemplateDestination? ChooseSaveDestination(string path, AvaTemplate document) =>
-        AvaTemplateDestination.Choose(path, document, ProtectedSavePaths(), ConfirmFileReplacement, () => ProtectedSavePaths());
+    private AvaTemplateDestination? ChooseSaveDestination(string path, AvaTemplate document, bool allowTemplateTargets = false) =>
+        AvaTemplateDestination.Choose(path, document, ProtectedSavePaths(allowTemplateTargets: allowTemplateTargets), ConfirmFileReplacement,
+            () => ProtectedSavePaths(allowTemplateTargets: allowTemplateTargets));
 
     private bool ConfirmFileReplacement(string path) => OverwritePrompt?.Invoke(path) ??
         (System.Windows.MessageBox.Show(this, "Die vorhandene Datei ersetzen?\n\n" + path, "AVA – Datei ersetzen?", MessageBoxButton.YesNo,

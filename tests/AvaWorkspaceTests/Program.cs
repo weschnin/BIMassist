@@ -405,6 +405,29 @@ internal static class Program
                 Check(new AvaWorkspace(settings).LastTemplatePath == working && File.ReadAllBytes(working).SequenceEqual(original) && File.ReadAllBytes(imported).SequenceEqual(source), "copy operation overwrote source or persisted copy path");
                 Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => MessageBoxResult.No)); window.Close();
             });
+            Test("Save As may replace the active template only after exact confirmation", () => {
+                string working = Template("overwrite-active.json", "Working before Save As");
+                string settings = Path.Combine(directory, "overwrite-active-settings.json");
+                var workspace = new AvaWorkspace(settings); workspace.Remember(working);
+                var window = Window(workspace);
+                Hook(window, "PendingPrompt", (Func<MessageBoxResult>)(() => MessageBoxResult.No));
+                Hook(window, "DraftPrompt", (Func<int, bool>)(_ => true));
+                Hook(window, "SavePathSelector", (Func<string?>)(() => working));
+                int prompts = 0;
+                Exception? error = null;
+                Hook(window, "OverwritePrompt", (Func<string, bool>)(path => { Check(path == working, "Save As confirmed a different target"); prompts++; return true; }));
+                Hook(window, "ErrorReporter", (Action<Exception>)(ex => error = ex));
+                try
+                {
+                    ((TextBox)window.FindName("ProfileName")).Text = "Saved over active template";
+                    Check(Call<bool>(window, "Save", true) && prompts == 1 && error == null,
+                        "Save As blocked the active template instead of requiring exact overwrite confirmation");
+                    Check(TemplateJson.Load(working).Name == "Saved over active template" && !Field<TemplateEditor>(window, "editor").IsDirty,
+                        "Confirmed Save As did not replace the active template and advance its clean baseline");
+                    Check(workspace.LastTemplatePath == working, "Save As changed the active path when replacing the same template");
+                }
+                finally { window.Close(); }
+            });
             Test("Save As and portable export require fresh consent to replace exact files", () => {
                 string working = Template("overwrite-working.json", "Working");
                 string target = Template("overwrite-target.json", "Previous");

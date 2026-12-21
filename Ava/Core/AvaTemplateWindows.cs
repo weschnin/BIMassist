@@ -111,7 +111,7 @@ internal sealed class AvaTemplateWindows : IDisposable
 
     internal static FileId ReadIdentity(SafeFileHandle handle)
     {
-        try { return Identity(handle); }
+        try { return LegacyIdentity(handle); }
         catch (IOException ex) { throw new IOException("Das Dateisystem konnte die Datei- oder Ordneridentität für die AVA-Vorlage nicht bestätigen.", ex); }
     }
 

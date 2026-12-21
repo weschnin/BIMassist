@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using BIMassist.Ava.Core;
 
@@ -101,6 +102,52 @@ internal static class TemplateSaveTests
             catch (InvalidDataException) { }
             Check(bytes.SequenceEqual(File.ReadAllBytes(path)), "Source bytes were changed");
         }));
+
+        if (Environment.GetEnvironmentVariable("BIMASSIST_AVA_TEST_NETWORK_DIR") is { Length: > 0 } networkRoot)
+            test("mapped network directory creates and explicitly replaces an AVA template", () =>
+            {
+                string directory = Path.Combine(networkRoot, ".bimassist-save-probe-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(directory);
+                try
+                {
+                    string path = Path.Combine(directory, "network-template.json");
+                    var first = new AvaTemplate { Name = "Network create probe" };
+                    byte[] firstBytes = System.Text.Encoding.UTF8.GetBytes(TemplateJson.Serialize(first));
+                    AvaTemplateDestination.Choose(path, first, [], _ => throw new Exception("New network target prompted for replacement"))!
+                        .SavePrepared(path, first, [], output => output.Write(firstBytes));
+                    Check(File.ReadAllBytes(path).SequenceEqual(firstBytes), "New network target did not round-trip exact bytes");
+
+                    string metadata;
+                    using (var files = AvaTemplateWindows.OpenDirectory(path))
+                    using (var existing = files.OpenTarget(Path.GetFileName(path), forRename: false)!)
+                    using (var staged = files.CreateStaging(".ava-metadata-probe.tmp"))
+                    using (var oldStream = AvaExportWindows.BorrowReadStream(existing))
+                    using (var newStream = AvaExportWindows.BorrowReadStream(staged))
+                    {
+                        const AccessControlSections sections = AccessControlSections.Access | AccessControlSections.Owner | AccessControlSections.Group;
+                        const AccessControlSections accessOnly = AccessControlSections.Access;
+                        metadata = "existing=" + AvaExportWindows.GetAttributes(existing) + "/" + oldStream.GetAccessControl().GetSecurityDescriptorSddlForm(sections)
+                            + "; staged=" + AvaExportWindows.GetAttributes(staged) + "/" + newStream.GetAccessControl().GetSecurityDescriptorSddlForm(sections)
+                            + "; dacl=" + oldStream.GetAccessControl().GetSecurityDescriptorSddlForm(accessOnly)
+                            + "/" + newStream.GetAccessControl().GetSecurityDescriptorSddlForm(accessOnly)
+                            + "; namedStreams=" + AvaExportWindows.HasNamedStream(existing);
+                        _ = AvaExportWindows.MarkForDeletion(staged);
+                    }
+
+                    var replacement = new AvaTemplate { Name = "Network overwrite probe" };
+                    byte[] replacementBytes = System.Text.Encoding.UTF8.GetBytes(TemplateJson.Serialize(replacement));
+                    int prompts = 0;
+                    try
+                    {
+                        AvaTemplateDestination.Choose(path, replacement, [], selected => { Check(selected == path, "Network prompt named a different path"); prompts++; return true; })!
+                            .SavePrepared(path, replacement, [], output => output.Write(replacementBytes));
+                    }
+                    catch (IOException ex) { throw new Exception("Network replacement failed after consent (" + metadata + "): " + ex.Message); }
+                    Check(prompts == 1 && File.ReadAllBytes(path).SequenceEqual(replacementBytes),
+                        "Confirmed network replacement did not publish exact bytes");
+                }
+                finally { Directory.Delete(directory, recursive: true); }
+            });
     }
 
     private static void InDirectory(string root, Action<string> action)
