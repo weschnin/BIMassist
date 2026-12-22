@@ -22,6 +22,8 @@ internal static class Program
             Console.WriteLine("PASS collapsing the single-position editor leaves LV roots open and all titles closed");
             DoubleClickAcceptsOnlyAnLvPosition();
             Console.WriteLine("PASS LV position double-click validates the current quantity and accepts the clicked row with the saved mapping identity");
+            FormulaRowsShowActualBindingMetadata();
+            Console.WriteLine("PASS formula binding and test-value rows render alias, parameter name, scope and unit");
             FormulaBindingCompletesWithItsOwningPosition();
             Console.WriteLine("PASS formula binding belongs to a single live position draft and only changes on acceptance");
             var t = new AvaTemplate { ReviewScope = "Technical mixed-unit regression fixture" };
@@ -304,6 +306,45 @@ internal static class Program
         Check(!editor.IsVisible && editor.Result is { LvItemId: "target", Quantity: { ConstantValue: 3, Unit: "St" } } result
             && result.Id == saved.Id && saved.LvItemId == "saved" && saved.Quantity.ConstantValue == 2,
             "LV position double-click did not accept the clicked row and current quantity under the original identity without mutating the saved draft");
+    }
+
+    private static void FormulaRowsShowActualBindingMetadata()
+    {
+        var fixture = HierarchicalLvFixture();
+        var guid = Guid.NewGuid();
+        fixture.ParameterCatalog.Entries.Add(new(guid, "Nennweite Revit", "LENGTH", "Geometrie"));
+        var saved = new MappingPosition { LvItemId = "saved", Quantity = new() { Kind = QuantityKind.Formula, Source = null,
+            Unit = "St", Expression = "L / DN", Variables = [
+                new() { Name = "L", Unit = "m", Source = new() { Kind = ParameterKind.ByName, Name = "Schnittlänge", Scope = ParameterScope.Instance, Spec = "LENGTH" } },
+                new() { Name = "DN", Unit = "mm", Source = new() { Kind = ParameterKind.SharedGuid, SharedGuid = guid, Name = "Alter Katalogname", Scope = ParameterScope.Type, Spec = "LENGTH" } }] } };
+        var position = new PositionEditorWindow(fixture, saved) { ShowInTaskbar = false };
+        try
+        {
+            position.Show(); Tabs(position).SelectedIndex = 1; DrainDispatcher(position);
+            var variables = Field<ListBox>(position, "variables");
+            var testValues = Field<DataGrid>(position, "testValues");
+            string[] expected = ["L — Schnittlänge (Instanz) [m]", "DN — Nennweite Revit (Typ) [mm]"];
+            for (int i = 0; i < expected.Length; i++)
+            {
+                variables.ScrollIntoView(variables.Items[i]); DrainDispatcher(position);
+                var row = (ListBoxItem)variables.ItemContainerGenerator.ContainerFromIndex(i);
+                Check(VisualDescendants<TextBlock>(row).Any(text => text.Text == expected[i]),
+                    $"Formula list did not render '{expected[i]}'.");
+                var testRow = testValues.Items[i];
+                testValues.ScrollIntoView(testRow, testValues.Columns[0]); DrainDispatcher(position);
+                Check(testValues.Columns[0].GetCellContent(testRow) is TextBlock text && text.Text == expected[i],
+                    $"Test-value list did not render '{expected[i]}'.");
+            }
+            variables.SelectedIndex = 1;
+            var expression = Field<TextBox>(position, "expression");
+            expression.SelectAll();
+            var tools = Field<StackPanel>(position, "formulaPanel").Children.OfType<WrapPanel>().Single();
+            Click(tools, "Name in Formel einfügen");
+            Check(expression.Text == "[DN]"
+                && position.BuildPosition().Quantity!.Variables[1].Source is { Name: "Alter Katalogname", SharedGuid: var savedGuid } && savedGuid == guid,
+                "Metadata is display-only and inserting a variable still uses its alias without changing its saved source.");
+        }
+        finally { position.Close(); }
     }
 
     private static void FormulaBindingCompletesWithItsOwningPosition()

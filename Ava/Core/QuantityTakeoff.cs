@@ -35,6 +35,7 @@ public sealed record TakeoffLine(string LvItemId, decimal Value, string Unit, st
     string FamilyName = "", string TypeName = "")
 {
     public Guid? MatchedRuleId { get; init; }
+    public Guid? MatchedPositionId { get; init; }
 }
 /// <summary>Only successfully calculated rows are returned, ordered by input element, mapping, then position.
 /// Unmarked and Unmapped count incomplete and unmatched BGK/type identifications, not read errors.</summary>
@@ -197,7 +198,8 @@ public static class QuantityTakeoff
                         if (!lvById.TryGetValue(position.LvItemId, out var lv))
                             throw new InvalidDataException("Die zugeordnete LV-Ergänzung ist nicht eingeordnet.");
                         var line = CalculateLine(element.Id, element.SourceIdentity, rule.Id, position, lv.Unit, Read,
-                            element.ElementUniqueId, element.FamilyName, element.TypeName) with { MatchedRuleId = rule.Id };
+                            element.ElementUniqueId, element.FamilyName, element.TypeName) with
+                        { MatchedRuleId = rule.Id, MatchedPositionId = position.Id };
                         rows.Add(line);
                         observeRow?.Invoke(line);
                     }

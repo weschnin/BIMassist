@@ -6,6 +6,27 @@ internal static class Program
     private static void Main()
     {
         BgkReferenceTransferTests.Run();
+        Test("incremental run replaces addressed rows only, preserving unambiguous row identities", () =>
+        {
+            var template = Template();
+            AvaQuantityRun Create(params TakeoffElement[] elements) => AvaQuantityRunFactory.Create(template,
+                QuantityTakeoff.Calculate(template, elements), "Projekt", "", "Auswahl", Guid.NewGuid(), DateTimeOffset.UtcNow);
+            var original = Create(Element("42", template), Element("43", template), Element("44", template));
+            var fresh = Create(Element("43", template), Element("45", template));
+            fresh = fresh with { Records = fresh.Records.Select(r => r with { Result = 9m }).ToArray() };
+            var updated = AvaQuantityRunFactory.Upsert(original, fresh, new HashSet<long> { 42, 43, 45 });
+            Equal("43,44,45", string.Join(",", updated.Records.Select(x => x.RevitElementId)));
+            Equal(original.Records[1].RecordId, updated.Records[0].RecordId);
+            Equal(original.Records[1].BimassistId, updated.Records[0].BimassistId);
+            Equal(9m, updated.Records[0].Result);
+            Equal(original.Records[2], updated.Records[1]);
+            Equal(3, updated.Records.Select(x => x.BimassistId).Distinct().Count());
+            Reject<InvalidDataException>(() => AvaQuantityRunFactory.Upsert(original,
+                fresh with { TemplateJson = "{}" }, new HashSet<long> { 42, 43, 45 }));
+            Reject<InvalidDataException>(() => AvaQuantityRunFactory.Upsert(original, fresh, new HashSet<long> { 42, 43 }));
+            var empty = AvaQuantityRunFactory.Upsert(original, fresh with { Records = [] }, new HashSet<long> { 42, 43, 44 });
+            Equal(0, AvaQuantityRunCodec.Deserialize(AvaQuantityRunCodec.Serialize(empty)).Records.Count);
+        });
         Test("portable LV supplements feed exact mapping, takeoff and run snapshots without changing the imported catalog", () =>
         {
             var template = Template();

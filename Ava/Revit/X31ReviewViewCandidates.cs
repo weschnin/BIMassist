@@ -15,7 +15,17 @@ public static class X31ReviewViewCandidates
     // The overload allows the collector/crop policy to be exercised with API doubles.
     // In production the filter is always built from the actual view crop.
     public static IReadOnlyList<ElementId> Find(Document document, View view, IEnumerable<long> includedIds,
-        Func<Element, bool> inCrop)
+        Func<Element, bool> inCrop) => Find(document, view, includedIds, inCrop, excluded: false);
+
+    internal static IReadOnlyList<ElementId> FindExcluded(Document document, View view) =>
+        Find(document, view, [], CreateCropFilter(view), excluded: true);
+
+    // Address visible marked elements too, so an incremental update retires any old rows for them.
+    internal static IReadOnlyList<ElementId> FindAddressable(Document document, View view) =>
+        Find(document, view, [], CreateCropFilter(view), excluded: null);
+
+    private static IReadOnlyList<ElementId> Find(Document document, View view, IEnumerable<long> includedIds,
+        Func<Element, bool> inCrop, bool? excluded)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(view);
@@ -33,6 +43,7 @@ public static class X31ReviewViewCandidates
                 && !element.IsHidden(view)
                 && !view.GetCategoryHidden(element.Category!.Id)
                 && (!temporaryMode || view.IsElementVisibleInTemporaryViewMode(TemporaryViewMode.TemporaryHideIsolate, element.Id))
+                && (excluded == null || AvaPhysicalModelCandidates.IsQuantityExcluded(document, element) == excluded)
                 && inCrop(element))
             .Select(element => element.Id).Distinct().ToArray();
     }

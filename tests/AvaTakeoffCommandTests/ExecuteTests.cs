@@ -22,6 +22,44 @@ internal static class ExecuteTests
 
     public static void Run()
     {
+        Test("a reserved BGK exclusion skips full takeoff before any quantity reads", f =>
+        {
+            f.Type.BuiltIns[BuiltInParameter.ASSEMBLY_CODE] = new("BGK", SpecTypeId.String.Text,
+                "[BIMassist-AVA:Exclude:1]001", StorageType.String);
+            var template = f.Template();
+            // Use another configured identification source to ensure the marker is model-wide.
+            template.BgkIdentification = new() { Kind = ParameterKind.ByName, Scope = ParameterScope.Instance,
+                Name = "Alternate BGK", Spec = "TEXT" };
+            f.Instance.Parameters.Add(new("Alternate BGK", SpecTypeId.String.Text, "001", StorageType.String));
+            f.Remember(template);
+            Equal(Result.Cancelled, f.Execute());
+            Equal(null, AvaQuantityRunStorage.Load(f.Document));
+        });
+        Test("incremental takeoff prioritizes the selected IDs and removes addressed rows with no outcome", f =>
+        {
+            var other = new FamilyInstance { Id = new(429497), TypeId = f.Type.Id, UniqueId = "other" };
+            other.VisibleInViews.Add(700);
+            f.Document.Elements.Add(other);
+            var template = f.Template();
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            var before = AvaQuantityRunStorage.Load(f.Document)!;
+            Equal(2, before.Records.Count);
+            var selection = f.Data.Application.ActiveUIDocument!.Selection.Ids;
+            selection.Add(f.Instance.Id); // Outside the active-view collector, but explicitly selected.
+            f.Type.BuiltIns[BuiltInParameter.ASSEMBLY_CODE] = new("BGK", SpecTypeId.String.Text, "", StorageType.String);
+            var snapshot = new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, false);
+            AvaQuantityRun? updated = null;
+            Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run,
+                out _, out _, snapshot));
+            Equal(other.Id.Value.ToString(), updated!.Records.Single().RevitElementId);
+            Equal(before.Records.Single(r => r.RevitElementId == other.Id.Value.ToString()).RecordId, updated.Records.Single().RecordId);
+            selection.Clear();
+            Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run,
+                out _, out _, snapshot));
+            Equal(0, updated.Records.Count);
+            Equal(updated.RunId, AvaQuantityRunStorage.Load(f.Document)!.RunId);
+        });
         Test("a genuinely unset shared length is committed before the actual takeoff reads zero", f =>
         {
             var guid = Guid.NewGuid();

@@ -17,6 +17,8 @@ internal static class CatalogInteractionSpecs
         ThemeSelectorIsAtTopRight();
         NewBgkIsCommittedAndRevealedThroughActiveFilter();
         CatalogRowsUseCompactLeftPaddingAndKeepExpanders();
+        CatalogMappingActionRevealsExactTypeWithMultipleRules();
+        CatalogMappingActionUsesInlineTypeChoiceForBgk();
         CatalogTypesAreSortedAfterAdding();
         LvActionsUsePlainNames();
         TemplateButtonStylesReserveRedForDestructiveActions();
@@ -95,7 +97,8 @@ internal static class CatalogInteractionSpecs
         try
         {
             w.Show();
-            foreach (var (index, treeName) in new[] { (1, "bgkCatalogTree"), (2, "lvCatalogTree") })
+            w.Width = 1400; // A capped, stretched header would center in the spare width.
+            foreach (var (index, treeName) in new[] { (1, "bgkCatalogTree"), (2, "lvCatalogTree"), (4, "mappings") })
             {
                 Tabs(w).SelectedIndex = index; Pump(w);
                 var pane = (FrameworkElement)Tabs(w).SelectedContent;
@@ -113,6 +116,80 @@ internal static class CatalogInteractionSpecs
                 Check(root.IsExpanded && Left(child) - rootLeft is >= 18 and <= 22,
                     $"{treeName}: expander did not reveal the child at one indentation level.");
             }
+        }
+        finally { w.Close(); }
+    }
+
+    private static void CatalogMappingActionRevealsExactTypeWithMultipleRules()
+    {
+        var fixture = Fixture();
+        fixture.BgkCatalog.Entries.Add(new("98", "Parent", "", [new("110", "Unrelated type")]));
+        fixture.BgkCatalog.Entries.Add(new("98-01", "Target", "", [new("110", "Exact type")]));
+        for (int i = 10; i < 98; i++) fixture.BgkCatalog.Entries.Add(new(i.ToString(), "Other " + i, "", []));
+        fixture.LvCatalog.Entries.Add(new("lv", "b", ["01", "001"], "01.001", "Service", "", "St"));
+        for (int i = 0; i < 2; i++)
+            fixture.Mappings.Add(new() { BgkKey = "98-01", TypeNumber = "110", Positions = [new() { LvItemId = "lv" }] });
+        var w = Window(fixture);
+        try
+        {
+            w.Show(); Tabs(w).SelectedIndex = 4; Pump(w);
+            var mappings = (TreeView)w.FindName("MappingsTree");
+            var search = (TextBox)w.FindName("MappingSearch");
+            search.Text = "Unrelated type"; Pump(w);
+            Find(mappings, "bgk:98/typ:110").IsSelected = true;
+            Tabs(w).SelectedIndex = 1; Pump(w);
+            var catalog = Field<TreeView>(w, "bgkCatalogTree");
+            Find(catalog, "bgk:98").IsExpanded = true;
+            Find(catalog, "bgk:98-01").IsExpanded = true; Pump(w);
+            Find(catalog, "typ:98-01:110").IsSelected = true;
+            var action = (Button)w.FindName("BgkCatalogMappingButton");
+            Check(action.IsEnabled, "Exact type must enable the catalog assignment action.");
+            action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump(w);
+            var target = mappings.SelectedItem as TreeViewItem;
+            Check(Tabs(w).SelectedIndex == 4 && search.Text == ""
+                && target is { IsExpanded: true, Tag: MappingTreeNode { Kind: "Typ", BgkKey: "98-01", TypeNumber: "110" } }
+                && target.Items.OfType<TreeViewItem>().Select(row => ((MappingTreeNode)row.Tag).Rule!.Id)
+                    .SequenceEqual(fixture.Mappings.Select(rule => rule.Id))
+                && w.OwnedWindows.Count == 0,
+                "Multiple rules must reveal the exact expanded type through a stale filter without opening an arbitrary rule.");
+            InViewport(mappings, target!);
+        }
+        finally { w.Close(); }
+    }
+
+    private static void CatalogMappingActionUsesInlineTypeChoiceForBgk()
+    {
+        var fixture = Fixture();
+        fixture.BgkCatalog.Entries[0].Types.Add(new("120", "Other type"));
+        fixture.LvCatalog.Entries.Add(new("lv", "b", ["01", "001"], "01.001", "Service", "", "St"));
+        var w = Window(fixture);
+        try
+        {
+            w.Show(); Tabs(w).SelectedIndex = 4; Pump(w);
+            var mappings = (TreeView)w.FindName("MappingsTree");
+            var search = (TextBox)w.FindName("MappingSearch");
+            search.Text = "not present";
+            Tabs(w).SelectedIndex = 1; Pump(w);
+            var catalog = Field<TreeView>(w, "bgkCatalogTree");
+            Find(catalog, "bgk:03").IsSelected = true;
+            var action = (Button)w.FindName("BgkCatalogMappingButton");
+            Check(action.IsEnabled, "BGK without a selected type must enable the catalog assignment action.");
+            action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump(w);
+            var child = w.OwnedWindows.OfType<MappingEditorWindow>().Single();
+            var typeChoice = Visual<ComboBox>(child).Single();
+            Check(typeChoice.SelectedItem == null && typeChoice.Items.Count == 2,
+                "New assignment must offer only the selected BGK's own types and not guess one.");
+            Check(Tabs(w).SelectedIndex == 4 && search.Text == ""
+                && mappings.SelectedItem is TreeViewItem { Tag: MappingTreeNode { Kind: "BGK", BgkKey: "03", TypeNumber: null } },
+                "BGK-only catalog action must reveal the exact BGK before editing.");
+            typeChoice.SelectedIndex = 1;
+            child.UpsertPosition(new() { LvItemId = "lv" });
+            Click(child, "Zuordnung übernehmen"); Pump(w);
+            var saved = Field<TemplateEditor>(w, "editor").Document.Mappings.Single();
+            Check(saved is { BgkKey: "03", TypeNumber: "120" }
+                && mappings.SelectedItem is TreeViewItem { Tag: MappingTreeNode { Kind: "Zuordnung", Rule: { } rule } } && rule.Id == saved.Id,
+                "Accepting the existing workflow must commit the selected type and reveal the exact rule.");
+            InViewport(mappings, (TreeViewItem)mappings.SelectedItem);
         }
         finally { w.Close(); }
     }

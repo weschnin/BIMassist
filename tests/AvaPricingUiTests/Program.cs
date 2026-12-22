@@ -150,7 +150,7 @@ internal static class Program
     private static void FinancialColumnsAndFilters()
     {
         var template = Template();
-        template.LvCatalog.Entries[0] = template.LvCatalog.Entries[0] with { UnitPrice = 10.005m, Unit = "m²" };
+        template.LvCatalog.Entries[0] = template.LvCatalog.Entries[0] with { UnitPrice = 1234.565m, Unit = "m²" };
         template.LvCatalog.Entries[1] = template.LvCatalog.Entries[1] with { Unit = "St" };
         var fixture = Run(template);
         var run = fixture with { Records = [fixture.Records[0] with { Unit = "m²" },
@@ -178,22 +178,22 @@ internal static class Program
                     && gpText is { TextAlignment: TextAlignment.Right, HorizontalAlignment: HorizontalAlignment.Stretch },
                     "Both price cells must align their text with the right edge.");
             }
-            CheckPrices(0, "10,01 €/m²", "20,01 €");
+            CheckPrices(0, "1.234,57 €/m²", "2.469,13 €");
             CheckPrices(1, "0,00 €/St", "0,00 €");
             CheckPrices(2, "", "");
             var table = window.CaptureTable();
-            Check(table.Rows.Select(row => row[ep.DisplayIndex]).SequenceEqual(new object?[] { 10.01m, 0m, null })
-                && table.Rows.Select(row => row[gp.DisplayIndex]).SequenceEqual(new object?[] { 20.01m, 0m, null }),
+            Check(table.Rows.Select(row => row[ep.DisplayIndex]).SequenceEqual(new object?[] { 1234.57m, 0m, null })
+                && table.Rows.Select(row => row[gp.DisplayIndex]).SequenceEqual(new object?[] { 2469.13m, 0m, null }),
                 "Excel must receive unchanged numeric EP/GP values and null for missing prices.");
             var net = Descendants(window).OfType<TextBlock>().Single(t => t.Name == "QuantityNetAmount");
-            Check(net.Text == "20,01 €", "Initial total must include all priced rows.");
+            Check(net.Text == "2.469,13 €", "Initial total must include all priced rows.");
             var filter = typeof(AvaQuantityRunWindow).GetMethod("SetColumnFilter", BindingFlags.NonPublic | BindingFlags.Instance)!;
             filter.Invoke(window, [Column("OZ"), new HashSet<object> { "2" }]); Pump();
             Check(grid.Items.Count == 1 && net.Text == "0,00 €", "Filtering must immediately change the net total.");
             filter.Invoke(window, [Column("OZ"), new HashSet<object>()]); Pump();
             Check(grid.Items.Count == 0 && net.Text == "0,00 €", "An empty view must not retain old totals.");
             window.SetRun(run with { Records = [run.Records[0] with { Result = 1m }] }); Pump();
-            Check(grid.Items.Count == 1 && net.Text == "10,01 €", "Recalculation must refresh the new view and its rounded total.");
+            Check(grid.Items.Count == 1 && net.Text == "1.234,57 €", "Recalculation must refresh the new view and its rounded total.");
         }
         finally { ClosePane(window); Pump(); }
     }

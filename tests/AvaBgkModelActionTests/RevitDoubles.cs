@@ -107,6 +107,7 @@ public sealed class Parameter(string name, ForgeTypeId spec, object? value, Stor
     public double AsDouble() => ReadError is { } error ? throw error : currentValue is double number ? number : 0d;
     public bool Set(int number) => SetValue(number);
     public bool Set(double number) => SetValue(number);
+    public bool Set(string value) => SetValue(value);
     public void ReplaceValue(object? newValue) { currentValue = newValue; hasValue = newValue != null; }
     private bool SetValue(object number)
     {

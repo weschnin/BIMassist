@@ -17,7 +17,7 @@ public static partial class X82QuantityWriter
         Serialize(template, rows, includeRebDetails, out _);
 
     internal static string Serialize(AvaTemplate template, IReadOnlyList<QuantityTakeoffRow> rows, bool includeRebDetails,
-        out string? vatNotice)
+        out string? vatNotice, bool includeQuantities = true)
     {
         vatNotice = null;
         ArgumentNullException.ThrowIfNull(template);
@@ -26,7 +26,7 @@ public static partial class X82QuantityWriter
         var document = ReadVerifiedCatalog(template);
 
         var supplementEntries = X31Writer.PlaceMeasuredSupplements(document, template, rows);
-        ApplyEffectivePrices(document, template, materializeItemVat: includeRebDetails);
+        ApplyEffectivePrices(document, template);
         var catalog = template.LvCatalog.Entries.Concat(supplementEntries).ToDictionary(entry => entry.Id, StringComparer.Ordinal);
         var totals = new Dictionary<string, decimal>(StringComparer.Ordinal);
         foreach (var row in rows)
@@ -35,7 +35,7 @@ public static partial class X82QuantityWriter
                 throw new InvalidDataException("X82-Menge verweist auf eine unbekannte LV-Position: " + row.LvItemId);
             if (!string.Equals(row.Unit, entry.Unit, StringComparison.Ordinal))
                 throw new InvalidDataException("X82-Export abgebrochen: Einheit der Position „" + entry.Ordinal + "“ wurde geändert (LV: " + entry.Unit + ", Menge: " + row.Unit + ").");
-            totals[row.LvItemId] = totals.GetValueOrDefault(row.LvItemId) + row.Value;
+            totals[row.LvItemId] = includeQuantities ? totals.GetValueOrDefault(row.LvItemId) + row.Value : 0m;
         }
 
         var items = document.Descendants(Ns + "Item").ToDictionary(item => RequiredAttribute(item, "ID"), StringComparer.Ordinal);
@@ -49,6 +49,7 @@ public static partial class X82QuantityWriter
                 item.Remove();
                 continue;
             }
+            if (!includeQuantities) continue;
             var rounded = decimal.Round(total, 3, MidpointRounding.AwayFromZero);
             var formatted = rounded.ToString("0.###", CultureInfo.InvariantCulture);
             if (formatted.Replace("-", "", StringComparison.Ordinal).Replace(".", "", StringComparison.Ordinal).Length > 11)
@@ -131,13 +132,14 @@ public static partial class X82QuantityWriter
             throw new InvalidDataException("Mindestens eine X82-Position fehlt im eingebetteten Quell-LV.");
         PruneUnrelatedMarkup(document.Root!, totals.Keys.ToHashSet(StringComparer.Ordinal));
         PruneEmptyContainers(document.Root!);
-        if (!includeRebDetails)
+        var staleTotals = document.Descendants(Ns + "Totals").ToArray();
+        vatNotice = ApplyLvVatPolicy(document, includeQuantities);
+        if (!includeQuantities) RemoveCatalogQuantities(document);
+        else if (!includeRebDetails)
         {
             // An LV exchange carries cumulative Item/Qty. Transfer detailed REB rows separately as X31.
             // The input LV's computed financial totals no longer describe the reduced LV and new quantities.
-            var staleTotals = document.Descendants(Ns + "Totals").ToArray();
-            vatNotice = MoveMeasuredVatToBoq(document, template, catalog);
-            staleTotals.Remove();
+            staleTotals.Where(element => element.Parent != null).Remove();
             document.Descendants().Where(element => element.Name.Namespace == Ns
                 && element.Name.LocalName is "QtyDetermInfo" or "QtyDeterm").Remove();
             foreach (var markup in document.Descendants(Ns + "MarkupItem"))
@@ -148,12 +150,15 @@ public static partial class X82QuantityWriter
         }
         SetExporterInfo(document.Root!);
         var result = WriteDocument(document);
-        ValidateSerializedResult(result, totals, catalog, includeRebDetails);
+        ValidateSerializedResult(result, totals, catalog, includeRebDetails, includeQuantities);
         return result;
     }
 
     /// <summary>Exports the full LV or only project supplement positions, without quantities in either output.</summary>
-    public static string SerializeCatalog(AvaTemplate template, bool supplementsOnly)
+    public static string SerializeCatalog(AvaTemplate template, bool supplementsOnly) =>
+        SerializeCatalog(template, supplementsOnly, out _);
+
+    public static string SerializeCatalog(AvaTemplate template, bool supplementsOnly, out string? vatNotice)
     {
         ArgumentNullException.ThrowIfNull(template);
         var document = ReadVerifiedCatalog(template);
@@ -177,6 +182,7 @@ public static partial class X82QuantityWriter
             PruneCatalogReferences(document, before);
         }
 
+        vatNotice = ApplyLvVatPolicy(document, includeQuantities: false);
         RemoveCatalogQuantities(document);
         SetExporterInfo(document.Root!);
         var result = WriteDocument(document);
@@ -248,41 +254,61 @@ public static partial class X82QuantityWriter
 
     /// <summary>Saves a verified quantity-free catalog. Replacing a file requires checked consent.</summary>
     public static void SaveCatalog(string path, AvaTemplate template, bool supplementsOnly, IEnumerable<string?>? protectedPaths = null,
-        AvaExportDestination? destination = null)
+        AvaExportDestination? destination = null) => SaveCatalog(path, template, supplementsOnly, out _, protectedPaths, destination);
+
+    public static void SaveCatalog(string path, AvaTemplate template, bool supplementsOnly, out string? vatNotice,
+        IEnumerable<string?>? protectedPaths = null, AvaExportDestination? destination = null)
     {
-        var content = SerializeCatalog(template, supplementsOnly);
+        var content = SerializeCatalog(template, supplementsOnly, out vatNotice);
         SaveDocument(path, content, template.LvCatalog.Source, destination, protectedPaths);
     }
 
-    private static string? MoveMeasuredVatToBoq(XDocument document, AvaTemplate template, IReadOnlyDictionary<string, LvEntry> catalog)
+    private static string? ApplyLvVatPolicy(XDocument document, bool includeQuantities)
     {
-        string? notice = null;
+        bool omitted = false;
         foreach (var boq in document.Descendants(Ns + "BoQ"))
         {
             var items = boq.Descendants(Ns + "Item").ToArray();
-            var rates = items.Select(item => AvaPricing.EffectiveVat(template, catalog[RequiredAttribute(item, "ID")]))
-                .Distinct().ToArray();
-            if (rates.Length > 1)
-                throw new InvalidDataException("X82-Export abgebrochen: Die ermittelten Positionen haben unterschiedliche oder teilweise unbekannte MwSt-Sätze. "
-                    + "Das X82-Aufmaß überträgt keine MwSt je Position. Mengen können separat als X31 exportiert werden.");
-            items.Elements(Ns + "VAT").Remove();
-            if (rates.SingleOrDefault() is not { } vat) continue;
+            // Read inherited declarations on the cloned, pruned LV, including the placed supplements.
+            if (items.Length == 0) continue;
+            var rates = items.Select(item => AvaPricing.ReadVat(boq, item)).Distinct().ToArray();
+            var taxes = boq.Descendants().Where(element => element.Name.Namespace == Ns
+                && element.Name.LocalName is "VAT" or "VATPart" or "VATAmount" or "TotalGross").ToArray();
+            var hasBreakdown = taxes.Any(element => element.Name == Ns + "VATPart");
+            taxes.Where(element => element.Parent != null).Remove();
+            if (!includeQuantities)
+            {
+                // DA82 has no standalone LV tax field: a rate here would require inventing a Total.
+                boq.Descendants(Ns + "Totals").Remove();
+                omitted |= taxes.Length != 0;
+                continue;
+            }
+            if (rates.Length > 1 || rates.Any(rate => rate.Invalid) || hasBreakdown)
+                throw new InvalidDataException("X82-Export abgebrochen: Die ermittelten Positionen haben unterschiedliche, ungültige oder teilweise unbekannte MwSt-Sätze, oder das Quell-LV enthält eine MwSt-Aufteilung. "
+                    + "X82 überträgt keine MwSt je Position. Wählen Sie „Ohne Mengen“ und prüfen Sie die MwSt im Zielprogramm, oder exportieren Sie die Mengen separat als X31.");
+            if (rates.SingleOrDefault().Rate is not { } vat)
+            {
+                omitted |= taxes.Length != 0;
+                continue;
+            }
 
-            // DA82 requires Total whenever BoQInfo/Totals carries VAT. Rebuild only a
-            // defensible subtotal of ordinary priced positions, never copy an old amount.
+            // DA82 needs Total alongside VAT. Only calculate it for ordinary priced positions.
             var info = boq.Element(Ns + "BoQInfo");
             if (info == null || decimal.Round(vat, 2) != vat || !TryMeasuredSubtotal(boq, items, out var subtotal))
             {
-                notice = "MwSt nicht übertragen: Für den LV-weiten Satz benötigt DA82 eine neue LV-Summe, die aus den ermittelten Positionen nicht eindeutig berechnet werden kann. Bitte MwSt im Zielprogramm prüfen.";
+                omitted = true;
                 continue;
             }
             var totals = new XElement(Ns + "Totals", new XElement(Ns + "Total", subtotal), new XElement(Ns + "VAT", vat));
-            var successor = info.Elements().FirstOrDefault(element => element.Name == Ns + "Totals"
-                || element.Name == Ns + "Ctlg" || element.Name == Ns + "QtyDetermInfo");
-            if (successor != null) successor.AddBeforeSelf(totals);
+            if (info.Element(Ns + "Totals") is { } original) original.ReplaceWith(totals);
+            else if (info.Elements().FirstOrDefault(element => element.Name == Ns + "Ctlg" || element.Name == Ns + "QtyDetermInfo") is { } successor)
+                successor.AddBeforeSelf(totals);
             else info.Add(totals);
         }
-        return notice;
+        if (!omitted) return null;
+        return includeQuantities
+            ? "MwSt nicht übertragen: Die für den LV-weiten Satz erforderliche LV-Summe lässt sich nicht eindeutig neu berechnen. Bitte MwSt im Zielprogramm prüfen."
+            : "MwSt nicht übertragen: Ohne Mengen gibt es keine belastbare LV-Summe für einen LV-weiten MwSt-Satz. Bitte MwSt im Zielprogramm prüfen.";
     }
 
     private static bool TryMeasuredSubtotal(XElement boq, IReadOnlyList<XElement> items, out decimal subtotal)
@@ -311,7 +337,7 @@ public static partial class X82QuantityWriter
         return subtotal.ToString("0.##", CultureInfo.InvariantCulture).Count(char.IsAsciiDigit) <= 13;
     }
 
-    private static void ApplyEffectivePrices(XDocument document, AvaTemplate template, bool materializeItemVat = true)
+    private static void ApplyEffectivePrices(XDocument document, AvaTemplate template)
     {
         var entries = template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
         var overrides = AvaPricing.ActivePriceOverrides(template);
@@ -321,22 +347,18 @@ public static partial class X82QuantityWriter
             if (!entries.TryGetValue(RequiredAttribute(item, "ID"), out var entry)) continue;
             if (supplements.TryGetValue(entry.Id, out var supplement))
             {
-                if (supplement.UnitPrice is { } supplementPrice) SetOrdered("UP", supplementPrice);
+                if (supplement.UnitPrice is { } supplementPrice) SetPrice(supplementPrice);
             }
             else if (overrides.TryGetValue((entry.BoqId, entry.Id), out var priceOverride))
-                SetOrdered("UP", priceOverride.UnitPrice);
-            // Totals containers are removed below. Preserve their inherited rate explicitly,
-            // not their stale amounts, so reopening the exchange does not lose actual VAT.
-            if (materializeItemVat && AvaPricing.EffectiveVat(template, entry) is { } vat) SetOrdered("VAT", vat);
+                SetPrice(priceOverride.UnitPrice);
 
-            void SetOrdered(string name, decimal value)
+            void SetPrice(decimal value)
             {
                 var formatted = value.ToString("0.###", CultureInfo.InvariantCulture);
-                if (item.Element(Ns + name) is { } existing) { existing.Value = formatted; return; }
-                var element = new XElement(Ns + name, formatted);
+                if (item.Element(Ns + "UP") is { } existing) { existing.Value = formatted; return; }
+                var element = new XElement(Ns + "UP", formatted);
                 string[] beforePrice = ["ALNGroupNo", "ALNSerNo", "Accepted", "Provis", "ProvisAccpt", "LumpSumItem", "NotAppl", "HourIt", "KeyIt", "UPBkdn", "MarkupIt", "CONo", "COStatus", "RefDescr", "RefRNo", "RefPerfNo", "HoldOutType", "UseDur", "UseDurLblTime", "RefBaseItem", "QtyTBD", "Qty", "QtySplit", "PredQty", "BillQty", "QU", "CtlgAssign"];
-                var successor = item.Elements().FirstOrDefault(child => !beforePrice.Contains(child.Name.LocalName, StringComparer.Ordinal)
-                    && (name == "UP" || !(child.Name.LocalName.StartsWith("UP", StringComparison.Ordinal) || child.Name.LocalName is "DiscountPcnt" or "IT")));
+                var successor = item.Elements().FirstOrDefault(child => !beforePrice.Contains(child.Name.LocalName, StringComparer.Ordinal));
                 if (successor == null) item.Add(element); else successor.AddBeforeSelf(element);
             }
         }
@@ -492,13 +514,17 @@ public static partial class X82QuantityWriter
     }
 
     private static void ValidateSerializedResult(string content, IReadOnlyDictionary<string, decimal> totals,
-        IReadOnlyDictionary<string, LvEntry> catalog, bool includeRebDetails)
+        IReadOnlyDictionary<string, LvEntry> catalog, bool includeRebDetails, bool includeQuantities)
     {
+        if (Encoding.UTF8.GetByteCount(content) > CatalogReaders.MaxBytes)
+            throw new InvalidDataException("Der X82-Export überschreitet die Importgrenze von 32 MiB.");
         using var stream = new MemoryStream(new UTF8Encoding(false, true).GetBytes(content));
         using var reader = XmlReader.Create(stream, SafeSettings());
         var document = XDocument.Load(reader);
         if (document.Root?.Name != Ns + "GAEB") throw new InvalidDataException("Der X82-Export ist kein GAEB DA82/3.3-Dokument.");
         ValidateReferences(document.Root);
+        // Historical embedded-REB extensions are not a plain, schema-validated LV exchange.
+        if (!includeRebDetails) ValidateCatalogSchema(document);
         var output = document.Descendants(Ns + "Item").ToArray();
         if (output.Length != totals.Count || output.Select(item => (string?)item.Attribute("ID")).Distinct(StringComparer.Ordinal).Count() != totals.Count)
             throw new InvalidDataException("Die X82-Datei enthält nicht jede gemessene LV-Position genau einmal.");
@@ -509,10 +535,16 @@ public static partial class X82QuantityWriter
                 throw new InvalidDataException("Der X82-Export enthält eine unbekannte LV-Position.");
             if (!totals.TryGetValue(id, out var expected))
                 throw new InvalidDataException("Der X82-Export enthält eine nicht gemessene LV-Position.");
+            if ((item.Element(Ns + "QU")?.Value ?? "") != catalog[id].Unit)
+                throw new InvalidDataException("Der X82-Export enthält eine falsche Einheit.");
+            if (!includeQuantities)
+            {
+                if (item.Element(Ns + "Qty") != null) throw new InvalidDataException("Der X82-Export enthält noch Positionsmengen.");
+                continue;
+            }
             const NumberStyles quantityStyles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
             if (!decimal.TryParse(item.Element(Ns + "Qty")?.Value, quantityStyles, CultureInfo.InvariantCulture, out var actual)
-                || actual != decimal.Round(expected, 3, MidpointRounding.AwayFromZero)
-                || (item.Element(Ns + "QU")?.Value ?? "") != catalog[id].Unit)
+                || actual != decimal.Round(expected, 3, MidpointRounding.AwayFromZero))
                 throw new InvalidDataException("Der X82-Export enthält eine falsche Position oder Menge.");
             if (!includeRebDetails) continue;
             if (!decimal.TryParse(item.Element(Ns + "QtyDeterm")?.Element(Ns + "Qty")?.Value,

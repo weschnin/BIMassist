@@ -116,7 +116,7 @@ namespace BIMassist.Ava.Views
         AvaQuantityViewSettings? settings, Action<AvaQuantityViewSettings>? postSettings, Action<bool>? postMissing,
         Action<AvaQuantityTable>? postExcel, Action? openX31Viewer, Action? openX82Viewer, Action? postReadSelection,
         Action<IReadOnlyList<string>, bool, bool>? postSetComputed, IReadOnlySet<long>? initiallyComputedElementIds,
-        Action? postUncomputedIsolation, Action? postResetIsolation)
+        Action? postUncomputedIsolation, Action? postResetIsolation, Action? postUpdate = null, Action<bool>? postExcluded = null)
     {
         internal AvaQuantityRun? CurrentRun { get; private set; } = run;
         internal IReadOnlySet<long>? ComputedIds { get; private set; } = initiallyComputedElementIds;
@@ -296,6 +296,8 @@ namespace BIMassist.Commands
                 return invalidated;
             }
             internal void SetRecalculateRequest(bool visibleOnly, AvaTakeoffTemplateSnapshot? snapshot = null) => QueuedTemplate = snapshot;
+            internal void SetUpdateRequest(AvaTakeoffTemplateSnapshot snapshot) => QueuedTemplate = snapshot;
+            internal void SetExcludedRequest(bool isolate) { }
             internal void CancelRequest() => QueuedTemplate = null;
             public string GetName() => "Quantity";
             public void Execute(Autodesk.Revit.UI.UIApplication app) { if (QueuedTemplate != null) Executions++; }

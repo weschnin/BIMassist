@@ -36,10 +36,15 @@ public static class RevitQuantityReader
 
     internal static IEnumerable<TakeoffElement> Elements(Document document, AvaTemplate template,
         Func<Element, ParameterSource, IReadOnlyList<AvaParameterCandidate>, string?>? chooseAmbiguous,
-        ElementId? viewId, Func<SharedDefaultTarget, Parameter, Parameter>? initializeSharedDefault)
+        ElementId? viewId, Func<SharedDefaultTarget, Parameter, Parameter>? initializeSharedDefault,
+        IReadOnlyList<ElementId>? addressedIds = null)
     {
-        foreach (var element in ModelInstances(document, viewId))
+        var candidates = addressedIds == null ? ModelInstances(document, viewId)
+            : addressedIds.Distinct().Select(id => document.GetElement(id)).OfType<Element>()
+                .Where(AvaPhysicalModelCandidates.IsCandidate);
+        foreach (var element in candidates)
         {
+            if (AvaPhysicalModelCandidates.IsQuantityExcluded(document, element)) continue;
             var captured = element;
             var type = document.GetElement(element.GetTypeId()) as ElementType;
             var typeName = string.IsNullOrWhiteSpace(type?.Name) ? element.Name : type.Name;
@@ -221,7 +226,7 @@ public static class RevitQuantityReader
         return labels;
     }
 
-    private static IEnumerable<Element> ModelInstances(Document document, ElementId? viewId = null)
+    internal static IEnumerable<Element> ModelInstances(Document document, ElementId? viewId = null)
     {
         View? activeView = null;
         if (viewId != null)

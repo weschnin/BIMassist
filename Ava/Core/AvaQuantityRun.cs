@@ -46,6 +46,9 @@ public sealed record AvaQuantityRecord(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Bgk { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? BgkTypeNumber { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? BgkTypeDescription { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Guid? MatchedRuleId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Guid? MatchedPositionId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RevitElementUniqueId { get; init; }
 
     /// <summary>All offered grouping labels and their values, frozen at takeoff time.</summary>
     public IReadOnlyDictionary<string, string> GroupingValues

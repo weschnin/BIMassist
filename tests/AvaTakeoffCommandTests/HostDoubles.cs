@@ -103,7 +103,17 @@ namespace Autodesk.Revit.UI
     public enum TaskDialogCommandLinkId { CommandLink1 }
     public enum TaskDialogResult { Yes, No, Cancel, Ok, CommandLink1 }
     public enum ItemSelectionDialogResult { Confirmed, Canceled }
-    public sealed class UIDocument(Autodesk.Revit.DB.Document document) { public Autodesk.Revit.DB.Document Document { get; } = document; public Autodesk.Revit.DB.View ActiveView { get; set; } = new(); }
+    public sealed class UIDocument(Autodesk.Revit.DB.Document document)
+    {
+        public Autodesk.Revit.DB.Document Document { get; } = document;
+        public Autodesk.Revit.DB.View ActiveView { get; set; } = new();
+        public Selection Selection { get; } = new();
+    }
+    public sealed class Selection
+    {
+        public List<Autodesk.Revit.DB.ElementId> Ids { get; } = [];
+        public ICollection<Autodesk.Revit.DB.ElementId> GetElementIds() => Ids.ToArray();
+    }
     public sealed class UIApplication
     {
         public UIDocument? ActiveUIDocument { get; set; }

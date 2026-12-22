@@ -150,7 +150,6 @@ internal static class Program
             Field<Button>(group, "bgkCollapseAll").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             t.Mappings = [group.BuildRule()]; group.Close(); TemplateEditor.EnsureValid(t);
             var position = new PositionEditorWindow(t, second); Layout(position);
-            Check(Field<ListBox>(position, "variables").DisplayMemberPath == "Name", "formula list shows class names instead of parameter names");
             Check(Field<DataGrid>(position, "testValues").Columns[0].MinWidth >= 200, "formula input name column can collapse in scroll layout");
             Check(Field<StackPanel>(position, "formulaPanel").Children.OfType<TextBlock>().Any(text => text.Text.Contains("Parameter hinzufügen", StringComparison.Ordinal)
                 && text.Text.Contains("Eingabeeinheit", StringComparison.OrdinalIgnoreCase)

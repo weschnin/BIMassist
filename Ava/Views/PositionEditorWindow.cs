@@ -28,7 +28,7 @@ internal sealed class PositionEditorWindow : Window
     private readonly W.TextBox constantValue;
     private readonly W.ComboBox quantityUnit = new() { MinHeight = 30, IsEditable = true, IsTextSearchEnabled = false };
     private readonly W.TextBox expression = EditorUi.Input();
-    private readonly W.ListBox variables = new() { MinHeight = 75, MaxHeight = 140, DisplayMemberPath = "Name" };
+    private readonly W.ListBox variables = new() { MinHeight = 75, MaxHeight = 140, DisplayMemberPath = nameof(VariableRow.Label) };
     private readonly List<FormulaVariable> bindings;
     private readonly W.StackPanel formulaPanel = new();
     private readonly W.DataGrid testValues = new() { AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false, MinHeight = 70, MaxHeight = 160 };
@@ -114,9 +114,10 @@ internal sealed class PositionEditorWindow : Window
         EditorUi.Field(formulaPanel, "Formel: +, −, *, /, ^, sqrt(…) und Klammern; z. B. (2*H+B)*Schnittlänge", expression);
         formulaPanel.Children.Add(EditorUi.Text("Jeder Parameter muss zuerst über 'Parameter hinzufügen…' einer Revit-Quelle und Eingabeeinheit zugeordnet werden. Einfache Namen ohne Leerzeichen dürfen direkt stehen (Volumen); Namen mit Leerzeichen müssen in [Klammern] stehen. 'Name in Formel einfügen' setzt den ausgewählten Namen ein. sqrt(Volumen/Schnittlänge)*Schnittlänge ergibt eine Fläche; Volumen^(1/2)/Schnittlänge dagegen nicht. Parametrisierte Formeln prüfen Dimensionen und rechnen physikalische Eingänge vor der Auswertung auf Basiseinheiten um; Zahlen bei Addition gelten in der Ergebniseinheit. Ein Ausdruck wie 44,0[kg/m]*L mit LENGTH-Eingabe und Einheit m ergibt kg; NUMBER/INTEGER bleibt einheitenlos und kann dafür nicht verwendet werden. Parameterfreie Zahlenformeln sind ausdrücklich deklarierte Konstanten."));
         var variableButtons = new W.WrapPanel(); formulaPanel.Children.Add(variableButtons);
+        FormulaVariable? SelectedVariable() => (variables.SelectedItem as VariableRow)?.Variable;
         void EditVariable(bool edit)
         {
-            var selected = edit ? variables.SelectedItem as FormulaVariable : null;
+            var selected = edit ? SelectedVariable() : null;
             if (edit && selected == null) return;
             childEditors.Show(() => new FormulaVariableWindow(template, selected), child => child.Result, result =>
             {
@@ -129,11 +130,11 @@ internal sealed class PositionEditorWindow : Window
         }
         variableButtons.Children.Add(EditorUi.Button("Parameter hinzufügen…", () => EditorUi.Guard(this, () => EditVariable(false))));
         variableButtons.Children.Add(EditorUi.Button("Bearbeiten…", () => EditorUi.Guard(this, () => EditVariable(true))));
-        variableButtons.Children.Add(EditorUi.Button("Entfernen", () => { if (variables.SelectedItem is FormulaVariable item) { bindings.Remove(item); RefreshBindings(); } }));
-        variableButtons.Children.Add(EditorUi.Button("Name in Formel einfügen", () => { if (variables.SelectedItem is FormulaVariable item) { expression.SelectedText = "[" + item.Name + "]"; expression.CaretIndex = expression.SelectionStart + expression.SelectionLength; expression.Focus(); } }));
+        variableButtons.Children.Add(EditorUi.Button("Entfernen", () => { if (SelectedVariable() is { } item) { bindings.Remove(item); RefreshBindings(); } }));
+        variableButtons.Children.Add(EditorUi.Button("Name in Formel einfügen", () => { if (SelectedVariable() is { } item) { expression.SelectedText = "[" + item.Name + "]"; expression.CaretIndex = expression.SelectionStart + expression.SelectionLength; expression.Focus(); } }));
         formulaPanel.Children.Add(variables);
         formulaPanel.Children.Add(EditorUi.Text("Optionale Testrechnung – Werte in den deklarierten Eingabeeinheiten eingeben. Diese Werte werden nicht gespeichert und stammen nicht aus Revit."));
-        testValues.Columns.Add(new W.DataGridTextColumn { Header = "Formelname / Eingabeeinheit", Binding = new Binding("Label"), IsReadOnly = true, Width = 400, MinWidth = 240 });
+        testValues.Columns.Add(new W.DataGridTextColumn { Header = "Formelname / Revit-Parameter / Eingabeeinheit", Binding = new Binding(nameof(PreviewRow.Label)), IsReadOnly = true, Width = new W.DataGridLength(1, W.DataGridLengthUnitType.Star), MinWidth = 240 });
         testValues.Columns.Add(new W.DataGridTextColumn { Header = "Testwert", Binding = new Binding("Value") { Mode = System.Windows.Data.BindingMode.TwoWay, UpdateSourceTrigger = System.Windows.Data.UpdateSourceTrigger.PropertyChanged }, Width = 160 });
         formulaPanel.Children.Add(testValues);
         formulaPanel.Children.Add(EditorUi.Button("Mit Testwerten berechnen", () => EditorUi.Guard(this, () => {
@@ -205,9 +206,23 @@ internal sealed class PositionEditorWindow : Window
     private void RefreshBindings()
     {
         var prior = previewRows.ToDictionary(r => r.Name, r => r.Value, StringComparer.Ordinal);
-        variables.ItemsSource = null; variables.ItemsSource = bindings.Select(v => v).ToList();
-        previewRows = bindings.Select(v => new PreviewRow(v.Name, v.Name + " [" + v.Unit + "]", prior.GetValueOrDefault(v.Name, ""), () => preview.Text = "")).ToList();
+        var rows = bindings.Select(v => new VariableRow(v, VariableLabel(v))).ToArray();
+        variables.ItemsSource = rows;
+        previewRows = rows.Select(row => new PreviewRow(row.Variable.Name, row.Label,
+            prior.GetValueOrDefault(row.Variable.Name, ""), () => preview.Text = "")).ToList();
         testValues.ItemsSource = previewRows; preview.Text = "";
+    }
+    private string VariableLabel(FormulaVariable variable)
+    {
+        var source = variable.Source;
+        string? name = source?.Name;
+        if (source is { Kind: ParameterKind.SharedGuid, SharedGuid: var guid } && guid != Guid.Empty)
+            name = template.ParameterCatalog.Entries.FirstOrDefault(entry => entry.Guid == guid)?.Name ?? name;
+        if (string.IsNullOrWhiteSpace(name) && source is { Kind: ParameterKind.BuiltIn }) name = source.BuiltInId;
+        if (string.IsNullOrWhiteSpace(name)) name = "Revit-Parametername fehlt";
+        var scope = source?.Scope switch { ParameterScope.Instance => "Instanz", ParameterScope.Type => "Typ", _ => "unbekannte Geltung" };
+        var unit = string.IsNullOrWhiteSpace(variable.Unit) ? "keine Einheit" : variable.Unit;
+        return $"{variable.Name} — {name} ({scope}) [{unit}]";
     }
     private void RefreshLvTree(bool revealSelection = false)
     {
@@ -381,6 +396,7 @@ internal sealed class PositionEditorWindow : Window
     }
     internal static decimal ParseNumber(string text) => decimal.TryParse(text.Replace(',', '.'), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number)
         ? number : throw new InvalidDataException("Eine Zahl ohne Tausendertrennzeichen eingeben.");
+    private sealed record VariableRow(FormulaVariable Variable, string Label);
     private sealed class PreviewRow(string name, string label, string value, Action changed)
     {
         public string Name { get; } = name;

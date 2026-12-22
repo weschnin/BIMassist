@@ -136,6 +136,30 @@ internal sealed class AvaExportWindows : IDisposable
             || Encoding.Unicode.GetString(info, streamNameOffset, (int)nameLength) != "::$DATA";
     }
 
+    // AVA JSON may carry the Windows download-zone stream; other exporters keep their own policy.
+    internal static bool TryGetTemplateDownloadZone(SafeFileHandle handle, out bool downloadZone)
+    {
+        downloadZone = false;
+        byte[] buffer = new byte[512];
+        if (!GetStreams(handle, FileStreamInfo, buffer, (uint)buffer.Length)) return false;
+        bool defaultStream = false;
+        const int headerSize = 2 * sizeof(uint) + 2 * sizeof(long);
+        for (int offset = 0; offset <= buffer.Length - headerSize;)
+        {
+            ReadOnlySpan<byte> info = buffer.AsSpan(offset);
+            uint next = MemoryMarshal.Read<uint>(info), nameLength = MemoryMarshal.Read<uint>(info[sizeof(uint)..]);
+            if (nameLength == 0 || nameLength % sizeof(char) != 0 || nameLength > info.Length - headerSize) return false;
+            string stream = Encoding.Unicode.GetString(info.Slice(headerSize, (int)nameLength));
+            if (stream == "::$DATA" && !defaultStream) defaultStream = true;
+            else if (string.Equals(stream, ":Zone.Identifier:$DATA", StringComparison.OrdinalIgnoreCase) && !downloadZone) downloadZone = true;
+            else return false;
+            if (next == 0) return defaultStream;
+            if (next < headerSize + nameLength || next > info.Length - headerSize) return false;
+            offset += (int)next;
+        }
+        return false;
+    }
+
     public void Dispose()
     {
         for (var index = directories.Count - 1; index >= 0; index--) directories[index].Dispose();

@@ -76,6 +76,41 @@ internal static class QuantityRunWindowTests
         owner?.Close();
     }
 
+    internal static void X82QuantityChoice()
+    {
+        var saved = Run(Record());
+        var pane = new AvaQuantityRunWindow(saved, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { });
+        var owner = ShowPane(pane);
+        try
+        {
+            foreach (var (label, expected) in new (string? Label, bool? Expected)[]
+                { ("Kumulierte Mengen", true), ("Ohne Mengen", false), ("Abbrechen", null), (null, null) })
+            {
+                Exception? failure = null;
+                owner.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    var dialog = owner.OwnedWindows.Cast<Window>().SingleOrDefault(w => w.IsVisible);
+                    try
+                    {
+                        Check(dialog is { Title: "X82-LV exportieren" }, "Quantity choice must be a modal owned by the AVA window");
+                        var buttons = Descendants<Button>(dialog!).ToDictionary(b => (string)b.Content);
+                        Check(buttons["Abbrechen"].IsCancel && buttons["Abbrechen"].IsDefault,
+                            "Cancel must be the safe default and Escape action");
+                        if (label == null) dialog!.Close();
+                        else buttons[label].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                        Check(!dialog!.IsVisible, "The choice did not close the modal");
+                    }
+                    catch (Exception ex) { failure = ex; dialog?.Close(); }
+                }));
+                var result = pane.PromptX82Quantities();
+                if (failure != null) throw failure;
+                Check(result == expected && ReferenceEquals(saved, pane.CurrentRun), "The modal returned the wrong choice or changed the stored run");
+            }
+            Console.WriteLine("PASS measured X82 modal: cumulative, without quantities, cancel and close");
+        }
+        finally { ClosePane(pane); }
+    }
+
     internal static void LatestAttemptRemainsSeparateFromTheTable()
     {
         var saved = Run(Record("12", 3m));
@@ -617,6 +652,26 @@ internal static class QuantityRunWindowTests
         var savedScope = WithSettings(Run(Record()) with { VisibleOnly = true }, new() { VisibleOnly = false }, _ => { });
         try { Check(!Capture(savedScope).VisibleOnly, "Stored view settings must override run scope, including an explicit false."); }
         finally { ClosePane(savedScope); }
+        int updates = 0;
+        var excluded = new List<bool>();
+        var freshPane = new AvaQuantityRunWindow(null, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { },
+            postUpdate: () => updates++, postExcluded: excluded.Add);
+        try
+        {
+            freshPane.Measure(new Size(freshPane.MinWidth, 700));
+            freshPane.Arrange(new Rect(0, 0, freshPane.MinWidth, 700));
+            freshPane.UpdateLayout();
+            var update = Button(freshPane, "Mengen aktualisieren");
+            var excludedButton = Button(freshPane, "Ausgeschlossene Elemente ▾");
+            Check(update.IsEnabled && excludedButton.IsEnabled && updates == 0 && excluded.Count == 0,
+                "Update and exclusion review must be available without a previous run and explicit only.");
+            Check(Toolbars(freshPane).All(row => row.DesiredSize.Width <= row.ActualWidth + 1), "Action rows must fit at the pane minimum width.");
+            update.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            foreach (var item in excludedButton.ContextMenu!.Items.OfType<MenuItem>())
+                item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(updates == 1 && excluded.SequenceEqual([false, true]), "Update, select excluded and isolate excluded must post distinct callbacks.");
+        }
+        finally { ClosePane(freshPane); }
         Console.WriteLine("PASS: two ordered toolbar rows, missing callbacks, scope defaults, and settings controls (real WPF).");
     }
 

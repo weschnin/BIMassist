@@ -91,7 +91,8 @@ internal sealed class AvaTemplateDestination
             {
                 var current = Capture(original, template, this.path, checkTemplate: false);
                 if (current != approved) throw new IOException(staleMessage);
-                CheckReplacementMetadata(original, current.Attributes, output);
+                if (CheckReplacementMetadata(original, current.Attributes, output))
+                    directory.CopyDownloadZone(name, original, temporary, handle);
             }
             // Detect a changed drive/share binding before publishing; all writes remain confined
             // to the already pinned parent irrespective of a later binding change.
@@ -152,7 +153,7 @@ internal sealed class AvaTemplateDestination
         }
     }
 
-    private static void CheckReplacementMetadata(SafeFileHandle original, FileAttributes attributes, FileStream output)
+    private static bool CheckReplacementMetadata(SafeFileHandle original, FileAttributes attributes, FileStream output)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var existing = BorrowReadStream(original);
@@ -166,11 +167,12 @@ internal sealed class AvaTemplateDestination
             && special == (GetAttributes(output.SafeFileHandle) & ~ordinary);
         bool accessMatches = existing.GetAccessControl().GetSecurityDescriptorSddlForm(security)
             == output.GetAccessControl().GetSecurityDescriptorSddlForm(security);
-        bool hasNamedStreams = HasNamedStream(original);
-        if (!attributesMatch || !accessMatches || hasNamedStreams)
+        bool streamsSafe = TryGetTemplateDownloadZone(original, out bool downloadZone);
+        if (!attributesMatch || !accessMatches || !streamsSafe)
             throw new IOException("Die vorhandene Vorlage hat abweichende Dateiattribute, Zugriffsrechte oder Datenströme. "
                 + $"Prüfung: Attribute={(attributesMatch ? "OK" : "abweichend")}, Zugriffsrechte={(accessMatches ? "OK" : "abweichend")}, "
-                + $"zusätzliche Datenströme={(hasNamedStreams ? "vorhanden oder nicht prüfbar" : "keine")}. Speichern Sie unter einem neuen Namen.");
+                + $"zusätzliche Datenströme={(streamsSafe ? "OK" : "nicht unterstützt oder nicht prüfbar")}. Speichern Sie unter einem neuen Namen.");
+        return downloadZone;
     }
 
     private sealed record FileState(FileId Id, long Length, DateTime Creation, DateTime Write, FileAttributes Attributes, string Hash);

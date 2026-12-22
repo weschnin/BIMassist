@@ -506,7 +506,7 @@ internal static class Program
             <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3">
             <GAEBInfo><Version>3.3</Version><VersDate>2021-05</VersDate><Date>2026-01-01</Date></GAEBInfo><Award><DP>82</DP><BoQ ID="boq">
             <BoQInfo><Name>Original</Name><LblBoQ>Original catalog</LblBoQ><OutlCompl>AllTxt</OutlCompl>
-            <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo><BoQBody><Itemlist>
+            <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn><Totals><Total>21</Total><VAT>7</VAT></Totals></BoQInfo><BoQBody><Itemlist>
             <Item ID="second" RNoPart="0010"><Qty>3</Qty><QU>m2</QU></Item>
             </Itemlist></BoQBody></BoQ></Award></GAEB>
             """;
@@ -545,7 +545,10 @@ internal static class Program
                 Check(failures.Count == 0 && File.Exists(output), "No catalog X82 saved: " + string.Join("; ", failures.Select(f => f.Message)));
                 using var input = File.OpenRead(output);
                 Check(CatalogReaders.ReadX82(input, output).Entries.Select(entry => entry.Id).SequenceEqual(ids), "Wrong mode saved");
-                Check(!System.Xml.Linq.XDocument.Load(output).Descendants().Any(element => element.Name.LocalName == "Qty"), "Catalog saved a quantity");
+                Check(!System.Xml.Linq.XDocument.Load(output).Descendants().Any(element => element.Name.LocalName is "Qty" or "VAT" or "Totals"),
+                    "Catalog saved a quantity, tax rate or stale total");
+                Check(Field<TextBlock>(window, "status").Text.Contains("MwSt nicht übertragen", StringComparison.Ordinal),
+                    "Both catalog export actions must disclose omitted VAT");
             }
             path = Path.Combine(dir, "full.x82");
             var existing = File.ReadAllBytes(path);
@@ -864,10 +867,12 @@ internal static class Program
             var entries = saved.EffectiveLvEntries.Where(e => pricedOz.Contains(e.Ordinal)).ToArray();
             Check(entries.Select(e => e.UnitPrice).SequenceEqual(new decimal?[] { 8.25m, 4m, 0m }) && entries.All(e => AvaPricing.EffectiveVat(saved, e) == 7m)
                 && saved.LvCatalog.Source.X82SnapshotBase64 == Convert.ToBase64String(accepted), "Replacement lost a price, effective VAT or the verified snapshot");
-            var output = ReadImport(X82QuantityWriter.SerializeCatalog(saved, false), "vat-read-back.x82");
+            var output = ReadImport(X82QuantityWriter.SerializeCatalog(saved, false, out var notice), "vat-read-back.x82");
             var readBack = new AvaTemplate { LvCatalog = output };
             Check(output.Entries.Where(e => pricedOz.Contains(e.Ordinal)).Select(e => e.UnitPrice).SequenceEqual(new decimal?[] { 8.25m, 4m, 0m })
-                && output.Entries.All(e => AvaPricing.EffectiveVat(readBack, e) == 7m), "Catalog export changed prices or failed to materialize their effective VAT");
+                && output.Entries.All(e => AvaPricing.EffectiveVat(readBack, e) == null)
+                && notice?.Contains("MwSt nicht übertragen", StringComparison.Ordinal) == true,
+                "Quantity-free catalog export must keep prices and disclose removal of the effective VAT");
         }
         finally { window.Close(); }
     }
@@ -884,26 +889,32 @@ internal static class Program
         donor.LvProjectTitles = [project];
         donor.LvSupplements = [new("vat-category", new("boq", "source-title", ["01"]), "first", "0020", "Kategorie-MwSt", "St", "") { UnitPrice = 4m },
             new("vat-boq", project.Anchor, "", "0010", "LV-MwSt", "St", "")];
-        string output = X82QuantityWriter.SerializeCatalog(donor, true);
-        Check(output.Contains("<VAT>7</VAT>") && output.Contains("<VAT>19</VAT>") && !output.Contains("<Totals>"),
-            "Catalog export must materialize the actual rates without stale totals");
+        string output = X82QuantityWriter.SerializeCatalog(donor, true, out var notice);
+        Check(!output.Contains("<VAT>") && !output.Contains("<Totals>")
+            && notice?.Contains("MwSt nicht übertragen", StringComparison.Ordinal) == true,
+            "Quantity-free export must disclose rather than misrepresent mixed VAT");
+        // Imports still need to handle actual position-level and inherited taxes from other exporters.
+        var external = System.Xml.Linq.XDocument.Parse(output);
+        var ns = external.Root!.Name.Namespace;
+        foreach (var item in external.Descendants(ns + "Item"))
+            item.Element(ns + "Description")!.AddBeforeSelf(new System.Xml.Linq.XElement(ns + "VAT",
+                (string?)item.Attribute("ID") == "vat-category" ? 7 : 19));
+        string externalOutput = external.ToString();
 
         var editor = new TemplateEditor();
         editor.ImportJson(TemplateJson.Serialize(donor));
-        var already = LvCatalogImport.AddSupplements(editor, ReadImport(output, "own-export.x82"));
-        Check(!already.HasChanges && !already.HasConflicts && already.Preview.Contains("2 bereits identische"), "Exact own X82 with VAT should be a no-op");
+        var already = LvCatalogImport.AddSupplements(editor, ReadImport(externalOutput, "identical-vat.x82"));
+        Check(!already.HasChanges && !already.HasConflicts && already.Preview.Contains("2 bereits identische"), "Exact X82 with VAT should be a no-op");
 
         editor.ImportJson(TemplateJson.Serialize(fixture));
-        var changed = LvCatalogImport.AddSupplements(editor, ReadImport(output.Replace("<VAT>7</VAT>", "<VAT>5</VAT>"), "different-vat.x82"));
+        var changed = LvCatalogImport.AddSupplements(editor, ReadImport(externalOutput.Replace("<VAT>7</VAT>", "<VAT>5</VAT>"), "different-vat.x82"));
         Check(changed.HasConflicts && changed.FirstImportedPositionId == "vat-boq" && changed.Preview.Contains("MwSt"),
             "Unrepresentable VAT must be an item conflict without blocking the compatible position");
-        var omitted = LvCatalogImport.AddSupplements(editor, ReadImport(output.Replace("<VAT>19</VAT>", ""), "unknown-vat.x82"));
+        var omitted = LvCatalogImport.AddSupplements(editor, ReadImport(externalOutput.Replace("<VAT>19</VAT>", ""), "unknown-vat.x82"));
         Check(omitted.HasConflicts && omitted.FirstImportedPositionId == "vat-category", "Unknown donor VAT must not silently become the known target rate");
 
         var inherited = System.Xml.Linq.XDocument.Parse(output);
-        var ns = inherited.Root!.Name.Namespace;
         System.Xml.Linq.XElement TotalsElement(int vat) => new(ns + "Totals", new System.Xml.Linq.XElement(ns + "Total", 0), new System.Xml.Linq.XElement(ns + "VAT", vat));
-        inherited.Descendants(ns + "VAT").ToList().ForEach(v => v.Remove());
         inherited.Descendants(ns + "BoQInfo").Single().Add(TotalsElement(19));
         inherited.Descendants(ns + "BoQCtgy").Single(c => (string?)c.Attribute("ID") == "source-title")
             .Add(TotalsElement(7));
@@ -917,7 +928,8 @@ internal static class Program
             && saved.EffectiveLvEntries.Where(e => e.Id.StartsWith("vat-")).Select(e => AvaPricing.EffectiveVat(saved, e)).ToHashSet().SetEquals(new decimal?[] { 7, 19 }),
             "Imported supplements, effective VAT and source must survive serialization");
         var roundTrip = LvCatalogImport.AddSupplements(editor, ReadImport(X82QuantityWriter.SerializeCatalog(saved, true), "vat-read-back.x82"));
-        Check(!roundTrip.HasChanges && !roundTrip.HasConflicts, "Follow-up X82 export must reimport as an exact no-op");
+        Check(!roundTrip.HasChanges && roundTrip.HasConflicts,
+            "A quantity-free export without VAT must not silently acquire the target's known rates on reimport");
     }
 
     private static void ImportSupplementsWithoutReplacingSourceOrConflicts()

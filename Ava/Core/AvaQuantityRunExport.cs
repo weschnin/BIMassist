@@ -20,10 +20,12 @@ public static class AvaQuantityRunExport
         Save(path, run, template.LvCatalog.Source, destination, () => X31Writer.SerializeMeasured(template, run.Records));
     }
 
-    public static string SerializeX82(AvaQuantityRun run)
+    public static string SerializeX82(AvaQuantityRun run) => SerializeX82(run, includeQuantities: true, out _);
+
+    public static string SerializeX82(AvaQuantityRun run, bool includeQuantities, out string? vatNotice)
     {
         var template = Prepare(run);
-        return X82QuantityWriter.Serialize(template, ToTakeoffRows(run), includeRebDetails: false);
+        return X82QuantityWriter.Serialize(template, ToTakeoffRows(run), includeRebDetails: false, out vatNotice, includeQuantities);
     }
 
     public static void SaveX82(string path, AvaQuantityRun run) => SaveX82(path, run, null);
@@ -32,11 +34,15 @@ public static class AvaQuantityRunExport
         => SaveX82(path, run, destination, out _);
 
     internal static void SaveX82(string path, AvaQuantityRun run, AvaExportDestination? destination, out string? vatNotice)
+        => SaveX82(path, run, destination, includeQuantities: true, out vatNotice);
+
+    public static void SaveX82(string path, AvaQuantityRun run, AvaExportDestination? destination, bool includeQuantities,
+        out string? vatNotice)
     {
         var template = Prepare(run);
         string? notice = null;
         Save(path, run, template.LvCatalog.Source, destination,
-            () => X82QuantityWriter.Serialize(template, ToTakeoffRows(run), includeRebDetails: false, out notice));
+            () => X82QuantityWriter.Serialize(template, ToTakeoffRows(run), includeRebDetails: false, out notice, includeQuantities));
         vatNotice = notice;
     }
 

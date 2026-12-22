@@ -7,6 +7,20 @@ namespace BIMassist.Ava.Revit;
 /// Identification parameters and their values never determine physical eligibility.</summary>
 public static class AvaPhysicalModelCandidates
 {
+    // This reserved, ordinal prefix lives only in Revit's built-in type-level
+    // Baugruppenkennzeichen. The untouched original text follows the prefix.
+    internal const string QuantityExclusionPrefix = "[BIMassist-AVA:Exclude:1]";
+
+    internal static bool IsQuantityExclusion(string? value) =>
+        value?.StartsWith(QuantityExclusionPrefix, StringComparison.Ordinal) == true;
+
+    internal static bool IsQuantityExcluded(Document document, Element element)
+    {
+        var type = document.GetElement(element.GetTypeId()) as ElementType;
+        var parameter = type?.get_Parameter(BuiltInParameter.ASSEMBLY_CODE);
+        return parameter?.StorageType == StorageType.String && IsQuantityExclusion(parameter.AsString());
+    }
+
     public static bool IsCandidate(Element element)
     {
         // HVAC grouping zones and drawing/sketch curves are not physical components even

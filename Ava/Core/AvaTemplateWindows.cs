@@ -74,6 +74,28 @@ internal sealed class AvaTemplateWindows : IDisposable
         catch { _ = MarkForDeletion(handle); handle.Dispose(); throw; }
     }
 
+    internal void CopyDownloadZone(string originalName, SafeFileHandle original, string stageName, SafeFileHandle stage)
+    {
+        using var source = OpenRelative(Parent, originalName, Read, FileShare.Read | FileShare.Delete, zoneStream: true)!;
+        if (ReadIdentity(source) != ReadIdentity(original)) throw new IOException("Die Download-Kennzeichnung gehört nicht zur bestätigten Vorlagendatei.");
+        using var sourceStream = new FileStream(source, FileAccess.Read);
+        long length = sourceStream.Length;
+        if (length > 64 * 1024) throw new IOException("Die Download-Kennzeichnung der vorhandenen Vorlage ist unerwartet groß.");
+        byte[] zone = new byte[checked((int)length)];
+        sourceStream.ReadExactly(zone);
+
+        using var target = OpenRelative(Parent, stageName, Read | Write, FileShare.ReadWrite | FileShare.Delete, create: true, zoneStream: true)!;
+        if (ReadIdentity(target) != ReadIdentity(stage)) throw new IOException("Die Download-Kennzeichnung konnte nicht der temporären Vorlage zugeordnet werden.");
+        using var targetStream = new FileStream(target, FileAccess.ReadWrite);
+        targetStream.Write(zone);
+        targetStream.Flush(flushToDisk: true);
+        targetStream.Position = 0;
+        byte[] verification = new byte[zone.Length];
+        targetStream.ReadExactly(verification);
+        if (!zone.AsSpan().SequenceEqual(verification) || targetStream.ReadByte() != -1)
+            throw new IOException("Die Download-Kennzeichnung der Vorlage konnte nicht unverändert übernommen werden.");
+    }
+
     internal bool IsSameFileAt(SafeFileHandle file, string name)
     {
         // The held handle itself is the identity. Its expanded final component tells whether a
@@ -133,9 +155,10 @@ internal sealed class AvaTemplateWindows : IDisposable
     }
 
     private static SafeFileHandle? OpenRelative(SafeFileHandle parent, string name, uint access, FileShare share,
-        bool missing = false, bool create = false)
+        bool missing = false, bool create = false, bool zoneStream = false)
     {
         RequireSingleComponent(name);
+        if (zoneStream) name += ":Zone.Identifier:$DATA";
         var chars = Marshal.StringToHGlobalUni(name);
         var nativeName = Marshal.AllocHGlobal(Marshal.SizeOf<UnicodeString>());
         try

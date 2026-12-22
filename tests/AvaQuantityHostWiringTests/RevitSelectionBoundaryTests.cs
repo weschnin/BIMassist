@@ -87,7 +87,7 @@ internal static class RevitSelectionBoundaryTests
                     else if (action.StartsWith("missing-", StringComparison.Ordinal))
                     {
                         if (action == "missing-select-inactive") view.TemporaryActive = false;
-                        if (action == "missing-select-pending") Transaction.DeferRollback = true;
+                        if (action == "missing-select-pending") Transaction.DeferCommit = true;
                         handler.SetMissingRequest(action == "missing-isolate");
                     }
                     else if (action.StartsWith("statistics-", StringComparison.Ordinal))
@@ -172,9 +172,9 @@ internal static class RevitSelectionBoundaryTests
                     if (action == "missing-select-pending")
                     {
                         app.RaiseIdling();
-                        if (selection.Writes != 0 || Transaction.Disposals != 0 || window.Status.Contains("selektiert", StringComparison.Ordinal))
-                            throw new Exception("A Pending view rollback must not update selection, report success or dispose early.");
-                        Transaction.CompleteCommit(TransactionStatus.RolledBack);
+                        if (selection.Ids.Any() || selection.Writes != 1 || Transaction.Disposals != 0 || window.Status.Contains("selektiert", StringComparison.Ordinal))
+                            throw new Exception("A Pending view reset must clear the old selection but not apply candidates, report success or dispose early.");
+                        Transaction.CompleteCommit(TransactionStatus.Committed);
                         app.RaiseIdling();
                     }
                     else if (pendingReset)
@@ -313,19 +313,19 @@ internal static class RevitSelectionBoundaryTests
             && (int)missingRows[4] == 1 && (int)missingRows[5] == 1,
             "Missing isolation must include only candidates absent from the run, even after prior temporary isolation.");
         var selectMissing = Exercise("missing-select");
-        Check(((long[])selectMissing[2]).SequenceEqual((long[])missingRows[2]) && (int)selectMissing[1] == 1
-            && (int)selectMissing[3] == 1 && (int)selectMissing[4] == 0 && (int)selectMissing[5] == 0
-            && (bool)selectMissing[9] && (int)selectMissing[10] == 1,
-            "Missing selection must find the same absent IDs as isolation while rolling back the temporary-view change before selecting.");
+        Check(((long[])selectMissing[2]).SequenceEqual((long[])missingRows[2]) && (int)selectMissing[1] == 2
+            && (int)selectMissing[3] == 1 && (int)selectMissing[4] == 0 && (int)selectMissing[5] == 1
+            && !(bool)selectMissing[9] && (int)selectMissing[10] == 0,
+            "Missing selection must clear the old selection and commit the reset before collecting the same regular-view IDs as isolation.");
         var selectRegular = Exercise("missing-select-inactive");
-        Check(((long[])selectRegular[2]).SequenceEqual([44L]) && (int)selectRegular[1] == 1 && (int)selectRegular[3] == 0
+        Check(((long[])selectRegular[2]).SequenceEqual([44L]) && (int)selectRegular[1] == 2 && (int)selectRegular[3] == 0
             && (int)selectRegular[5] == 0 && !(bool)selectRegular[9] && (int)selectRegular[11] == 0,
             "Missing selection must be transaction-free if the view is already unfiltered.");
         var selectPending = Exercise("missing-select-pending");
-        Check(((long[])selectPending[2]).SequenceEqual([15L]) && (int)selectPending[1] == 0
-            && (bool)selectPending[9] && (int)selectPending[11] == 1
-            && ((string)selectPending[7]).Contains("Bitte erneut versuchen", StringComparison.Ordinal),
-            "An unresolved rollback restores the original view on confirmation but needs a fresh selection request.");
+        Check(((long[])selectPending[2]).Length == 0 && (int)selectPending[1] == 1
+            && !(bool)selectPending[9] && (int)selectPending[11] == 1
+            && ((string)selectPending[7]).Contains("erneut", StringComparison.OrdinalIgnoreCase),
+            "An unresolved reset confirms only the reset later and needs a fresh selection request.");
         var reset = Exercise("reset");
         Check(((long[])reset[2]).SequenceEqual([15L]) && (int)reset[1] == 0 && (int)reset[3] == 1
             && (int)reset[4] == 0 && (int)reset[5] == 1 && !(bool)reset[9],
@@ -523,6 +523,7 @@ internal static class RevitSelectionBoundaryTests
         static class FilteredElementCollector { public static bool IsViewValidForElementIteration(Document d, ElementId id) => true; }
         static class X31ReviewViewCandidates
         {
+            public static ElementId[] FindExcluded(Document d, View v) => Array.Empty<ElementId>();
             public static ElementId[] Find(Document d, View v, IEnumerable<long> ids) =>
                 (v.TemporaryActive ? new long[] { 42 }
                     : v.Resets > 0 && Transaction.Regenerations == 0 ? throw new Exception("View collector used before regeneration")
@@ -646,6 +647,10 @@ internal static class RevitSelectionBoundaryTests
                 if (!ZeroRows) updated(UpdatedRun);
                 return ZeroRows ? Result.Cancelled : Result.Succeeded;
             }
+            public static Result Update(UIApplication app, Action<AvaQuantityRun> updated, out string message,
+                out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? template = null,
+                IReadOnlySet<long>? computedElementIds = null, Func<bool>? isCurrent = null)
+                => Recalculate(app, false, updated, out message, out report, template, computedElementIds);
         }
         """;
 }

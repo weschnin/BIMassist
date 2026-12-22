@@ -4,16 +4,16 @@ using Autodesk.Revit.UI.Events;
 
 namespace BIMassist.Ava.Revit;
 
-/// <summary>API-context-only isolation. Owns unfinished transactions through terminal Idling recovery.</summary>
+/// <summary>Checked BGK model/view transactions with terminal Idling recovery.</summary>
 internal sealed class AvaInvalidBgkIsolationSession
 {
     private readonly UIApplication application;
     private readonly AvaIdlingSubscription idling;
     private Action<string>? report;
     private Transaction? transaction;
-    private Document? document;
-    private ElementId? viewId;
-    private ElementId[] ids = [];
+    private Action? readBack;
+    private string? successMessage;
+    private string operation = "BGK-Isolation";
     private bool closed, executing, commitRequested;
     private string? failure, completion, lastStatus;
 
@@ -27,6 +27,9 @@ internal sealed class AvaInvalidBgkIsolationSession
     }
 
     internal void RunInContext(Document target, View view, IReadOnlyList<ElementId> elements, Func<bool> isCurrent)
+        => Isolate(target, view, elements, isCurrent, excluded: false);
+
+    internal void Isolate(Document target, View view, IReadOnlyList<ElementId> elements, Func<bool> isCurrent, bool excluded)
     {
         if (closed || IsBusy || elements.Count == 0) return;
         if (!isCurrent() || !target.IsValidObject || !target.Equals(application.ActiveUIDocument?.Document)
@@ -34,23 +37,42 @@ internal sealed class AvaInvalidBgkIsolationSession
             throw new InvalidOperationException("Projekt oder Ansicht vor der Isolation geändert. Bitte erneut auslösen.");
         if (target.IsReadOnly || target.IsModifiable || !view.CanUseTemporaryVisibilityModes())
             throw new InvalidOperationException("Die aktive Projektansicht unterstützt momentan keine temporäre Isolation.");
-        executing = true;
-        try
+        var viewId = view.Id;
+        var ids = elements.Distinct().ToArray();
+        RunWriteInContext(target, "BGK-Isolation", () =>
         {
-            document = target; viewId = view.Id; ids = elements.Distinct().ToArray();
-            commitRequested = false; failure = completion = lastStatus = null;
-            transaction = new Transaction(target, "Elemente ohne gültige BGK-/Typzuordnung isolieren");
-            if (transaction.Start() != TransactionStatus.Started)
-                throw new InvalidOperationException("Revit konnte die Isolationstransaktion nicht starten.");
-            transaction.SetFailureHandlingOptions(transaction.GetFailureHandlingOptions().SetForcedModalHandling(true));
             if (view.IsInTemporaryViewMode(TemporaryViewMode.TemporaryHideIsolate))
                 view.DisableTemporaryViewMode(TemporaryViewMode.TemporaryHideIsolate);
             view.IsolateElementsTemporary(ids);
-            Verify();
+        }, () =>
+        {
+            if (!target.IsValidObject || target.GetElement(viewId) is not View persistedView
+                || !persistedView.IsInTemporaryViewMode(TemporaryViewMode.TemporaryHideIsolate)
+                || ids.Any(id => target.GetElement(id) == null
+                    || !persistedView.IsElementVisibleInTemporaryViewMode(TemporaryViewMode.TemporaryHideIsolate, id)))
+                throw new InvalidOperationException("Die temporäre BGK-Isolation konnte nicht rückgelesen werden.");
+        }, $"{ids.Length} sichtbare Modellelemente " + (excluded ? "mit Mengenausschluss" : "ohne gültige BGK-/Typzuordnung")
+            + " temporär isoliert und geprüft.");
+    }
+
+    internal void RunWriteInContext(Document target, string operationName, Action apply, Action verify, string success)
+    {
+        if (closed || IsBusy || AvaIdlingSubscription.IsStopping) return;
+        executing = true;
+        try
+        {
+            operation = operationName; readBack = verify; successMessage = success;
+            commitRequested = false; failure = completion = lastStatus = null;
+            transaction = new Transaction(target, "BIMassist – " + operationName);
+            if (transaction.Start() != TransactionStatus.Started)
+                throw new InvalidOperationException("Revit konnte die Transaktion nicht starten.");
+            transaction.SetFailureHandlingOptions(transaction.GetFailureHandlingOptions().SetForcedModalHandling(true));
+            apply();
+            verify();
             commitRequested = true;
             var status = transaction.Commit();
             if (status is not (TransactionStatus.Committed or TransactionStatus.Pending))
-                failure = $"Revit hat die Isolation nicht übernommen ({status}).";
+                failure = $"Revit hat die Änderung nicht übernommen ({status}).";
         }
         catch (Exception ex) { failure = ex.Message; }
         finally
@@ -60,14 +82,6 @@ internal sealed class AvaInvalidBgkIsolationSession
         }
     }
 
-    private void Verify()
-    {
-        if (document is not { IsValidObject: true } || viewId == null || document.GetElement(viewId) is not View view
-            || !view.IsInTemporaryViewMode(TemporaryViewMode.TemporaryHideIsolate)
-            || ids.Any(id => document.GetElement(id) == null
-                || !view.IsElementVisibleInTemporaryViewMode(TemporaryViewMode.TemporaryHideIsolate, id)))
-            throw new InvalidOperationException("Die temporäre BGK-Isolation konnte nicht rückgelesen werden.");
-    }
 
     private void Resolve()
     {
@@ -77,7 +91,7 @@ internal sealed class AvaInvalidBgkIsolationSession
             status => status is TransactionStatus.Uninitialized or TransactionStatus.Committed or TransactionStatus.RolledBack);
         if (!recovery.CanDispose)
         {
-            Notify("BGK-Isolation noch ausstehend; Revit verarbeitet die Transaktion."
+            Notify(operation + " noch ausstehend; Revit verarbeitet die Transaktion."
                 + (recovery.Error == null ? "" : " " + recovery.Error.Message));
             return;
         }
@@ -88,17 +102,17 @@ internal sealed class AvaInvalidBgkIsolationSession
             Notify(completion + " Transaktionsbereinigung ausstehend: " + ex.Message);
             return;
         }
-        transaction = null; document = null; viewId = null; ids = [];
+        transaction = null; readBack = null; successMessage = null;
         Notify(completion);
     }
 
     private string DescribeOutcome(TransactionStatus status)
     {
         if (status != TransactionStatus.Committed || !commitRequested)
-            return "Modellelemente nicht isoliert. " + (failure ?? "Die Transaktion wurde zurückgesetzt.");
-        try { Verify(); }
-        catch (Exception ex) { return "Transaktion übernommen, BGK-Isolation aber nicht bestätigt: " + ex.Message; }
-        return $"{ids.Length} sichtbare Modellelemente ohne gültige BGK-/Typzuordnung temporär isoliert und geprüft.";
+            return operation + " nicht übernommen. " + (failure ?? "Die Transaktion wurde zurückgesetzt.");
+        try { readBack!(); }
+        catch (Exception ex) { return "Transaktion übernommen, " + operation + " aber nicht bestätigt: " + ex.Message; }
+        return successMessage!;
     }
 
     private void OnIdling(object? sender, IdlingEventArgs args)

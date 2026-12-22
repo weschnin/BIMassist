@@ -103,6 +103,61 @@ internal static class TemplateSaveTests
             Check(bytes.SequenceEqual(File.ReadAllBytes(path)), "Source bytes were changed");
         }));
 
+        test("confirmed replacement of a downloaded AVA template preserves Zone.Identifier", () => InDirectory(root, directory =>
+        {
+            string path = Path.Combine(directory, "downloaded.json");
+            const string zone = ":Zone.Identifier";
+            byte[] provenance = "[ZoneTransfer]\r\nZoneId=3\r\n"u8.ToArray();
+            TemplateJson.Save(path, new AvaTemplate { Name = "Downloaded" });
+            File.WriteAllBytes(path + zone, provenance);
+            var replacement = new AvaTemplate { Name = "Updated" };
+            Check(AvaTemplateDestination.Choose(path, replacement, [], _ => false) == null, "Decline must not authorize replacement");
+            Check(TemplateJson.Load(path).Name == "Downloaded" && File.ReadAllBytes(path + zone).SequenceEqual(provenance),
+                "Declined replacement changed the existing template or its provenance");
+            var destination = AvaTemplateDestination.Choose(path, replacement, [], _ => true)!;
+            destination.SavePrepared(path, replacement, [], output => output.Write(System.Text.Encoding.UTF8.GetBytes(TemplateJson.Serialize(replacement))));
+            Check(TemplateJson.Load(path).Name == "Updated" && File.ReadAllBytes(path + zone).SequenceEqual(provenance),
+                "Confirmed replacement must preserve the download provenance and publish the new JSON");
+            Check(Directory.GetFiles(directory).SequenceEqual([path]), "Confirmed replacement left a staging or recovery file");
+        }));
+
+        test("an unrecognized named stream still blocks AVA template replacement", () => InDirectory(root, directory =>
+        {
+            string path = Path.Combine(directory, "unknown-stream.json");
+            const string stream = ":Unknown";
+            byte[] metadata = [7, 42];
+            TemplateJson.Save(path, new AvaTemplate { Name = "Protected by metadata" });
+            File.WriteAllBytes(path + stream, metadata);
+            var destination = AvaTemplateDestination.Choose(path, new AvaTemplate(), [], _ => true)!;
+            try
+            {
+                destination.SavePrepared(path, new AvaTemplate(), [], output => output.WriteByte(0));
+                throw new Exception("An unsupported stream was silently discarded");
+            }
+            catch (IOException) { }
+            Check(TemplateJson.Load(path).Name == "Protected by metadata" && File.ReadAllBytes(path + stream).SequenceEqual(metadata),
+                "Rejected replacement changed the existing template or its metadata");
+        }));
+
+        if (Environment.GetEnvironmentVariable("BIMASSIST_AVA_TEST_DOWNLOAD_FIXTURE") is { Length: > 0 } downloaded)
+            test("a disposable copy of the supplied download can be replaced without editing the original", () => InDirectory(root, directory =>
+            {
+                const string zone = ":Zone.Identifier";
+                string path = Path.Combine(directory, "download copy.json");
+                var (template, before) = TemplateJson.LoadSnapshot(downloaded);
+                byte[] provenance = File.ReadAllBytes(downloaded + zone);
+                File.Copy(downloaded, path);
+                Check(File.ReadAllBytes(path + zone).SequenceEqual(provenance), "Fixture copy did not preserve the download metadata");
+                template.Name += " (disposable save test)";
+                var destination = AvaTemplateDestination.Choose(path, template, [downloaded], _ => true)!;
+                var bytes = System.Text.Encoding.UTF8.GetBytes(TemplateJson.Serialize(template));
+                destination.SavePrepared(path, template, [downloaded], output => output.Write(bytes));
+                Check(File.ReadAllBytes(path).SequenceEqual(bytes) && File.ReadAllBytes(path + zone).SequenceEqual(provenance),
+                    "Saved copy did not preserve exact JSON and download metadata");
+                Check(TemplateJson.LoadSnapshot(downloaded).Hash == before && File.ReadAllBytes(downloaded + zone).SequenceEqual(provenance),
+                    "Original fixture was modified");
+            }));
+
         if (Environment.GetEnvironmentVariable("BIMASSIST_AVA_TEST_NETWORK_DIR") is { Length: > 0 } networkRoot)
             test("mapped network directory creates and explicitly replaces an AVA template", () =>
             {

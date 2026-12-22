@@ -23,6 +23,8 @@ internal abstract record BgkRevitRequest
     internal sealed record ChooseReference : BgkRevitRequest;
     internal sealed record SelectInvalidBgk(BgkCatalogSnapshot Catalog) : BgkRevitRequest;
     internal sealed record IsolateInvalidBgk(BgkCatalogSnapshot Catalog) : BgkRevitRequest;
+    internal sealed record SetQuantityExclusion(bool Exclude) : BgkRevitRequest;
+    internal sealed record SelectQuantityExcluded(bool Isolate) : BgkRevitRequest;
     internal sealed record ChooseTextSize : BgkRevitRequest
     {
         internal IReadOnlyList<BgkRevitType> Types { get; }

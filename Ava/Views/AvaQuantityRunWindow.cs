@@ -26,7 +26,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
 
 
     private const string ResultFormat = "0.###";
-    private const string PriceFormat = "0.00";
+    private const string PriceFormat = "N2";
     private const double MaxPersistedColumnWidth = 10000; // Width limit shared by the persisted layout and XLSX export.
     private static readonly CultureInfo PriceCulture = CultureInfo.GetCultureInfo("de-DE");
     private const string ComputedHelp = "Der Status wird pro Revit-ElementID gespeichert. Alle Zeilen mit derselben ElementID teilen diesen Status. "
@@ -90,7 +90,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         Action? openX31Viewer = null, Action? openX82Viewer = null,
         Action? postReadSelection = null, Action<IReadOnlyList<string>, bool, bool>? postSetComputed = null,
         IReadOnlySet<long>? initiallyComputedElementIds = null, Action? postUncomputedIsolation = null,
-        Action? postResetIsolation = null)
+        Action? postResetIsolation = null, Action? postUpdate = null, Action<bool>? postExcluded = null)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
         Resources[typeof(Button)] = FindResource("OutlineButton");
@@ -162,6 +162,21 @@ internal sealed class AvaQuantityRunWindow : UserControl
         var resetIsolationButton = Button("Isolierung aufheben", () => resetIsolation?.Invoke());
         resetIsolationButton.ToolTip = "Beendet in der aktiven Revit-Ansicht den Modus zum temporären Ausblenden/Isolieren.";
         runOptions.Children.Add(resetIsolationButton);
+        if (selectionActionsEnabled && postExcluded != null)
+        {
+            var menu = new ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+            var selectExcluded = new MenuItem { Header = "Ausgeschlossene Elemente selektieren" };
+            var isolateExcluded = new MenuItem { Header = "Ausgeschlossene Elemente isolieren" };
+            selectExcluded.Click += (_, _) => postExcluded(false);
+            isolateExcluded.Click += (_, _) => postExcluded(true);
+            menu.Items.Add(selectExcluded);
+            menu.Items.Add(isolateExcluded);
+            var exclusionButton = Button("Ausgeschlossene Elemente ▾", () => menu.IsOpen = true);
+            exclusionButton.ToolTip = "Modellelemente mit Mengenausschluss in der aktiven Ansicht selektieren oder temporär isolieren.";
+            exclusionButton.ContextMenu = menu;
+            menu.PlacementTarget = exclusionButton;
+            runOptions.Children.Add(exclusionButton);
+        }
         saveAttemptButton = Button("Ergebnisbericht speichern …", () => SaveAttemptReport());
         saveAttemptButton.Name = "SaveQuantityAttemptReport";
         saveAttemptButton.IsEnabled = false;
@@ -187,7 +202,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         var x31Button = Button("X31 Mengen exportieren", this.postX31);
         x31Button.ToolTip = "Die X31-Bemerkung enthält die unveränderte Revit-ElementID (maximal neun Ziffern).";
         var x82Button = Button("X82 LV exportieren", this.postX82);
-        x82Button.ToolTip = "Ermittelte LV-Positionen und Mengen als X82 ohne eingebettetes Aufmaß exportieren.";
+        x82Button.ToolTip = "Nur ermittelte LV-Positionen als X82 exportieren: wahlweise mit kumulierten Mengen oder ohne Mengen.";
         var selectMissing = Button("Fehlende Elemente selektieren", () => postMissing?.Invoke(false));
         var isolateMissing = Button("Fehlende Elemente isolieren", () => postMissing?.Invoke(true));
         selectMissing.ToolTip = missingExplanation;
@@ -200,6 +215,12 @@ internal sealed class AvaQuantityRunWindow : UserControl
         var isolateUncomputedButton = Button("Nicht geprüfte Elemente isolieren", () => postUncomputedIsolation?.Invoke());
         isolateUncomputedButton.ToolTip = "Isoliert in der aktiven Ansicht Elemente, die im aktuellen Lauf enthalten und noch nicht als geprüft markiert sind (Ansichtsbereich, nicht zwingend sichtbar).";
         toolbar.Children.Add(recalculateButton);
+        if (actionsEnabled && postUpdate != null)
+        {
+            var update = Button("Mengen aktualisieren", postUpdate);
+            update.ToolTip = "Berechnet nur ausgewählte Revit-Elemente neu. Ohne Auswahl werden die sichtbaren Bauteile der aktiven Ansicht aktualisiert. Andere Mengenzeilen bleiben unverändert.";
+            toolbar.Children.Add(update);
+        }
         toolbar.Children.Add(ToolbarDivider());
         toolbar.Children.Add(selectButton);
         toolbar.Children.Add(isolateButton);
@@ -931,6 +952,35 @@ internal sealed class AvaQuantityRunWindow : UserControl
         if (Dispatcher.CheckAccess()) Present();
         else if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
             Dispatcher.BeginInvoke(new Action(Present));
+    }
+
+    internal bool? PromptX82Quantities()
+    {
+        if (presentationClosed || Window.GetWindow(this) is not { IsVisible: true } owner) return null;
+        var dialog = new Window
+        {
+            Owner = owner, Title = "X82-LV exportieren", Width = 440, SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        BIMassist.UI.Services.ThemeService.Apply(dialog);
+        var content = new StackPanel { Margin = new Thickness(14) };
+        content.Children.Add(new TextBlock
+        {
+            Text = "Nur die im aktuellen Lauf ermittelten LV-Positionen werden exportiert. Sollen ihre kumulierten Mengen in die Datei übernommen werden?",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12)
+        });
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        bool includeQuantities = false;
+        void Choose(bool include) { includeQuantities = include; dialog.DialogResult = true; }
+        var cancel = Button("Abbrechen", () => dialog.DialogResult = false);
+        cancel.IsDefault = cancel.IsCancel = true;
+        actions.Children.Add(Button("Kumulierte Mengen", () => Choose(true)));
+        actions.Children.Add(Button("Ohne Mengen", () => Choose(false)));
+        actions.Children.Add(cancel);
+        content.Children.Add(actions);
+        dialog.Content = content;
+        dialog.Loaded += (_, _) => cancel.Focus();
+        return dialog.ShowDialog() == true ? includeQuantities : null;
     }
 
     private void ApplySelection(bool isolate)

@@ -53,8 +53,9 @@ internal static class RunRefreshTests
         var reopen = activate.Ancestors().OfType<MethodDeclarationSyntax>().First();
         Check(Calls(reopen, bind.Identifier.ValueText).Single().SpanStart < activate.SpanStart,
             "The workspace must activate only after reloading the same-document pane.");
-        var callback = handler.DescendantNodes().OfType<LambdaExpressionSyntax>()
-            .Single(lambda => Calls(lambda, "SetRun").Any());
+        var callback = handler.DescendantNodes().OfType<LocalFunctionStatementSyntax>()
+            .Single(function => function.Identifier.ValueText == "Present"
+                && Calls(function, "SetRun").Any());
         var recalculateSync = Calls(callback, update.Identifier.ValueText).SingleOrDefault();
         var recalculateDisplay = Calls(callback, "SetRun").Single();
         Check(recalculateSync != null && recalculateSync.SpanStart < recalculateDisplay.SpanStart

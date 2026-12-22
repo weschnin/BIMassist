@@ -10,6 +10,23 @@ namespace Autodesk.Revit.DB
 }
 namespace Autodesk.Revit.UI
 {
+    [Flags] public enum TaskDialogCommonButtons { Yes = 1, No = 2 }
+    public enum TaskDialogResult { Yes, No }
+    public sealed class TaskDialog(string title)
+    {
+        public static TaskDialogResult Answer;
+        public static Action? DuringShow;
+        public static int Shown;
+        public string MainInstruction { get; set; } = "";
+        public string MainContent { get; set; } = "";
+        public TaskDialogCommonButtons CommonButtons { get; set; }
+        public TaskDialogResult DefaultButton { get; set; }
+        public TaskDialogResult Show()
+        {
+            Program.Check(DefaultButton == TaskDialogResult.No, "BGK exclusion must default to No");
+            Shown++; DuringShow?.Invoke(); return Answer;
+        }
+    }
     public sealed class UIApplication
     {
         public UIDocument? ActiveUIDocument { get; set; }

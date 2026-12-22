@@ -201,7 +201,7 @@ internal static class Program
             foreach (var item in doc.Descendants(ns + "Item"))
             {
                 Equal((string?)item.Attribute("ID") == "p" ? 20m : 0m, (decimal?)item.Element(ns + "UP"));
-                Equal(7m, (decimal?)item.Element(ns + "VAT"));
+                Check(item.Element(ns + "VAT") == null, "Quantity-free catalog leaked position-level VAT");
             }
             Check(!doc.Descendants(ns + "Totals").Any() && !doc.Descendants(ns + "IT").Any(), "No invented financial totals");
             ValidateDa82(doc);
@@ -242,8 +242,8 @@ internal static class Program
         const string xml = """
             <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><GAEBInfo><Version>3.3</Version><VersDate>2021-05</VersDate><Date>2026-01-01</Date></GAEBInfo><Award><DP>82</DP><BoQ ID="b">
             <BoQInfo><Name>Mixed</Name><LblBoQ>Source</LblBoQ><Date>2026-01-01</Date><OutlCompl>AllTxt</OutlCompl><BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn><Totals><Total>81</Total><VAT>19</VAT></Totals></BoQInfo>
-            <BoQBody><Itemlist><Item ID="p" RNoPart="0010"><QU>m</QU><UP>12</UP><VAT>0</VAT></Item>
-            <Item ID="q" RNoPart="0020"><QU>m</QU></Item></Itemlist></BoQBody></BoQ></Award></GAEB>
+            <BoQBody><Itemlist><Item ID="p" RNoPart="0010"><Qty>98</Qty><QU>m</QU><UP>12</UP><VAT>0</VAT></Item>
+            <Item ID="q" RNoPart="0020"><Qty>99</Qty><QU>m</QU></Item></Itemlist></BoQBody></BoQ></Award></GAEB>
             """;
         const string sourceTotals = "<Totals><Total>81</Total><VAT>19</VAT></Totals>";
         var records = new[] {
@@ -275,6 +275,38 @@ internal static class Program
             var totals = zero.Descendants(ns + "BoQInfo").Single().Element(ns + "Totals")!;
             Equal(0m, (decimal)totals.Element(ns + "VAT")!);
             Equal(24m, (decimal)totals.Element(ns + "Total")!);
+            File.Delete(path);
+
+            var zeroTemplate = TemplateJson.Deserialize(mixed.TemplateJson);
+            X82QuantityWriter.Save(path, zeroTemplate, [new("p", 2m, "m", "", "101")]);
+            var legacy = XDocument.Load(path);
+            ValidateDa82(legacy);
+            Check(!legacy.Descendants(ns + "Item").Elements(ns + "VAT").Any(), "Embedded-REB export leaked position-level VAT");
+            Equal(0m, (decimal?)legacy.Descendants(ns + "BoQInfo").Elements(ns + "Totals").Elements(ns + "VAT").Single());
+            Check(legacy.Descendants(ns + "QTakeoff").Any(), "Embedded-REB quantity detail was removed");
+            File.Delete(path);
+
+            AvaQuantityRunExport.SaveX82(path, mixed with { Records = [records[0]] }, null, includeQuantities: false, out notice);
+            var withoutQuantities = XDocument.Load(path);
+            ValidateDa82(withoutQuantities);
+            var position = withoutQuantities.Descendants(ns + "Item").Single();
+            Equal("p", (string?)position.Attribute("ID"));
+            Equal("0010", (string?)position.Attribute("RNoPart"));
+            Equal("m", (string?)position.Element(ns + "QU"));
+            Equal(12m, (decimal?)position.Element(ns + "UP"));
+            Check(!withoutQuantities.Descendants().Any(e => e.Name.Namespace == ns && e.Name.LocalName is
+                "Qty" or "QtyDeterm" or "QTakeoff" or "Totals" or "VAT"), "Quantity-free measured X82 retained quantities or invented amounts");
+            Check(notice?.Contains("MwSt nicht übertragen", StringComparison.Ordinal) == true,
+                "Known omitted VAT on measured export without quantities needs an explicit notice");
+            File.Delete(path);
+
+            AvaQuantityRunExport.SaveX82(path, mixed, null, includeQuantities: false, out notice);
+            var mixedWithoutQuantities = XDocument.Load(path);
+            ValidateDa82(mixedWithoutQuantities);
+            Check(mixedWithoutQuantities.Descendants(ns + "Item").Count() == 2
+                && !mixedWithoutQuantities.Descendants().Any(e => e.Name.Namespace == ns && e.Name.LocalName is "Qty" or "VAT")
+                && notice?.Contains("MwSt nicht übertragen", StringComparison.Ordinal) == true,
+                "Mixed rates must be omitted with disclosure, rather than relabelled, in quantity-free measured X82");
             File.Delete(path);
 
             AvaQuantityRunExport.SaveX82(path, mixed with { Records = [records[1]] }, null, out notice);

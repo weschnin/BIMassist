@@ -43,10 +43,20 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         return outcome;
     }
 
+    internal static Result Update(UIApplication application, Action<AvaQuantityRun> present,
+        out string message, out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? snapshot = null,
+        IReadOnlySet<long>? computedElementIds = null, Func<bool>? isCurrent = null)
+    {
+        var outcome = ExecuteCore(application, false, present, out message, true, out var attempt, snapshot,
+            computedElementIds, incremental: true, isCurrent: isCurrent);
+        report = attempt!;
+        return outcome;
+    }
+
     // A supplied scope requests a fresh calculation; only ribbon execution reopens the saved run.
     private static Result ExecuteCore(UIApplication application, bool? requestedVisibleOnly, Action<AvaQuantityRun>? present,
         out string message, bool captureReport, out AvaQuantityAttemptReport? report, AvaTakeoffTemplateSnapshot? snapshot = null,
-        IReadOnlySet<long>? computedElementIds = null)
+        IReadOnlySet<long>? computedElementIds = null, bool incremental = false, Func<bool>? isCurrent = null)
     {
         message = "";
         report = null;
@@ -70,6 +80,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             var document = uiDocument.Document;
             if (!document.IsValidObject || document.IsLinked) throw new InvalidDataException("Mengenermittlung benötigt das aktive Hauptmodell.");
             if (document.IsFamilyDocument) throw new InvalidDataException("Mengenermittlung steht nur in einem Projekt, nicht im Familieneditor, zur Verfügung.");
+            var previous = incremental ? AvaQuantityRunStorage.Load(document) : null;
             if (captureReport)
             {
                 projectTitle = document.Title;
@@ -123,9 +134,20 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             var parameterChoices = new AvaParameterChoiceStore();
             var activeView = uiDocument.ActiveView;
             var visibleOnly = requestedVisibleOnly ?? AvaQuantityViewSettingsStorage.Load(document)?.VisibleOnly ?? false;
+            var selected = incremental ? uiDocument.Selection.GetElementIds().Distinct().ToArray() : [];
+            if (incremental) visibleOnly = selected.Length == 0;
+            var addressed = !incremental ? null : selected.Length > 0 ? selected
+                : X31ReviewViewCandidates.FindAddressable(document, activeView).ToArray();
+            var addressedValues = addressed?.Select(id => id.Value).ToHashSet();
             scopeDescription = visibleOnly
                 ? "Revit-Ansichtssichtbarkeit in „" + activeView.Name + "“ (dauerhaft in Ansicht oder Kategorie sowie temporär ausgeblendete Elemente ausgeschlossen; Zoom-/Pan-Bildausschnitt nicht maßgeblich; Elemente außerhalb des Zuschneidebereichs können dennoch enthalten sein; keine pixelgenaue Sichtbarkeits- oder Verdeckungsprüfung)"
                 : "alle Modellelement-Instanzen im aktuellen Hauptmodell";
+            if (incremental)
+                scopeDescription = $"Mengen aktualisieren ({addressed!.Length} Revit-ID(s)): " +
+                    (selected.Length > 0 ? "ausgewählte Elemente" : $"potenziell sichtbare Bauteile in „{activeView.Name}“ (Ansichts-/Zuschneidebereich; keine Verdeckungsprüfung)");
+            if (incremental && previous != null && previous.TemplateJson != TemplateJson.Serialize(template)
+                && previous.Records.Any(row => !addressedValues!.Contains(AvaQuantityRunFactory.ParseElementId(row))))
+                throw new InvalidDataException("Die AVA-Vorlage oder der Katalog wurde seit dem gespeicherten Lauf geändert. Bitte vollständig neu berechnen; der vorhandene Lauf bleibt unverändert.");
             var documentIdentity = string.IsNullOrWhiteSpace(document.PathName)
                 ? "unsaved:" + document.Title : Path.GetFullPath(document.PathName);
             var transactions = new TakeoffTransactions(application, document);
@@ -146,7 +168,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                         throw new OperationCanceledException("Parameterauswahl abgebrochen.");
                     if (dialog.RememberSelection) parameterChoices.Remember(key, dialog.SelectedIdentity);
                     return dialog.SelectedIdentity;
-                }, visibleOnly ? activeView.Id : null, defaults.Initialize),
+                }, visibleOnly ? activeView.Id : null, incremental ? null : defaults.Initialize, addressed),
                 skip =>
                 {
                     if (!captureReport) fullSkips.Add(skip);
@@ -155,7 +177,9 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             if (captureReport) warningContext = WarningContext(template);
             var context = templateDiagnostics + "\n\n" + ResultDiagnostics(result) + "\n\nUmfang: " + scopeDescription
                 + "\nVerknüpfte Modelle werden nicht ausgewertet.";
-            if (result.Rows.Count == 0)
+            var replacesOldRows = incremental && previous != null
+                && previous.Records.Any(row => addressedValues!.Contains(AvaQuantityRunFactory.ParseElementId(row)));
+            if (result.Rows.Count == 0 && !replacesOldRows)
             {
                 if (issues.Count > 0)
                 {
@@ -171,15 +195,31 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 // A condition evaluating to the newly stored false/zero can legitimately emit no rows.
                 return defaults.InitializedAny ? Result.Succeeded : Result.Cancelled;
             }
-            var run = AvaQuantityRunFactory.Create(template, result, document.Title,
-                string.IsNullOrWhiteSpace(document.PathName) ? "" : Path.GetFullPath(document.PathName),
-                scopeDescription, Guid.NewGuid(), DateTimeOffset.UtcNow,
-                groupingSnapshots: RevitQuantityReader.ReadGroupingSnapshots(document, result.Rows.Select(row => row.ElementId)))
+            var path = string.IsNullOrWhiteSpace(document.PathName) ? "" : Path.GetFullPath(document.PathName);
+            var snapshots = RevitQuantityReader.ReadGroupingSnapshots(document, result.Rows.Select(row => row.ElementId));
+            var runId = Guid.NewGuid();
+            var created = DateTimeOffset.UtcNow;
+            var run = (incremental
+                ? AvaQuantityRunFactory.CreateUpdate(template, result, document.Title, path, scopeDescription, runId, created, snapshots)
+                : AvaQuantityRunFactory.Create(template, result, document.Title, path, scopeDescription, runId, created, groupingSnapshots: snapshots))
                 with { VisibleOnly = visibleOnly };
+            if (incremental)
+            {
+                if (previous != null) run = AvaQuantityRunFactory.Upsert(previous, run, addressedValues!);
+                var active = application.ActiveUIDocument;
+                if (AvaIdlingSubscription.IsStopping || isCurrent?.Invoke() == false || active == null
+                    || !document.IsValidObject || !document.Equals(active.Document)
+                    || (visibleOnly && !activeView.Id.Equals(active.ActiveView.Id)) || document.IsReadOnly || document.IsModifiable)
+                    throw new InvalidDataException("Das ursprüngliche Revit-Projekt oder die Ansicht ist nicht mehr zum Schreiben verfügbar. Bitte erneut versuchen.");
+                var current = AvaQuantityRunStorage.Load(document);
+                if ((previous == null) != (current == null) || (previous != null && current != null
+                    && (previous.RunId != current.RunId || AvaQuantityRunCodec.Serialize(previous) != AvaQuantityRunCodec.Serialize(current))))
+                    throw new InvalidDataException("Der gespeicherte Mengenlauf wurde während der Aktualisierung geändert. Bitte erneut versuchen.");
+            }
             storageStatus = "Speicherung des neuen Mengenlaufs nicht durch Rücklesen bestätigt.";
             transactions.Commit("BIMassist AVA letzter Mengenermittlungslauf", () => AvaQuantityRunStorage.Save(document, run));
             var persistedRun = AvaQuantityRunStorage.Load(document);
-            if (persistedRun?.RunId != run.RunId)
+            if (persistedRun?.RunId != run.RunId || (incremental && AvaQuantityRunCodec.Serialize(persistedRun) != AvaQuantityRunCodec.Serialize(run)))
                 throw new InvalidDataException("Der gerade gespeicherte Mengenermittlungslauf konnte nicht zurückgelesen werden.");
             storageStatus = $"Neuer Mengenlauf im Revit-Projekt bestätigt (Lauf-ID {persistedRun.RunId}). Dies bestätigt kein Speichern der RVT-Datei.";
             if (!captureReport) warningContext = WarningContext(template);
@@ -205,6 +245,9 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 if (!captureReport) ShowDiagnostic(DialogTitle, warningContext != null ? "Berechnung mit Vorlagenhinweisen" : "Berechnungsstatistik",
                     message, context + "\n" + SkipDiagnostics(result));
             }
+            if (incremental)
+                message = $"Mengen aktualisiert: {addressed!.Length} Revit-ID(s), {result.Rows.Count} neue Mengenzeile(n) für diesen Umfang, {persistedRun.Records.Count} insgesamt gespeichert."
+                    + (issues.Count > 0 ? " " + IssueSummary(issues) : "");
             return Result.Succeeded;
         }
         catch (OperationCanceledException ex)

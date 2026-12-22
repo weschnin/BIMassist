@@ -41,11 +41,31 @@ internal sealed class AvaBgkRevitActions(AvaTemplateWindow editor)
         var document = uiDocument.Document;
         // Selecting elements is read-only and remains available in a read-only
         // project or while a caller-owned transaction is active.
-        if (request is not BgkRevitRequest.SelectInvalidBgk && (document.IsReadOnly || document.IsModifiable))
+        if (request is not (BgkRevitRequest.SelectInvalidBgk or BgkRevitRequest.SelectQuantityExcluded { Isolate: false })
+            && (document.IsReadOnly || document.IsModifiable))
             throw new InvalidOperationException("Die BGK-Modellaktion benötigt ein beschreibbares Revit-Projekt ohne laufende Transaktion.");
         var settings = Properties.Settings.Default;
         switch (request)
         {
+            case BgkRevitRequest.SetQuantityExclusion change:
+                SetQuantityExclusion(application, document, change.Exclude, isCurrent);
+                break;
+            case BgkRevitRequest.SelectQuantityExcluded show:
+                var excludedView = document.ActiveView;
+                var excludedIds = X31ReviewViewCandidates.FindExcluded(document, excludedView);
+                if (!isCurrent()) return;
+                if (!show.Isolate)
+                    uiDocument.Selection.SetElementIds(excludedIds.ToArray());
+                else if (excludedIds.Count > 0)
+                {
+                    uiDocument.Selection.SetElementIds(Array.Empty<ElementId>());
+                    invalidIsolation ??= new AvaInvalidBgkIsolationSession(application, Status);
+                    invalidIsolation.Isolate(document, excludedView, excludedIds, isCurrent, excluded: true);
+                    break;
+                }
+                Status(excludedIds.Count == 0 ? "Keine sichtbaren Modellelemente mit Mengenausschluss gefunden."
+                    : $"{excludedIds.Count} sichtbare Modellelemente mit Mengenausschluss ausgewählt.");
+                break;
             case BgkRevitRequest.IsolateInvalidBgk isolate:
                 if (!IsCatalogCurrent(isolate.Catalog)) break;
                 var activeView = document.ActiveView;
@@ -70,6 +90,7 @@ internal sealed class AvaBgkRevitActions(AvaTemplateWindow editor)
                 break;
             case BgkRevitRequest.Assign assign:
                 var ids = uiDocument.Selection.GetElementIds().ToList();
+                EnsureNoExclusions(document, ids);
                 assignment = new BgkAssignExternalEventHandler { Report = Status, CanContinue = isCurrent };
                 assignment.TrySetRequest(new BgkAssignRequest
                 {
@@ -82,6 +103,7 @@ internal sealed class AvaBgkRevitActions(AvaTemplateWindow editor)
                 assignment.Execute(application);
                 break;
             case BgkRevitRequest.Clear:
+                EnsureNoExclusions(document, uiDocument.Selection.GetElementIds());
                 clear ??= new BgkClearSelectionSession(application, Status, ownExternalEvent: false);
                 clear.RunInContext(application, document, uiDocument.Selection.GetElementIds());
                 break;
@@ -150,6 +172,109 @@ internal sealed class AvaBgkRevitActions(AvaTemplateWindow editor)
                 }.Execute(application);
                 break;
         }
+    }
+
+    private sealed record ExclusionElement(ElementId Id, string UniqueId, ElementId TypeId);
+    private sealed record ExclusionType(ElementId Id, string UniqueId, string Label, string Before, string After, int Instances);
+    private sealed record ExclusionPlan(ExclusionElement[] Selection, ExclusionType[] Changes);
+
+    private void SetQuantityExclusion(UIApplication app, Document document, bool exclude, Func<bool> isCurrent)
+    {
+        if (document.IsFamilyDocument || document.IsLinked)
+            throw new InvalidOperationException("Der Mengenausschluss ist nur im aktiven Hauptprojekt verfügbar.");
+        var plan = ReadPlan(app.ActiveUIDocument!.Selection.GetElementIds());
+        if (plan.Changes.Length == 0)
+        {
+            Status(exclude ? "Die ausgewählten Typen sind bereits für die Mengenermittlung ausgeschlossen."
+                : "Die ausgewählten Typen tragen keinen Mengenausschluss.");
+            return;
+        }
+        string title = exclude ? "Für Mengenermittlung ausschließen" : "Mengenausschluss aufheben";
+        var confirmation = new TaskDialog("AVA – Mengenausschluss")
+        {
+            MainInstruction = title + "?",
+            MainContent = $"{plan.Changes.Sum(target => target.Instances)} ausgewählte Instanz(en) in {plan.Changes.Length} Typ(en). "
+                + "Das Baugruppenkennzeichen ist ein Typparameter. Nur vollständig ausgewählte Typen werden bearbeitet. "
+                + (exclude ? "Der bisherige BGK-Wert bleibt im Kennzeichen erhalten und kann über ‚Mengenausschluss aufheben‘ wiederhergestellt werden."
+                    : "Der bisherige BGK-Wert wird wiederhergestellt.")
+                + "\n\n" + string.Join("\n", plan.Changes.Take(12).Select(target => $"{target.Label} — {target.Instances} Instanz(en)"))
+                + (plan.Changes.Length > 12 ? $"\n… und {plan.Changes.Length - 12} weitere Typen" : ""),
+            CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
+            DefaultButton = TaskDialogResult.No
+        };
+        if (confirmation.Show() != TaskDialogResult.Yes) { Status("Mengenausschluss unverändert."); return; }
+        if (closed || AvaIdlingSubscription.IsStopping || !isCurrent()) return;
+        if (!document.IsValidObject || !document.Equals(app.ActiveUIDocument?.Document) || document.IsReadOnly || document.IsModifiable)
+            throw new InvalidOperationException("Das ursprüngliche Projekt ist nicht mehr zum Schreiben verfügbar.");
+        var confirmed = ReadPlan(app.ActiveUIDocument!.Selection.GetElementIds());
+        if (!plan.Selection.SequenceEqual(confirmed.Selection) || !plan.Changes.SequenceEqual(confirmed.Changes))
+            throw new InvalidOperationException("Auswahl, betroffene Typen oder BGK-Werte haben sich geändert. Bitte erneut bestätigen.");
+
+        var targets = plan.Changes;
+        invalidIsolation ??= new AvaInvalidBgkIsolationSession(app, Status);
+        invalidIsolation.RunWriteInContext(document, title, () =>
+        {
+            foreach (var target in targets)
+            {
+                var parameter = Resolve(target);
+                if (parameter.IsReadOnly || (parameter.AsString() ?? "") != target.Before || !parameter.Set(target.After))
+                    throw new InvalidOperationException($"Baugruppenkennzeichen für Typ {target.Label} konnte nicht geschrieben werden.");
+            }
+        }, () =>
+        {
+            foreach (var target in targets)
+                if ((Resolve(target).AsString() ?? "") != target.After)
+                    throw new InvalidOperationException($"Baugruppenkennzeichen von Typ {target.Label} stimmt beim Rücklesen nicht überein.");
+        }, $"Mengenausschluss für {targets.Sum(target => target.Instances)} Instanz(en) "
+            + (exclude ? "gesetzt" : "aufgehoben") + " und geprüft. Gespeicherte Mengen bei Bedarf aktualisieren.");
+
+        Parameter Resolve(ExclusionType target)
+        {
+            if (!document.IsValidObject || document.GetElement(target.Id) is not ElementType type || type.UniqueId != target.UniqueId)
+                throw new InvalidOperationException($"Der bestätigte Typ {target.Label} ist nicht mehr verfügbar.");
+            return ReadCode(type);
+        }
+
+        ExclusionPlan ReadPlan(IEnumerable<ElementId> ids)
+        {
+            var selection = ids.Distinct().OrderBy(id => id.Value).Select(id =>
+            {
+                if (document.GetElement(id) is not { } element || !AvaPhysicalModelCandidates.IsCandidate(element)
+                    || document.GetElement(element.GetTypeId()) is not ElementType)
+                    throw new InvalidOperationException($"Revit-Element {id.Value} ist kein Bauteil mit einem zugeordneten Typ.");
+                return new ExclusionElement(id, element.UniqueId, element.GetTypeId());
+            }).ToArray();
+            if (selection.Length == 0) throw new InvalidOperationException("Bitte zuerst Bauteile im Revit-Modell auswählen.");
+            var selectedTypeIds = selection.Select(element => element.TypeId).ToHashSet();
+            using var collector = new FilteredElementCollector(document);
+            var typeMembers = collector.WhereElementIsNotElementType()
+                .Where(element => selectedTypeIds.Contains(element.GetTypeId())).ToLookup(element => element.GetTypeId());
+            var changes = new List<ExclusionType>();
+            foreach (var group in selection.GroupBy(element => element.TypeId).OrderBy(group => group.Key.Value))
+            {
+                var type = (ElementType)document.GetElement(group.Key)!;
+                var parameter = ReadCode(type);
+                var before = parameter.AsString() ?? "";
+                if (AvaPhysicalModelCandidates.IsQuantityExclusion(before) == exclude) continue;
+                if (!group.Select(element => element.Id).ToHashSet().SetEquals(typeMembers[type.Id].Select(element => element.Id)))
+                    throw new InvalidOperationException($"Nur {group.Count()} von {typeMembers[type.Id].Count()} Instanzen des Typs „{type.Name}“ ausgewählt. Bitte alle Instanzen des Typs im Projekt auswählen; nicht ausgewählte Instanzen werden nicht geändert.");
+                if (parameter.IsReadOnly)
+                    throw new InvalidOperationException($"Baugruppenkennzeichen des Typs „{type.Name}“ ist schreibgeschützt.");
+                var marker = AvaPhysicalModelCandidates.QuantityExclusionPrefix;
+                changes.Add(new(type.Id, type.UniqueId, type.Name, before, exclude ? marker + before : before[marker.Length..], group.Count()));
+            }
+            return new(selection, changes.ToArray());
+        }
+    }
+
+    private static Parameter ReadCode(ElementType type)
+        => type.get_Parameter(BuiltInParameter.ASSEMBLY_CODE) is { StorageType: StorageType.String } parameter
+            ? parameter : throw new InvalidOperationException($"Beim Typ „{type.Name}“ ist kein textuelles Baugruppenkennzeichen verfügbar.");
+
+    private static void EnsureNoExclusions(Document document, IEnumerable<ElementId> ids)
+    {
+        if (ids.Select(id => document.GetElement(id)).OfType<Element>().Any(element => AvaPhysicalModelCandidates.IsQuantityExcluded(document, element)))
+            throw new InvalidOperationException("Die Auswahl enthält einen Mengenausschluss. Heben Sie ihn zuerst mit ‚Mengenausschluss aufheben‘ auf, um das ursprüngliche BGK zu erhalten.");
     }
 
     private bool IsCatalogCurrent(BgkCatalogSnapshot snapshot)

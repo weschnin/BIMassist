@@ -29,6 +29,15 @@ internal static class ExportConsentWiringTests
                 var save = body.IndexOf(write, StringComparison.Ordinal);
                 Check(picker >= 0 && consent > picker && cancelled > consent && save > cancelled,
                     method + " must neither request consent on picker cancellation nor write after declined overwrite");
+                if (method == "ExportMeasuredX82")
+                {
+                    var choice = body.IndexOf("PromptX82Quantities()", StringComparison.Ordinal);
+                    var makePicker = body.IndexOf("CreateExportPicker(", StringComparison.Ordinal);
+                    Check(choice >= 0 && makePicker > choice && body[choice..makePicker].Contains("return;"),
+                        "Cancelling the quantity choice must return before creating the destination picker");
+                    Check(body[save..].Split(';')[0].Contains("includeQuantities"),
+                        "Measured X82 must pass the chosen mode to the actual save");
+                }
                 if (method != "ExportConfiguredExcel")
                     Check(System.Text.RegularExpressions.Regex.IsMatch(body[save..].Split(';')[0], @",\s*destination\s*[,)]"),
                         method + " must publish with the checked consent");
