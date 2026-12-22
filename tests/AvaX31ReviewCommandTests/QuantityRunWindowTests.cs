@@ -616,23 +616,23 @@ internal static class QuantityRunWindowTests
                 && runOptions.Children.OfType<CheckBox>().Single().Content?.ToString() == "Nur sichtbare Elemente",
                 "Grouping and visible-only scope must remain together in the heading options row.");
             Check(toolbars[0].Children.OfType<Button>().Select(button => button.Content?.ToString())
-                .SequenceEqual(["Neu berechnen", "Zeilen in Revit selektieren", "Zeilen in Revit isolieren", "Revit-Auswahl markieren",
-                    "Fehlende Elemente selektieren", "Fehlende Elemente isolieren", "Nicht geprüfte Elemente isolieren"]),
+                .SequenceEqual(["Mengenermittlung ▾", "Tabellenzeilen ▾", "Revit-Auswahl markieren",
+                    "Fehlende Elemente ▾", "Nicht geprüfte Elemente ▾"]),
                 "The calculation/model row must group recalculation and actions on selected, missing or unreviewed elements.");
             Check(toolbars[1].Children.OfType<Button>().Select(button => button.Content?.ToString())
-                    .SequenceEqual(["Alle Datensätze als geprüft markieren", "Alle Datensätze als geprüft demarkieren",
-                        "X31 Mengen exportieren", "X82 LV exportieren", "Excel exportieren", "X31-Format Viewer", "X82-Format Viewer"]),
+                .SequenceEqual(["Alle Datensätze als geprüft markieren", "Alle Datensätze als geprüft demarkieren",
+                    "X31 Menge ▾", "X82 LV ▾", "Excel exportieren"]),
                 "Bulk status, exports and viewers are grouped in the second row.");
             Check(missing == null, "Initialization must not post missing actions.");
-            var selectMissing = Button(window, "Fehlende Elemente selektieren");
-            var isolateMissing = Button(window, "Fehlende Elemente isolieren");
-            selectMissing.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Check(missing == false, "Missing select must post false without any row selection.");
-            isolateMissing.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            var missingButton = Button(window, "Fehlende Elemente ▾");
+            Check(MenuLabels(missingButton).SequenceEqual(["Fehlende Elemente isolieren", "Fehlende Elemente selektieren"]),
+                "Missing-element dropdown must list isolate first and select second.");
+            InvokeMenu(missingButton, "Fehlende Elemente isolieren");
             Check(missing == true, "Missing isolate must post true independently of row selection.");
-            Check(new[] { selectMissing, isolateMissing }.All(button => button.ToolTip is string help
-                    && help.Contains("aktiven Ansicht") && help.Contains("im aktuellen Lauf nicht enthalten"))
-                && Button(window, "Nicht geprüfte Elemente isolieren").ToolTip is string unreviewedHelp
+            InvokeMenu(missingButton, "Fehlende Elemente selektieren");
+            Check(missing == false, "Missing select must post false without any row selection.");
+            Check(missingButton.ToolTip is string missingHelp && missingHelp.Contains("aktiven Ansicht") && missingHelp.Contains("im aktuellen Lauf nicht enthalten")
+                && Button(window, "Nicht geprüfte Elemente ▾").ToolTip is string unreviewedHelp
                 && unreviewedHelp.Contains("aktiven Ansicht") && unreviewedHelp.Contains("im aktuellen Lauf enthalten")
                 && unreviewedHelp.Contains("noch nicht als geprüft markiert"),
                 "Tooltips must distinguish missing elements outside the run from unreviewed ones in the run, both scoped to the active view.");
@@ -652,27 +652,34 @@ internal static class QuantityRunWindowTests
         var savedScope = WithSettings(Run(Record()) with { VisibleOnly = true }, new() { VisibleOnly = false }, _ => { });
         try { Check(!Capture(savedScope).VisibleOnly, "Stored view settings must override run scope, including an explicit false."); }
         finally { ClosePane(savedScope); }
-        int updates = 0;
+        int updates = 0, recalculations = 0;
         var excluded = new List<bool>();
-        var freshPane = new AvaQuantityRunWindow(null, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { },
-            postUpdate: () => updates++, postExcluded: excluded.Add);
+        var uncomputed = new List<bool>();
+        var freshPane = new AvaQuantityRunWindow(null, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => recalculations++,
+            postUpdate: () => updates++, postExcluded: excluded.Add, postUncomputedIsolation: uncomputed.Add);
         try
         {
             freshPane.Measure(new Size(freshPane.MinWidth, 700));
             freshPane.Arrange(new Rect(0, 0, freshPane.MinWidth, 700));
             freshPane.UpdateLayout();
-            var update = Button(freshPane, "Mengen aktualisieren");
+            var run = Button(freshPane, "Mengenermittlung ▾");
             var excludedButton = Button(freshPane, "Ausgeschlossene Elemente ▾");
-            Check(update.IsEnabled && excludedButton.IsEnabled && updates == 0 && excluded.Count == 0,
-                "Update and exclusion review must be available without a previous run and explicit only.");
+            var uncomputedButton = Button(freshPane, "Nicht geprüfte Elemente ▾");
+            Check(run.IsEnabled && excludedButton.IsEnabled && !uncomputedButton.IsEnabled && updates == 0 && recalculations == 0 && excluded.Count == 0,
+                "Recalculation and exclusion review are available without a saved run; unreviewed items require one.");
             Check(Toolbars(freshPane).All(row => row.DesiredSize.Width <= row.ActualWidth + 1), "Action rows must fit at the pane minimum width.");
-            update.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            foreach (var item in excludedButton.ContextMenu!.Items.OfType<MenuItem>())
-                item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            Check(updates == 1 && excluded.SequenceEqual([false, true]), "Update, select excluded and isolate excluded must post distinct callbacks.");
+            Check(MenuLabels(run).SequenceEqual(["Neu berechnen", "Mengen aktualisieren"])
+                && MenuLabels(excludedButton).SequenceEqual(["Ausgeschlossene Elemente isolieren", "Ausgeschlossene Elemente selektieren"])
+                && MenuLabels(uncomputedButton).SequenceEqual(["Nicht geprüfte Elemente isolieren", "Nicht geprüfte Elemente selektieren"]),
+                "Calculation and review dropdowns must expose the requested actions in order.");
+            InvokeMenu(run, "Neu berechnen"); InvokeMenu(run, "Mengen aktualisieren");
+            InvokeMenu(excludedButton, "Ausgeschlossene Elemente isolieren");
+            InvokeMenu(excludedButton, "Ausgeschlossene Elemente selektieren");
+            Check(recalculations == 1 && updates == 1 && excluded.SequenceEqual([true, false]) && uncomputed.Count == 0,
+                "Available dropdown choices must post distinct callbacks with their isolate/select intent.");
         }
         finally { ClosePane(freshPane); }
-        Console.WriteLine("PASS: two ordered toolbar rows, missing callbacks, scope defaults, and settings controls (real WPF).");
+        Console.WriteLine("PASS: two ordered toolbar rows, action dropdown callbacks, scope defaults, and settings controls (real WPF).");
     }
 
     internal static void ExcelCapturesCurrentPresentation()
@@ -766,8 +773,8 @@ internal static class QuantityRunWindowTests
             Check(exported.Rows.Select(row => row[idIndex]).SequenceEqual(GridIds(grid)), "Excel must use the filtered view order and rows.");
             Check(window.CurrentRun?.Records.SequenceEqual(records) == true, "Filtering must not alter the run used by the source exports.");
             grid.SelectedItem = grid.Items[1];
-            Button(window, "Zeilen in Revit selektieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Button(window, "Zeilen in Revit isolieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            InvokeMenu(Button(window, "Tabellenzeilen ▾"), "Ausgewählte Zeilen in Revit selektieren");
+            InvokeMenu(Button(window, "Tabellenzeilen ▾"), "Ausgewählte Zeilen in Revit isolieren");
             Check(actions.SequenceEqual([("2", false), ("2", true)]), "Selection and isolation must remain distinct explicit actions on selected rows.");
 
             family = OpenCellMenu(grid, "FamilyName");
@@ -855,6 +862,12 @@ internal static class QuantityRunWindowTests
         (item.Header is TextBlock text ? text.Text : item.Header?.ToString()) == label);
 
     private static void Invoke(ContextMenu menu, string label) => MenuChoice(menu, label).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
+    private static string[] MenuLabels(Button button) => button.ContextMenu?.Items.OfType<MenuItem>()
+        .Select(item => item.Header?.ToString() ?? "").ToArray() ?? [];
+
+    private static void InvokeMenu(Button button, string label) => Invoke(button.ContextMenu
+        ?? throw new Exception("Expected action dropdown: " + button.Content), label);
 
     private static void Toggle(ContextMenu menu, string label)
     {

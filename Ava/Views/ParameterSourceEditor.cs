@@ -91,6 +91,21 @@ internal static class EditorUi
         var button = new W.Button { Content = text, Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 7, 7), MinHeight = 30 };
         button.Click += (_, _) => action(); return button;
     }
+    public static W.Button ActionMenuButton(string text, params (string Caption, Action? Invoke)[] actions)
+    {
+        var menu = new W.ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        W.Button button = null!;
+        button = Button(text + " ▾", () => { menu.PlacementTarget = button; menu.IsOpen = true; });
+        foreach (var (caption, invoke) in actions)
+        {
+            var item = new W.MenuItem { Header = caption, IsEnabled = invoke != null };
+            if (invoke != null) item.Click += (_, _) => { if (button.IsEnabled) invoke(); };
+            menu.Items.Add(item);
+        }
+        button.ContextMenu = menu;
+        menu.PlacementTarget = button;
+        return button;
+    }
     public static W.TextBox Input(string text = "") => new() { Text = text, MinHeight = 29, Padding = new Thickness(5), Margin = new Thickness(0, 0, 0, 8) };
     public static void Field(W.Panel panel, string label, UIElement input) { panel.Children.Add(Text(label)); panel.Children.Add(input); }
     public static W.ScrollViewer Scroll(UIElement content) => new() { Content = content, VerticalScrollBarVisibility = W.ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = W.ScrollBarVisibility.Disabled };

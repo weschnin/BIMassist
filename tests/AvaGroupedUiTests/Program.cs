@@ -402,13 +402,39 @@ internal static class Program
                     "editing BGK descriptions did not refresh mapped labels while preserving the existing mapping and its positions");
                 var catalogTree = (TreeView)main.FindName("CatalogTree");
                 editorTabs.SelectedIndex = Array.FindIndex(headers, h => h!.Contains("BGK-Katalog", StringComparison.Ordinal)); Layout(main);
+                var invalidBgkButton = (Button)main.FindName("ReviewInvalidBgk");
+                var quantityExclusionButton = (Button)main.FindName("QuantityExclusion");
+                var excludedElementsButton = (Button)main.FindName("ReviewExcludedElements");
+                string[] Actions(Button button) => button.ContextMenu!.Items.OfType<MenuItem>().Select(item => item.Header?.ToString() ?? "").ToArray();
                 var bgkActions = ((DockPanel)editorTabs.SelectedContent).Children.OfType<WrapPanel>().SelectMany(panel => panel.Children.OfType<Button>()).Select(button => button.Content?.ToString()).ToArray();
                 Check(new[] { "BGK hinzufügen…", "BGK bearbeiten…", "BGK / Typ entfernen…" }.All(label => bgkActions.Contains(label))
-                    && bgkActions.Contains("Elemente ohne gültige BGK auswählen")
-                    && bgkActions.Contains("Elemente ohne gültige BGK isolieren")
+                    && invalidBgkButton.Content?.ToString() == "Elemente ohne gültige BGK ▾"
+                    && Actions(invalidBgkButton).SequenceEqual(["Elemente ohne gültige BGK isolieren", "Elemente ohne gültige BGK auswählen"])
+                    && quantityExclusionButton.Content?.ToString() == "Mengenausschluss ▾"
+                    && Actions(quantityExclusionButton).SequenceEqual(["Für Mengenermittlung ausschließen…", "Mengenausschluss aufheben…"])
+                    && excludedElementsButton.Content?.ToString() == "Ausgeschlossene Elemente ▾"
+                    && Actions(excludedElementsButton).SequenceEqual(["Ausgeschlossene Elemente isolieren", "Ausgeschlossene Elemente auswählen"])
+                    && main.FindName("BgkModelAssignments") is DockPanel && main.FindName("BgkModelElements") is DockPanel
                     && !bgkActions.Contains("BGK-Manager-XML exportieren…")
                     && !bgkActions.Contains("AVA-JSON-Vorlage mit BGK-Katalog exportieren…"),
                     "BGK catalog CRUD should stay available; complete JSON export belongs in the main toolbar");
+                var requests = new List<BgkRevitRequest>();
+                main.PostBgkRevitAction = requests.Add;
+                main.BgkRevitActionsEnabled = true;
+                void InvokeAction(Button button, string caption) => button.ContextMenu!.Items.OfType<MenuItem>()
+                    .Single(item => Equals(item.Header, caption)).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                InvokeAction(invalidBgkButton, "Elemente ohne gültige BGK isolieren");
+                InvokeAction(invalidBgkButton, "Elemente ohne gültige BGK auswählen");
+                InvokeAction(quantityExclusionButton, "Für Mengenermittlung ausschließen…");
+                InvokeAction(quantityExclusionButton, "Mengenausschluss aufheben…");
+                InvokeAction(excludedElementsButton, "Ausgeschlossene Elemente isolieren");
+                InvokeAction(excludedElementsButton, "Ausgeschlossene Elemente auswählen");
+                Check(requests[0] is BgkRevitRequest.IsolateInvalidBgk && requests[1] is BgkRevitRequest.SelectInvalidBgk
+                    && requests[2] is BgkRevitRequest.SetQuantityExclusion { Exclude: true }
+                    && requests[3] is BgkRevitRequest.SetQuantityExclusion { Exclude: false }
+                    && requests[4] is BgkRevitRequest.SelectQuantityExcluded { Isolate: true }
+                    && requests[5] is BgkRevitRequest.SelectQuantityExcluded { Isolate: false },
+                    "Each BGK dropdown item must post only its matching model action and preserve the isolate/select or mark/restore intent");
                 Check(((TreeViewItem)catalogTree.Items[0]).Items.Count == 1, "BGK catalog is not displayed as a hierarchy");
                 var bgkRoot = (TreeViewItem)catalogTree.Items[0]; var bgkType = (TreeViewItem)bgkRoot.Items[0];
                 Check(!bgkRoot.IsExpanded && !bgkType.IsExpanded, "BGK catalog must initially collapse every first-level branch");

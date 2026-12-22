@@ -38,6 +38,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private readonly Action postX82;
     private readonly Action<GroupingParameterOption?> postGrouping;
     private readonly Action<bool> postRecalculate;
+    private readonly bool hasX31Viewer, hasX82Viewer;
     private readonly Action<IReadOnlyList<string>, bool, bool>? postSetComputed;
     private readonly TextBlock status;
     private readonly Button missingSelectionDetails;
@@ -67,6 +68,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private readonly IReadOnlyList<GroupingParameterOption> groupingOptions;
     private bool initializingGrouping;
     private readonly bool actionsEnabled;
+    private Button? x31ActionButton, x82ActionButton;
 
     private readonly Action<AvaQuantityViewSettings>? postSettings;
     private AvaQuantityViewSettings? lastSettings;
@@ -89,12 +91,14 @@ internal sealed class AvaQuantityRunWindow : UserControl
         Action<bool>? postMissing = null, Action<AvaQuantityTable>? postExcel = null,
         Action? openX31Viewer = null, Action? openX82Viewer = null,
         Action? postReadSelection = null, Action<IReadOnlyList<string>, bool, bool>? postSetComputed = null,
-        IReadOnlySet<long>? initiallyComputedElementIds = null, Action? postUncomputedIsolation = null,
+        IReadOnlySet<long>? initiallyComputedElementIds = null, Action<bool>? postUncomputedIsolation = null,
         Action? postResetIsolation = null, Action? postUpdate = null, Action<bool>? postExcluded = null)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
         Resources[typeof(Button)] = FindResource("OutlineButton");
         this.actionsEnabled = actionsEnabled;
+        hasX31Viewer = openX31Viewer != null;
+        hasX82Viewer = openX82Viewer != null;
         this.postSettings = postSettings;
         this.postSetComputed = selectionActionsEnabled ? postSetComputed : null;
         if (initiallyComputedElementIds != null) computedElementIds = initiallyComputedElementIds.ToHashSet();
@@ -164,17 +168,10 @@ internal sealed class AvaQuantityRunWindow : UserControl
         runOptions.Children.Add(resetIsolationButton);
         if (selectionActionsEnabled && postExcluded != null)
         {
-            var menu = new ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-            var selectExcluded = new MenuItem { Header = "Ausgeschlossene Elemente selektieren" };
-            var isolateExcluded = new MenuItem { Header = "Ausgeschlossene Elemente isolieren" };
-            selectExcluded.Click += (_, _) => postExcluded(false);
-            isolateExcluded.Click += (_, _) => postExcluded(true);
-            menu.Items.Add(selectExcluded);
-            menu.Items.Add(isolateExcluded);
-            var exclusionButton = Button("Ausgeschlossene Elemente ▾", () => menu.IsOpen = true);
+            var exclusionButton = ActionMenuButton("Ausgeschlossene Elemente",
+                ("Ausgeschlossene Elemente isolieren", () => postExcluded(true)),
+                ("Ausgeschlossene Elemente selektieren", () => postExcluded(false)));
             exclusionButton.ToolTip = "Modellelemente mit Mengenausschluss in der aktiven Ansicht selektieren oder temporär isolieren.";
-            exclusionButton.ContextMenu = menu;
-            menu.PlacementTarget = exclusionButton;
             runOptions.Children.Add(exclusionButton);
         }
         saveAttemptButton = Button("Ergebnisbericht speichern …", () => SaveAttemptReport());
@@ -189,46 +186,43 @@ internal sealed class AvaQuantityRunWindow : UserControl
         attemptStatus.MouseLeftButtonUp += (_, _) => ShowAttemptReport();
         heading.Children.Add(attemptStatus);
 
-        var recalculateButton = Button("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true));
-        var selectButton = Button("Zeilen in Revit selektieren", () => ApplySelection(false));
-        selectButton.ToolTip = "Selektiert die Revit-Elemente der ausgewählten Tabellenzeilen.";
-        AutomationProperties.SetName(selectButton, "Ausgewählte Zeilen in Revit selektieren");
-        var isolateButton = Button("Zeilen in Revit isolieren", () => ApplySelection(true));
-        isolateButton.ToolTip = "Isoliert die Revit-Elemente der ausgewählten Tabellenzeilen temporär in der aktiven Ansicht.";
-        AutomationProperties.SetName(isolateButton, "Ausgewählte Zeilen in Revit isolieren");
+        var recalculateButton = ActionMenuButton("Mengenermittlung",
+            ("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true)),
+            ("Mengen aktualisieren", postUpdate));
+        recalculateButton.ToolTip = "Neu berechnen oder nur ausgewählte bzw. sichtbare Bauteile aktualisieren.";
+        var selectionButton = ActionMenuButton("Tabellenzeilen",
+            ("Ausgewählte Zeilen in Revit isolieren", () => ApplySelection(true)),
+            ("Ausgewählte Zeilen in Revit selektieren", () => ApplySelection(false)));
+        selectionButton.ToolTip = "Isoliert oder selektiert die Revit-Elemente der ausgewählten Tabellenzeilen.";
         var markSelectionButton = Button("Revit-Auswahl markieren", () => postReadSelection?.Invoke());
         markSelectionButton.ToolTip = "Markiert alle zur Revit-Auswahl passenden Zeilen, sortiert die Revit-ElementID numerisch aufsteigend und springt zur ersten passenden Zeile in der Tabelle. "
             + "Bei Bedarf werden Tabellenfilter zurückgesetzt. Die Revit-Auswahl und -Ansicht bleiben unverändert.";
-        var x31Button = Button("X31 Mengen exportieren", this.postX31);
+        var x31Button = x31ActionButton = ActionMenuButton("X31 Menge",
+            ("Menge exportieren", this.postX31), ("X31 betrachten", openX31Viewer));
         x31Button.ToolTip = "Die X31-Bemerkung enthält die unveränderte Revit-ElementID (maximal neun Ziffern).";
-        var x82Button = Button("X82 LV exportieren", this.postX82);
+        var x82Button = x82ActionButton = ActionMenuButton("X82 LV",
+            ("LV exportieren", this.postX82), ("X82 betrachten", openX82Viewer));
         x82Button.ToolTip = "Nur ermittelte LV-Positionen als X82 exportieren: wahlweise mit kumulierten Mengen oder ohne Mengen.";
-        var selectMissing = Button("Fehlende Elemente selektieren", () => postMissing?.Invoke(false));
-        var isolateMissing = Button("Fehlende Elemente isolieren", () => postMissing?.Invoke(true));
-        selectMissing.ToolTip = missingExplanation;
-        isolateMissing.ToolTip = missingExplanation;
+        var missingButton = ActionMenuButton("Fehlende Elemente",
+            ("Fehlende Elemente isolieren", postMissing == null ? null : () => postMissing(true)),
+            ("Fehlende Elemente selektieren", postMissing == null ? null : () => postMissing(false)));
+        missingButton.ToolTip = missingExplanation;
 
         var markComputedButton = Button("Alle Datensätze als geprüft markieren", () => ApplyComputed(rows, true, fromCheckbox: false));
         var unmarkComputedButton = Button("Alle Datensätze als geprüft demarkieren", () => ApplyComputed(rows, false, fromCheckbox: false));
         markComputedButton.ToolTip = unmarkComputedButton.ToolTip =
             "Gilt für alle ElementIDs des aktuellen Mengenermittlungslaufs, auch für ausgefilterte Zeilen.";
-        var isolateUncomputedButton = Button("Nicht geprüfte Elemente isolieren", () => postUncomputedIsolation?.Invoke());
-        isolateUncomputedButton.ToolTip = "Isoliert in der aktiven Ansicht Elemente, die im aktuellen Lauf enthalten und noch nicht als geprüft markiert sind (Ansichtsbereich, nicht zwingend sichtbar).";
+        var uncomputedButton = ActionMenuButton("Nicht geprüfte Elemente",
+            ("Nicht geprüfte Elemente isolieren", postUncomputedIsolation == null ? null : () => postUncomputedIsolation(true)),
+            ("Nicht geprüfte Elemente selektieren", postUncomputedIsolation == null ? null : () => postUncomputedIsolation(false)));
+        uncomputedButton.ToolTip = "Isoliert oder selektiert in der aktiven Ansicht Elemente, die im aktuellen Lauf enthalten und noch nicht als geprüft markiert sind (Ansichtsbereich, nicht zwingend sichtbar).";
         toolbar.Children.Add(recalculateButton);
-        if (actionsEnabled && postUpdate != null)
-        {
-            var update = Button("Mengen aktualisieren", postUpdate);
-            update.ToolTip = "Berechnet nur ausgewählte Revit-Elemente neu. Ohne Auswahl werden die sichtbaren Bauteile der aktiven Ansicht aktualisiert. Andere Mengenzeilen bleiben unverändert.";
-            toolbar.Children.Add(update);
-        }
         toolbar.Children.Add(ToolbarDivider());
-        toolbar.Children.Add(selectButton);
-        toolbar.Children.Add(isolateButton);
+        toolbar.Children.Add(selectionButton);
         toolbar.Children.Add(markSelectionButton);
         toolbar.Children.Add(ToolbarDivider());
-        toolbar.Children.Add(selectMissing);
-        toolbar.Children.Add(isolateMissing);
-        toolbar.Children.Add(isolateUncomputedButton);
+        toolbar.Children.Add(missingButton);
+        toolbar.Children.Add(uncomputedButton);
 
         var files = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         files.Children.Add(markComputedButton);
@@ -252,25 +246,18 @@ internal sealed class AvaQuantityRunWindow : UserControl
         }
         runActions[groupingSelector] = true;
         runActions[resetIsolationButton] = resetIsolation != null;
-        runActions[selectButton] = runActions[isolateButton] = selectionActionsEnabled;
+        runActions[selectionButton] = selectionActionsEnabled;
         runActions[markSelectionButton] = selectionActionsEnabled && postReadSelection != null;
-        runActions[selectMissing] = runActions[isolateMissing] = selectionActionsEnabled && postMissing != null;
+        runActions[missingButton] = selectionActionsEnabled && postMissing != null;
         runActions[markComputedButton] = runActions[unmarkComputedButton] = this.postSetComputed != null;
-        runActions[isolateUncomputedButton] = selectionActionsEnabled && postUncomputedIsolation != null;
-        runActions[x31Button] = actionsEnabled || x31ExportEnabled;
-        runActions[x82Button] = actionsEnabled || x82ExportEnabled;
+        runActions[uncomputedButton] = selectionActionsEnabled && postUncomputedIsolation != null;
+        runActions[(MenuItem)x31Button.ContextMenu!.Items[0]] = actionsEnabled || x31ExportEnabled;
+        runActions[(MenuItem)x82Button.ContextMenu!.Items[0]] = actionsEnabled || x82ExportEnabled;
         runActions[excelButton] = postExcel != null;
         Grid.SetRow(toolbar, 1);
         layout.Children.Add(toolbar);
         files.Children.Add(ToolbarDivider());
-        var x31Viewer = Button("X31-Format Viewer", () => openX31Viewer?.Invoke());
-        var x82Viewer = Button("X82-Format Viewer", () => openX82Viewer?.Invoke());
-        x31Viewer.IsEnabled = openX31Viewer != null;
-        x82Viewer.IsEnabled = openX82Viewer != null;
-        x31Viewer.ToolTip = "X31-Datei ohne Modellprüfung öffnen; keine Zeilenauswahl erforderlich.";
-        x82Viewer.ToolTip = "X82-Datei im bestehenden LV-Viewer öffnen; keine Zeilenauswahl erforderlich.";
-        files.Children.Add(x31Viewer);
-        files.Children.Add(x82Viewer);
+
         Grid.SetRow(files, 2);
         layout.Children.Add(files);
 
@@ -536,6 +523,10 @@ internal sealed class AvaQuantityRunWindow : UserControl
             UpdateFilterMarkers();
             foreach (var (action, supported) in runActions)
                 action.IsEnabled = run != null && supported;
+            if (x31ActionButton?.ContextMenu?.Items[0] is MenuItem x31Export)
+                x31ActionButton.IsEnabled = hasX31Viewer || run != null && runActions[x31Export];
+            if (x82ActionButton?.ContextMenu?.Items[0] is MenuItem x82Export)
+                x82ActionButton.IsEnabled = hasX82Viewer || run != null && runActions[x82Export];
             currentTemplate = null;
             financialWarning.Text = "";
             rows.Clear();
@@ -1255,6 +1246,22 @@ internal sealed class AvaQuantityRunWindow : UserControl
     {
         var button = new Button { Content = text, MinHeight = 30, Margin = new Thickness(0, 0, 3, 0), Padding = new Thickness(3, 2, 3, 2) };
         button.Click += (_, _) => { if (button.IsEnabled) click(); };
+        return button;
+    }
+
+    private static Button ActionMenuButton(string text, params (string Caption, Action? Invoke)[] actions)
+    {
+        var menu = new ContextMenu { Placement = PlacementMode.Bottom };
+        Button button = null!;
+        button = Button(text + " ▾", () => { menu.PlacementTarget = button; menu.IsOpen = true; });
+        foreach (var (caption, invoke) in actions)
+        {
+            var item = new MenuItem { Header = caption, IsEnabled = invoke != null };
+            if (invoke is { } action) item.Click += (_, _) => { if (button.IsEnabled && item.IsEnabled) action(); };
+            menu.Items.Add(item);
+        }
+        button.ContextMenu = menu;
+        menu.PlacementTarget = button;
         return button;
     }
 

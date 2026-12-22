@@ -171,7 +171,7 @@ foreach (var (layoutError, markerError) in new (Exception?, Exception?)[]
         var markerHandler = QuantityHandler.Last!;
         WithoutDocumentReads(() => degradedPane.SetComputed?.Invoke(["42"], true, true));
         WithoutDocumentReads(() => degradedPane.SetComputed?.Invoke(["42"], false, false));
-        degradedPane.IsolateUncomputed?.Invoke();
+        degradedPane.ReviewUncomputed?.Invoke(true);
         Check(ExternalEvent.LastQuantityEvent.RaiseCalls == raises + (markerError == null ? 3 : 0)
             && ReferenceEquals(AvaComputedElementStorage.Ids[source], oldMarkers),
             "Do not schedule marker writes or unchecked isolation if the marker store is unreadable.");

@@ -80,7 +80,8 @@ internal sealed class AvaQuantityRunWindowHost : IDisposable
                 postSetComputed: markersAvailable ? (ids, computed, fromCheckbox) =>
                     PostMarkerAction(h => h.SetComputedRequest(ids, computed, fromCheckbox)) : null,
                 initiallyComputedElementIds: computedIds,
-                postUncomputedIsolation: markersAvailable ? () => PostMarkerAction(h => h.SetUncomputedIsolationRequest()) : null,
+                postUncomputedIsolation: markersAvailable
+                    ? (Action<bool>)(isolate => PostMarkerAction(h => h.SetUncomputedRequest(isolate))) : null,
                 postResetIsolation: () => Post(h => h.SetResetIsolationRequest()),
                 postUpdate: () => Post(h => h.SetUpdateRequest(owner.CaptureTakeoffTemplate()), true),
                 postExcluded: isolate => Post(h => h.SetExcludedRequest(isolate)));

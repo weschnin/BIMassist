@@ -76,7 +76,7 @@ internal static class Program
             postMissing: isolate => actions.Add($"missing:{isolate}"), postExcel: table => actions.Add($"excel:{table.Rows.Count}"),
             openX31Viewer: () => actions.Add("viewer:X31"), openX82Viewer: () => actions.Add("viewer:X82"),
             postReadSelection: () => actions.Add("read-selection"),
-            postUncomputedIsolation: () => actions.Add("uncomputed"), postResetIsolation: () => actions.Add("reset-isolation"));
+            postUncomputedIsolation: isolate => actions.Add(isolate ? "uncomputed-isolate" : "uncomputed-select"), postResetIsolation: () => actions.Add("reset-isolation"));
         var previousTheme = BIMassist.UI.Services.ThemeService.Current;
         try
         {
@@ -84,7 +84,8 @@ internal static class Program
             ShowPane(window); Pump();
             var layout = (Grid)window.Content;
             var toolbarButtons = Descendants(window).OfType<Button>().Where(button => button.Content is string && button.Name != "QuantityMissingSelectionDetails").ToArray();
-            Check(toolbarButtons.Length >= 14, "All quantity actions must remain individually visible.");
+            Check(toolbarButtons.Length >= 9 && toolbarButtons.Select(button => button.Content?.ToString()).Contains("Fehlende Elemente ▾"),
+                "Compact action dropdowns must keep every requested action reachable.");
             foreach (var theme in new[] { BIMassist.UI.Services.UiTheme.Light, BIMassist.UI.Services.UiTheme.Dark })
             {
                 BIMassist.UI.Services.ThemeService.SetTheme(theme);
@@ -125,16 +126,27 @@ internal static class Program
                 && buttons["Revit-Auswahl markieren"].ToolTip is string markHelp
                 && markHelp.Contains("Tabellenfilter zurückgesetzt") && markHelp.Contains("Revit-Auswahl und -Ansicht bleiben unverändert"),
                 "Tooltips must distinguish a Revit isolation reset from the table-only marking and filter changes.");
-            string[] firstActions = ["X31-Format Viewer", "X82-Format Viewer", "Isolierung aufheben", "X31 Mengen exportieren", "X82 LV exportieren", "Excel exportieren",
-                "Neu berechnen", "Revit-Auswahl markieren", "Fehlende Elemente selektieren", "Fehlende Elemente isolieren", "Nicht geprüfte Elemente isolieren"];
-            foreach (var caption in firstActions) buttons[caption].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(new[] { "Mengenermittlung ▾", "Tabellenzeilen ▾", "Fehlende Elemente ▾", "Nicht geprüfte Elemente ▾", "X31 Menge ▾", "X82 LV ▾" }
+                .All(buttons.ContainsKey), "Calculation, model and file actions must be grouped into compact dropdown buttons.");
+            ClickAction(buttons["X31 Menge ▾"], "X31 betrachten");
+            ClickAction(buttons["X82 LV ▾"], "X82 betrachten");
+            buttons["Isolierung aufheben"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ClickAction(buttons["X31 Menge ▾"], "Menge exportieren");
+            ClickAction(buttons["X82 LV ▾"], "LV exportieren");
+            buttons["Excel exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ClickAction(buttons["Mengenermittlung ▾"], "Neu berechnen");
+            buttons["Revit-Auswahl markieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ClickAction(buttons["Fehlende Elemente ▾"], "Fehlende Elemente selektieren");
+            ClickAction(buttons["Fehlende Elemente ▾"], "Fehlende Elemente isolieren");
+            ClickAction(buttons["Nicht geprüfte Elemente ▾"], "Nicht geprüfte Elemente isolieren");
+            ClickAction(buttons["Nicht geprüfte Elemente ▾"], "Nicht geprüfte Elemente selektieren");
             var grid = Descendants(window).OfType<DataGrid>().Single();
             grid.SelectedItem = grid.Items[0];
-            foreach (var caption in new[] { "Zeilen in Revit selektieren", "Zeilen in Revit isolieren" })
-                buttons[caption].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ClickAction(buttons["Tabellenzeilen ▾"], "Ausgewählte Zeilen in Revit selektieren");
+            ClickAction(buttons["Tabellenzeilen ▾"], "Ausgewählte Zeilen in Revit isolieren");
             Check(actions.SequenceEqual(new[] { "viewer:X31", "viewer:X82", "reset-isolation", "export:X31", "export:X82", "excel:3",
-                "calculate:False", "read-selection", "missing:False", "missing:True", "uncomputed", "model:1:False", "model:1:True" }),
-                "Calculation, model, export and viewer buttons must each invoke their own action once.");
+                "calculate:False", "read-selection", "missing:False", "missing:True", "uncomputed-isolate", "uncomputed-select", "model:1:False", "model:1:True" }),
+                "Dropdown selections must invoke only the chosen calculation, model, export or viewer action.");
             typeof(AvaQuantityRunWindow).GetMethod("SetColumnFilter", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .Invoke(window, [grid.Columns.Single(column => Equals(column.Header, "OZ")), new HashSet<object> { "1" }]);
             actions.Clear();
@@ -289,6 +301,9 @@ internal static class Program
 
     private static void MenuClick(ContextMenu menu, string caption) => menu.Items.OfType<MenuItem>()
         .Single(item => Equals(item.Header, caption)).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
+    private static void ClickAction(Button button, string caption) => MenuClick(button.ContextMenu
+        ?? throw new Exception("Missing action dropdown: " + button.Content), caption);
 
     private static ContextMenu OpenCellMenu(FrameworkElement content)
     {

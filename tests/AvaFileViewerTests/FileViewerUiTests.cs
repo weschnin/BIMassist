@@ -66,7 +66,7 @@ internal static class FileViewerUiTests
         var window = new AvaQuantityRunWindow(null, [], (_, _) => modelCalls++, () => modelCalls++, () => modelCalls++,
             _ => modelCalls++, visible => { if (visible) calculations++; }, settings: new() { VisibleOnly = true, Grouping = "OZ" },
             postMissing: _ => modelCalls++, postExcel: _ => modelCalls++, postReadSelection: () => modelCalls++,
-            postSetComputed: (_, _, _) => modelCalls++, postUncomputedIsolation: () => modelCalls++,
+            postSetComputed: (_, _, _) => modelCalls++, postUncomputedIsolation: _ => modelCalls++,
             openX31Viewer: () => x31++, openX82Viewer: () => x82++);
         window.Width = window.MinWidth;
         var owner = new Window { Width = window.MinWidth + 32, Height = 760, Content = window };
@@ -77,8 +77,8 @@ internal static class FileViewerUiTests
             Program.Check(ReferenceEquals(Window.GetWindow(window), owner), "Mengenermittlung must attach directly to the real host, without a hidden window.");
             var buttons = Descendants<Button>(window).ToDictionary(button => button.Content.ToString()!);
             var layout = (Grid)window.Content;
-            var x31Button = buttons["X31-Format Viewer"]; var x82Button = buttons["X82-Format Viewer"];
-            var recalculate = buttons["Neu berechnen"];
+            var x31Button = buttons["X31 Menge ▾"]; var x82Button = buttons["X82 LV ▾"];
+            var recalculate = buttons["Mengenermittlung ▾"];
             var report = buttons["Ergebnisbericht speichern …"];
             var missingDetails = buttons["Fehlende ElementIDs anzeigen (0) …"];
             Program.Check(window.CurrentRun == null && window.CaptureTable().Rows.Count == 0
@@ -88,26 +88,25 @@ internal static class FileViewerUiTests
                     .All(button => !button.IsEnabled), "Run-dependent actions must be disabled until a real run, and obsolete template navigation must be absent.");
             Program.Check(x31Button.IsEnabled && x82Button.IsEnabled && recalculate.IsEnabled,
                 "Both file viewers and recalculation must be available before the first run.");
-            recalculate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            x31Button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            x82Button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            MenuClick(recalculate, "Neu berechnen");
+            MenuClick(x31Button, "X31 betrachten");
+            MenuClick(x82Button, "X82 betrachten");
             Program.Check(calculations == 1 && x31 == 1 && x82 == 1 && modelCalls == 0,
                 "Empty pane must honor recalculation scope and open viewers without posting a model/export action.");
             window.SetRun(run);
             Program.Check(ReferenceEquals(window.CurrentRun, run) && window.CaptureSettings().Grouping == "OZ"
-                && buttons["Fehlende Elemente selektieren"].IsEnabled && buttons["X31 Mengen exportieren"].IsEnabled,
+                && buttons["Fehlende Elemente ▾"].IsEnabled && x31Button.IsEnabled,
                 "The first real run must restore the saved grouping and enable applicable model/export actions.");
             var replacement = run with { RunId = Guid.NewGuid(), TemplateJson = "new snapshot" };
             window.SetRun(replacement);
             Program.Check(ReferenceEquals(window.CurrentRun, replacement), "SetRun must refresh the snapshot offered to file viewers.");
             Program.Check(x31Button.IsEnabled && x82Button.IsEnabled && Descendants<DataGrid>(window).Single().SelectedItems.Count == 0, "File viewers must be available without selected rows, even on an empty run.");
-            var modelRow = buttons["Zeilen in Revit selektieren"].Parent;
-            var fileRow = buttons["X31 Mengen exportieren"].Parent;
+            var modelRow = buttons["Tabellenzeilen ▾"].Parent;
+            var fileRow = x31Button.Parent;
             Program.Check(!ReferenceEquals(modelRow, fileRow)
-                && new[] { "Neu berechnen", "Zeilen in Revit selektieren", "Zeilen in Revit isolieren", "Revit-Auswahl markieren",
-                    "Fehlende Elemente selektieren", "Fehlende Elemente isolieren", "Nicht geprüfte Elemente isolieren" }
+                && new[] { "Mengenermittlung ▾", "Tabellenzeilen ▾", "Revit-Auswahl markieren", "Fehlende Elemente ▾", "Nicht geprüfte Elemente ▾" }
                     .All(label => ReferenceEquals(buttons[label].Parent, modelRow))
-                && new[] { "X31-Format Viewer", "X82-Format Viewer", "X82 LV exportieren", "Excel exportieren" }
+                && new[] { "X31 Menge ▾", "X82 LV ▾", "Excel exportieren" }
                     .All(label => ReferenceEquals(buttons[label].Parent, fileRow)),
                 "Model actions must live on the first toolbar row, with the file viewers by the exports on the second.");
             var clear = buttons["Filter zurücksetzen"];
@@ -132,12 +131,12 @@ internal static class FileViewerUiTests
                         $"'{button.Content}' ends at {right:F1} in a {layout.ActualWidth:F1}-wide layout (window {window.ActualWidth:F1}, minimum {window.MinWidth:F1}).");
                 }
             }
-            x31Button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            x82Button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            MenuClick(x31Button, "X31 betrachten");
+            MenuClick(x82Button, "X82 betrachten");
             Program.Check(x31 == 2 && x82 == 2 && modelCalls == 0, "File viewing must not reuse model actions or export callbacks.");
             window.SetRun(null);
             Program.Check(window.CurrentRun == null && window.CaptureTable().Rows.Count == 0
-                && !buttons["X31 Mengen exportieren"].IsEnabled && recalculate.IsEnabled,
+                && x31Button.IsEnabled && !x31Button.ContextMenu!.Items.OfType<MenuItem>().First().IsEnabled && recalculate.IsEnabled,
                 "Clearing the saved run must remove stale exportable data without disabling recalculation.");
         }
         finally { window.ClosePresentation(); owner.Close(); }
@@ -256,6 +255,9 @@ internal static class FileViewerUiTests
         owner.Close();
         Console.WriteLine("PASS failed/unshown owner can explicitly release file viewer session");
     }
+    private static void MenuClick(Button button, string caption) => button.ContextMenu!.Items.OfType<MenuItem>()
+        .Single(item => Equals(item.Header, caption)).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
     internal static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
     {
         if (parent is T match) yield return match;

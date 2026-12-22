@@ -10,6 +10,9 @@ internal static class Program
 {
     private enum FakeTransactionStatus { Uninitialized, Started, Pending, Committed, RolledBack }
 
+    private static void MenuClick(Button button, string caption) => button.ContextMenu!.Items.OfType<MenuItem>()
+        .Single(item => Equals(item.Header, caption)).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
     [STAThread]
     private static void Main()
     {
@@ -201,25 +204,25 @@ internal static class Program
             Check(runWindow.GroupingDescriptionCount == 0, "Selecting no grouping must remove the local grouping view.");
             grouping.SelectedIndex = 1;
             Check(runWindow.GroupingDescriptionCount == 1, "Selecting a saved grouping parameter must regroup locally.");
-            Check(runButtons["Zeilen in Revit selektieren"].IsEnabled && runButtons["Zeilen in Revit isolieren"].IsEnabled,
+            Check(runButtons["Tabellenzeilen ▾"].IsEnabled,
                 "Select and Isolate must remain available when recalculation and exports are not yet connected.");
-            Check(!runButtons["Neu berechnen"].IsEnabled && runButtons["X31 Mengen exportieren"].IsEnabled
-                && runButtons["X82 LV exportieren"].IsEnabled,
+            Check(!runButtons["Mengenermittlung ▾"].IsEnabled && runButtons["X31 Menge ▾"].IsEnabled
+                && runButtons["X82 LV ▾"].IsEnabled,
                 "Implemented exports must be available while unimplemented recalculation stays disabled.");
             runGrid.SelectedItem = runGrid.Items[0];
-            runButtons["Zeilen in Revit selektieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            MenuClick(runButtons["Tabellenzeilen ▾"], "Ausgewählte Zeilen in Revit selektieren");
             Check(requestedIds?.SequenceEqual(["12"]) == true && requestedIsolation == false,
                 "Select must post only the selected row's Revit IDs without isolation.");
-            runButtons["Zeilen in Revit isolieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            MenuClick(runButtons["Tabellenzeilen ▾"], "Ausgewählte Zeilen in Revit isolieren");
             Check(requestedIds?.SequenceEqual(["12"]) == true && requestedIsolation == true,
                 "Isolate must be a separate action using the selected row's Revit IDs.");
             QuantityRunWindowTests.ShowPane(runWindow);
             runWindow.UpdateLayout();
             Check(QuantityRunWindowTests.Toolbars(runWindow).OrderBy(Grid.GetRow).ElementAt(1).Children.OfType<ComboBox>().Count() == 0,
                 "The X31 export toolbar must not offer an identity choice, even with default legacy settings.");
-            runButtons["X31 Mengen exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            MenuClick(runButtons["X31 Menge ▾"], "Menge exportieren");
             Check(requestedX31, "X31 must post through its independent callback without an identity argument.");
-            runButtons["X82 LV exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            MenuClick(runButtons["X82 LV ▾"], "LV exportieren");
             Check(requestedX82, "X82 export must post through its independent callback.");
         }
         finally { QuantityRunWindowTests.ClosePane(runWindow); }
@@ -232,9 +235,9 @@ internal static class Program
             var toolbar = QuantityRunWindowTests.Toolbars(calculatingWindow).OrderBy(Grid.GetRow).First();
             var visibility = QuantityRunWindowTests.RunOptions(calculatingWindow).Children.OfType<CheckBox>().Single();
             visibility.IsChecked = true;
-            var calculate = toolbar.Children.OfType<Button>().Single(button => Equals(button.Content, "Neu berechnen"));
+            var calculate = toolbar.Children.OfType<Button>().Single(button => Equals(button.Content, "Mengenermittlung ▾"));
             Check(calculate.IsEnabled && visibility.IsEnabled, "Recalculation and the active-view switch must be enabled together.");
-            calculate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            MenuClick(calculate, "Neu berechnen");
             Check(requestedVisibility == true, "Recalculate must post the selected active-view scope, not read Revit from WPF.");
             var refreshed = savedRun with { ProjectTitle = "Aktualisiertes Projekt", CreatedUtc = savedRun.CreatedUtc.AddMinutes(1),
                 Records = [runRecord with { GroupingParameter = "", GroupingValue = "", Result = 9m }] };

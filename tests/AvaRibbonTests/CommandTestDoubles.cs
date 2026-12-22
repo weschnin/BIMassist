@@ -116,7 +116,7 @@ namespace BIMassist.Ava.Views
         AvaQuantityViewSettings? settings, Action<AvaQuantityViewSettings>? postSettings, Action<bool>? postMissing,
         Action<AvaQuantityTable>? postExcel, Action? openX31Viewer, Action? openX82Viewer, Action? postReadSelection,
         Action<IReadOnlyList<string>, bool, bool>? postSetComputed, IReadOnlySet<long>? initiallyComputedElementIds,
-        Action? postUncomputedIsolation, Action? postResetIsolation, Action? postUpdate = null, Action<bool>? postExcluded = null)
+        Action<bool>? postUncomputedIsolation, Action? postResetIsolation, Action? postUpdate = null, Action<bool>? postExcluded = null)
     {
         internal AvaQuantityRun? CurrentRun { get; private set; } = run;
         internal IReadOnlySet<long>? ComputedIds { get; private set; } = initiallyComputedElementIds;
@@ -126,7 +126,7 @@ namespace BIMassist.Ava.Views
         internal Action<bool> Recalculate => postRecalculate;
         internal Action<AvaQuantityViewSettings>? QueueSettings => postSettings;
         internal Action<IReadOnlyList<string>, bool, bool>? SetComputed => postSetComputed;
-        internal Action? IsolateUncomputed => postUncomputedIsolation;
+        internal Action<bool>? ReviewUncomputed => postUncomputedIsolation;
         internal Action OpenX31 => openX31Viewer!;
         internal Action OpenX82 => openX82Viewer!;
         internal bool PresentationClosed { get; private set; }
@@ -311,6 +311,7 @@ namespace BIMassist.Commands
             internal void SetComputedRequest(IReadOnlyList<string> ids, bool computed, bool fromCheckbox)
                 => ComputedRequests.Add((ids.ToArray(), computed, fromCheckbox));
             internal void SetUncomputedIsolationRequest() { }
+            internal void SetUncomputedRequest(bool isolate) { }
             internal void SetResetIsolationRequest() { }
         }
     }

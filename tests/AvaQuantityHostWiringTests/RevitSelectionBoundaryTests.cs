@@ -82,7 +82,7 @@ internal static class RevitSelectionBoundaryTests
                         if (action is "uncomputed-empty" or "uncomputed-unreadable") view.AddUncomputed = false;
                         if (action == "uncomputed-unreadable") Transaction.Unreadable = true;
                         if (action == "uncomputed-rejected") view.RejectIsolation = true;
-                        handler.SetUncomputedIsolationRequest();
+                        handler.SetUncomputedRequest(action != "uncomputed-select");
                     }
                     else if (action.StartsWith("missing-", StringComparison.Ordinal))
                     {
@@ -285,6 +285,11 @@ internal static class RevitSelectionBoundaryTests
             Check((int)select[0] == 0 && (int)select[1] == 1 && ((long[])select[2]).SequenceEqual([42L])
                 && (int)select[3] == 0 && (int)select[4] == 0 && (int)select[5] == 0 && (int)select[8] == 0,
                 "Table-to-Revit selection must write only the requested selection, without touching or resetting the view.");
+            var uncomputedSelect = Exercise("uncomputed-select");
+            Check(((long[])uncomputedSelect[2]).SequenceEqual([43L])
+                && (int)uncomputedSelect[4] == 0
+                && ((string)uncomputedSelect[7]).Contains("selektiert", StringComparison.Ordinal),
+                $"Selecting unreviewed elements must select current-run candidates without isolation. IDs={string.Join(",", (long[])uncomputedSelect[2])}; isolate={uncomputedSelect[4]}; status={uncomputedSelect[7]}");
         }
         catch (Exception ex) { failed.Add(ex.Message); }
         try

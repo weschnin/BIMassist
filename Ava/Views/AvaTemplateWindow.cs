@@ -352,6 +352,7 @@ public sealed class AvaTemplateWindow : Window
         W.DockPanel Group(string name, string label, W.WrapPanel content)
         {
             var group = new W.DockPanel { Name = name };
+            RegisterName(name, group);
             var heading = new W.TextBlock { Text = label, Width = 105, VerticalAlignment = VerticalAlignment.Center };
             W.DockPanel.SetDock(heading, W.Dock.Left);
             group.Children.Add(heading);
@@ -386,33 +387,45 @@ public sealed class AvaTemplateWindow : Window
             bgkMappingButton.IsEnabled = false;
             buttons.Children.Add(bgkMappingButton);
             bgkCatalogTree.SelectedItemChanged += (_, _) => UpdateBgkMappingButton();
-            var modelActions = new W.WrapPanel(); W.DockPanel.SetDock(modelActions, W.Dock.Top); panel.Children.Add(modelActions);
-            void AddModelAction(string name, string label, string tip, Action run, bool destructive = false)
+            var modelActions = new W.StackPanel(); W.DockPanel.SetDock(modelActions, W.Dock.Top); panel.Children.Add(modelActions);
+            var assignmentActions = new W.WrapPanel();
+            var elementActions = new W.WrapPanel();
+            modelActions.Children.Add(Group("BgkModelAssignments", "Zuordnung", assignmentActions));
+            modelActions.Children.Add(Group("BgkModelElements", "Elemente", elementActions));
+            void AddModelAction(W.WrapPanel group, string name, string label, string tip, Action run, bool destructive = false)
             {
                 var button = TreeButton(bgkNavigation, label, run, destructive);
                 button.Name = name; button.ToolTip = tip; button.IsEnabled = false;
-                RegisterName(name, button); bgkRevitButtons.Add(button); modelActions.Children.Add(button);
+                RegisterName(name, button); bgkRevitButtons.Add(button); group.Children.Add(button);
             }
-            AddModelAction("ApplyBgkToSelection", "BGK zuweisen", "Weist BGK-Daten den Typen ausgewählter Projektelemente oder nur dem aktuellen Typ der geöffneten Familie zu.",
+            void AddModelMenu(W.WrapPanel group, string name, string label, string tip, params (string Caption, Action Run)[] choices)
+            {
+                (string Caption, Action? Invoke)[] actions = choices.Select(choice =>
+                    (choice.Caption, (Action)(() => bgkNavigation.Run(choice.Run)))).ToArray();
+                var button = EditorUi.ActionMenuButton(label, actions);
+                button.Name = name; button.ToolTip = tip; button.IsEnabled = false;
+                RegisterName(name, button); bgkRevitButtons.Add(button); group.Children.Add(button);
+            }
+            AddModelAction(assignmentActions, "ApplyBgkToSelection", "BGK zuweisen", "Weist BGK-Daten den Typen ausgewählter Projektelemente oder nur dem aktuellen Typ der geöffneten Familie zu.",
                 () => PostSelectedBgk(type => new BgkRevitRequest.Assign(type)));
-            AddModelAction("ClearBgkFromSelection", "BGK-Daten löschen", "Leert nach Bestätigung die BGK-Typwerte der ausgewählten Projektelemente oder nur des aktuellen Typs der geöffneten Familie. Der Katalog bleibt unverändert.",
+            AddModelAction(assignmentActions, "ClearBgkFromSelection", "BGK-Daten löschen", "Leert nach Bestätigung die BGK-Typwerte der ausgewählten Projektelemente oder nur des aktuellen Typs der geöffneten Familie. Der Katalog bleibt unverändert.",
                 () => PostBgk(new BgkRevitRequest.Clear()), destructive: true);
-            AddModelAction("ImportBgkFromReference", "BGK aus Referenzprojekt übernehmen", "Gleicht Revit-Typwerte ab; der Katalog bleibt unverändert.",
+            AddModelAction(assignmentActions, "ImportBgkFromReference", "BGK aus Referenzprojekt übernehmen", "Gleicht Revit-Typwerte ab; der Katalog bleibt unverändert.",
                 () => PostBgk(new BgkRevitRequest.ChooseReference()));
-            AddModelAction("SelectInvalidBgk", "Elemente ohne gültige BGK auswählen", "Wählt sichtbare Modellelemente ohne gültige BGK-/Typdaten aus; ändert weder Modell noch Sichtbarkeit.",
-                () => PostBgk(new BgkRevitRequest.SelectInvalidBgk(new(TemplateJson.Serialize(editor.Document)))));
-            AddModelAction("IsolateInvalidBgk", "Elemente ohne gültige BGK isolieren", "Isoliert sichtbare Modellelemente ohne gültige BGK-/Typdaten temporär; dauerhafte Sichtbarkeit bleibt unverändert.",
-                () => PostBgk(new BgkRevitRequest.IsolateInvalidBgk(new(TemplateJson.Serialize(editor.Document)))));
-            AddModelAction("GenerateBgk3DText", "3DText generieren…", "Erstellt oder ergänzt die 3DText-Familie für einen oder mehrere Typen des ausgewählten BGK.",
+            AddModelMenu(elementActions, "ReviewInvalidBgk", "Elemente ohne gültige BGK",
+                "Isoliert oder wählt sichtbare Modellelemente ohne gültige BGK-/Typdaten aus. Die dauerhafte Sichtbarkeit bleibt unverändert.",
+                ("Elemente ohne gültige BGK isolieren", () => PostBgk(new BgkRevitRequest.IsolateInvalidBgk(new(TemplateJson.Serialize(editor.Document))))),
+                ("Elemente ohne gültige BGK auswählen", () => PostBgk(new BgkRevitRequest.SelectInvalidBgk(new(TemplateJson.Serialize(editor.Document))))));
+            AddModelAction(elementActions, "GenerateBgk3DText", "3DText generieren…", "Erstellt oder ergänzt die 3DText-Familie für einen oder mehrere Typen des ausgewählten BGK.",
                 PostSelectedBgkTypes);
-            AddModelAction("MarkQuantityExcluded", "Für Mengenermittlung ausschließen…", "Markiert alle ausgewählten Instanzen vollständig ausgewählter Typen im eingebauten Baugruppenkennzeichen. Der bisherige Wert kann wiederhergestellt werden.",
-                () => PostBgk(new BgkRevitRequest.SetQuantityExclusion(true)));
-            AddModelAction("RestoreQuantityExcluded", "Mengenausschluss aufheben…", "Stellt das vorherige Baugruppenkennzeichen für vollständig ausgewählte Typen wieder her.",
-                () => PostBgk(new BgkRevitRequest.SetQuantityExclusion(false)));
-            AddModelAction("SelectQuantityExcluded", "Ausgeschlossene Elemente auswählen", "Wählt Modellelemente mit Mengenausschluss in der aktiven Ansicht.",
-                () => PostBgk(new BgkRevitRequest.SelectQuantityExcluded(false)));
-            AddModelAction("IsolateQuantityExcluded", "Ausgeschlossene Elemente isolieren", "Isoliert Modellelemente mit Mengenausschluss in der aktiven Ansicht temporär.",
-                () => PostBgk(new BgkRevitRequest.SelectQuantityExcluded(true)));
+            AddModelMenu(elementActions, "QuantityExclusion", "Mengenausschluss",
+                "Setzt das umkehrbare Mengenausschlussmerkmal für alle ausgewählten Instanzen vollständig ausgewählter Typen oder stellt den vorherigen Wert wieder her.",
+                ("Für Mengenermittlung ausschließen…", () => PostBgk(new BgkRevitRequest.SetQuantityExclusion(true))),
+                ("Mengenausschluss aufheben…", () => PostBgk(new BgkRevitRequest.SetQuantityExclusion(false))));
+            AddModelMenu(elementActions, "ReviewExcludedElements", "Ausgeschlossene Elemente",
+                "Isoliert oder wählt Modellelemente mit Mengenausschluss in der aktiven Ansicht.",
+                ("Ausgeschlossene Elemente isolieren", () => PostBgk(new BgkRevitRequest.SelectQuantityExcluded(true))),
+                ("Ausgeschlossene Elemente auswählen", () => PostBgk(new BgkRevitRequest.SelectQuantityExcluded(false))));
             bgkRevitStatus.Name = "BgkRevitStatus"; RegisterName(bgkRevitStatus.Name, bgkRevitStatus);
             W.DockPanel.SetDock(bgkRevitStatus, W.Dock.Top); panel.Children.Add(bgkRevitStatus);
             BgkRevitActionsEnabled = false;

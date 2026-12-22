@@ -760,6 +760,11 @@ internal static class Program
     private static void Click(System.Windows.Controls.Button button) =>
         button.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
 
+    private static void ClickMenu(System.Windows.Controls.Button button, string caption) =>
+        button.ContextMenu!.Items.OfType<System.Windows.Controls.MenuItem>()
+            .Single(item => Equals(item.Header, caption))
+            .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+
     private static void TestBgkNewType()
     {
         var existing = new BgkEntry("09-25", "Rohr", "Altkategorie", [new("100", "Vorhanden")]);
@@ -804,11 +809,11 @@ internal static class Program
             var tree = PrivateField<System.Windows.Controls.TreeView>(window, "bgkCatalogTree");
             var editor = PrivateField<TemplateEditor>(window, "editor");
             var status = (System.Windows.Controls.TextBlock)window.FindName("BgkRevitStatus");
-            string[] names = ["ApplyBgkToSelection", "ClearBgkFromSelection", "ImportBgkFromReference", "GenerateBgk3DText", "SelectInvalidBgk", "IsolateInvalidBgk"];
+            string[] names = ["ApplyBgkToSelection", "ClearBgkFromSelection", "ImportBgkFromReference", "GenerateBgk3DText", "ReviewInvalidBgk", "QuantityExclusion", "ReviewExcludedElements"];
             var buttons = names.Select(name => (System.Windows.Controls.Button)window.FindName(name)).ToArray();
             var bgkToolbar = (System.Windows.Controls.WrapPanel)((System.Windows.Controls.DockPanel)tabs.SelectedContent).Children[0];
             Check(buttons.All(button => !button.IsEnabled) && status.Text.Contains("Revit-Projekt")
-                && !bgkToolbar.Children.OfType<System.Windows.Controls.Button>().Any(button => button.Content?.ToString()?.Contains("BGK-XML importieren", StringComparison.Ordinal) == true)
+                && bgkToolbar.Children.OfType<System.Windows.Controls.Button>().All(button => !(button.Content?.ToString() ?? string.Empty).Contains("BGK-XML importieren", StringComparison.Ordinal))
                 && window.FindName("TransferBgkCatalog") == null && window.FindName("SaveBgkCatalogExternally") == null,
                 "A file-only editor must not expose enabled model actions or legacy XML output");
             var posted = new List<BgkRevitRequest>();
@@ -832,22 +837,31 @@ internal static class Program
             bool dirty = editor.IsDirty;
             Click(buttons[0]);
             Click(buttons[3]);
-            Click(buttons[4]);
-            Click(buttons[5]);
+            ClickMenu(buttons[4], "Elemente ohne gültige BGK isolieren");
+            ClickMenu(buttons[4], "Elemente ohne gültige BGK auswählen");
+            ClickMenu(buttons[5], "Für Mengenermittlung ausschließen…");
+            ClickMenu(buttons[5], "Mengenausschluss aufheben…");
+            ClickMenu(buttons[6], "Ausgeschlossene Elemente isolieren");
+            ClickMenu(buttons[6], "Ausgeschlossene Elemente auswählen");
             var snapshot = TemplateJson.Serialize(editor.Document);
             var requestSummary = string.Join(", ", posted.Select(request => request.GetType().Name));
-            var selectSnapshotMatches = posted.Count > 4 && posted[4] is BgkRevitRequest.SelectInvalidBgk selectRequest
-                && selectRequest.Catalog.TemplateJson == snapshot;
-            var isolateSnapshotMatches = posted.Count > 5 && posted[5] is BgkRevitRequest.IsolateInvalidBgk isolateRequest
+            var isolateSnapshotMatches = posted.Count > 4 && posted[4] is BgkRevitRequest.IsolateInvalidBgk isolateRequest
                 && isolateRequest.Catalog.TemplateJson == snapshot;
+            var selectSnapshotMatches = posted.Count > 5 && posted[5] is BgkRevitRequest.SelectInvalidBgk selectRequest
+                && selectRequest.Catalog.TemplateJson == snapshot;
             var expectedTypes = editor.Document.BgkCatalog.Entries.Single().Types
                 .OrderBy(type => type.Number, StringComparer.Ordinal)
                 .Select(type => new BgkRevitType("09-25", "Rohr", type.Number, type.Description)).ToArray();
             var expectedRequests = new BgkRevitRequest[] { new BgkRevitRequest.Clear(), new BgkRevitRequest.ChooseReference(),
                 new BgkRevitRequest.Assign(expected), new BgkRevitRequest.ChooseTextSize(expectedTypes) };
             var requestMatches = posted.Take(4).Zip(expectedRequests, (actual, wanted) => actual.Equals(wanted)).ToArray();
+            var menuRequestsMatch = posted.Count == 10
+                && Equals(posted[6], new BgkRevitRequest.SetQuantityExclusion(true))
+                && Equals(posted[7], new BgkRevitRequest.SetQuantityExclusion(false))
+                && Equals(posted[8], new BgkRevitRequest.SelectQuantityExcluded(true))
+                && Equals(posted[9], new BgkRevitRequest.SelectQuantityExcluded(false));
             Check(requestMatches.Length == 4 && requestMatches.All(match => match)
-                && selectSnapshotMatches && isolateSnapshotMatches
+                && selectSnapshotMatches && isolateSnapshotMatches && menuRequestsMatch
                 && editor.IsDirty == dirty && window.IsVisible,
                 $"The model toolbar posted [{requestSummary}]; first four match={string.Join(",", requestMatches)}; invalid-BGK snapshots match current draft: select={selectSnapshotMatches}, isolate={isolateSnapshotMatches}; "
                 + $"dirty preserved={editor.IsDirty == dirty}, window open={window.IsVisible}");
