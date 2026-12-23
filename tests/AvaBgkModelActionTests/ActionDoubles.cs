@@ -112,7 +112,9 @@ namespace BIMassist.Core
         internal void RunInContext(UIApplication app, Document document, IEnumerable<ElementId> ids) { }
         internal void Close(bool inApiContext) { }
     }
-    internal sealed class BgkReferenceImportSession(UIApplication application, Action<string> report, bool ownExternalEvent)
+    internal sealed class BgkReferenceTransferReport { }
+    internal sealed class BgkReferenceImportSession(UIApplication application, Action<string> report, bool ownExternalEvent,
+        Action<BgkReferenceTransferReport> presentOutcome)
     {
         internal bool IsBusy => false;
         internal void RunInContext(UIApplication app, Document document, out object? result, Func<Document, Document[], Document> choose, Func<bool> isCurrent) => result = null;
@@ -133,5 +135,12 @@ namespace BIMassist.Core
         internal Action<string>? Report { get; set; }
         internal Func<bool>? CanContinue { get; set; }
         internal void Execute(UIApplication application) => LastBatch = Request;
+    }
+}
+namespace BIMassist.Ava.Revit
+{
+    internal sealed class BgkReferenceTransferReportWindow(BIMassist.Core.BgkReferenceTransferReport outcome) : Window
+    {
+        internal void SetOutcome(BIMassist.Core.BgkReferenceTransferReport next) { }
     }
 }

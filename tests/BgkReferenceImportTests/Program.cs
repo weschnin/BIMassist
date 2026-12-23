@@ -42,6 +42,7 @@ UiLayoutTests.Run(import, clear);
 WriterTests.Run();
 WorkflowTests.Run();
 SessionTests.Run();
+ReportWindowTests.Run();
 ClearSelectionTests.Run();
 BgkReferenceTransferTests.Run();
 ShutdownTests.Run();

@@ -5,7 +5,7 @@ public static class ApiContext { public static bool Allowed = true; public stati
 public enum TransactionStatus { Uninitialized, Started, Committed, RolledBack, Pending, Error }
 public enum BuiltInParameter { ASSEMBLY_CODE, ALL_MODEL_TYPE_COMMENTS, ALL_MODEL_DESCRIPTION }
 public enum CategoryType { Model, Annotation }
-public sealed class Category { public CategoryType CategoryType = CategoryType.Model; }
+public sealed class Category { public CategoryType CategoryType = CategoryType.Model; public bool CanAddSubcategory, HasMaterialQuantities; }
 public enum StorageType { String, Integer }
 public sealed record ForgeTypeId(string Name);
 public static class SpecTypeId { public static class String { public static ForgeTypeId Text = new("text"); } }
@@ -56,11 +56,16 @@ public class Element
 {
     public ElementId Id = new(1), TypeId = ElementId.InvalidElementId;
     public bool IsValidObject = true;
+    public bool ViewSpecific;
     public string UniqueId = Guid.NewGuid().ToString();
     public Category? Category = new();
     public ElementId GetTypeId() { ApiContext.Require(); return TypeId; }
 }
 public class RevitLinkInstance : Element { }
+public class ImportInstance : Element { public bool IsLinked; }
+public class DirectShape : Element { }
+public class FamilyInstance : Element { }
+public class CurveElement : Element { }
 public class ElementType : Element
 {
     public string FamilyName = "Systemfamilie";
@@ -90,6 +95,13 @@ public sealed class Document
     public readonly List<ElementType> SystemTypes = [];
     public readonly List<Element> Instances = [];
     public IEnumerable<ElementType> Types => Symbols.Cast<ElementType>().Concat(SystemTypes);
+    public void PlaceTypes()
+    {
+        foreach (var type in Types)
+            Instances.Add(type is FamilySymbol
+                ? new FamilyInstance { Id = new(1000 + type.Id.Value), TypeId = type.Id }
+                : new Element { Id = new(1000 + type.Id.Value), TypeId = type.Id, Category = new() { HasMaterialQuantities = true } });
+    }
     public TransactionStatus CommitResult = TransactionStatus.Committed, StartResult = TransactionStatus.Started;
     public bool CorruptAfterCommit, CorruptFamilyAfterCommit, ThrowRollback, ThrowDispose, ForcedModal;
     public Transaction? LastTransaction;

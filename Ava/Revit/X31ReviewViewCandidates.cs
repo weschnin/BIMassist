@@ -35,6 +35,7 @@ public static class X31ReviewViewCandidates
             throw new InvalidOperationException("Die aktive Projektansicht unterstützt keine elementbasierte Auswahl. Bitte eine gültige Modellansicht aktivieren.");
 
         var included = includedIds.ToHashSet();
+        var exclusionSchema = AvaQuantityExclusionStorage.FindSchema();
         var temporaryMode = view.IsInTemporaryViewMode(TemporaryViewMode.TemporaryHideIsolate);
         using var collector = new FilteredElementCollector(document, view.Id);
         return collector.WhereElementIsNotElementType()
@@ -43,7 +44,7 @@ public static class X31ReviewViewCandidates
                 && !element.IsHidden(view)
                 && !view.GetCategoryHidden(element.Category!.Id)
                 && (!temporaryMode || view.IsElementVisibleInTemporaryViewMode(TemporaryViewMode.TemporaryHideIsolate, element.Id))
-                && (excluded == null || AvaPhysicalModelCandidates.IsQuantityExcluded(document, element) == excluded)
+                && (excluded == null || AvaQuantityExclusionStorage.IsExcluded(element, exclusionSchema) == excluded)
                 && inCrop(element))
             .Select(element => element.Id).Distinct().ToArray();
     }

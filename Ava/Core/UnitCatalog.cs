@@ -8,10 +8,10 @@ public static class UnitCatalog
         ["LENGTH"] = ["mm", "cm", "m", "km"], ["AREA"] = ["mm2", "cm2", "m2", "m²"],
         ["VOLUME"] = ["cm3", "m3", "m³"], ["ANGLE"] = ["deg", "rad"],
         ["NUMBER"] = ["1", "St", "psch"], ["INTEGER"] = ["1", "St", "psch"],
-        ["MASS_DENSITY"] = ["kg/m3"]
+        ["MASS_DENSITY"] = ["kg/m3", "kg/m³", "t/m3", "t/m³"]
     };
-    // kg is available to formula results/literals, not a new readable Revit parameter spec.
-    public static IReadOnlyList<string> AllUnits => Units.Values.SelectMany(units => units).Append("kg").Distinct(StringComparer.Ordinal).ToArray();
+    // Mass units are available to formula results/literals, not a new readable Revit parameter spec.
+    public static IReadOnlyList<string> AllUnits => Units.Values.SelectMany(units => units).Append("kg").Append("t").Distinct(StringComparer.Ordinal).ToArray();
     public static IReadOnlyList<string> ForSpec(string spec) => Units.TryGetValue(spec, out var units) ? units : [];
     public static IReadOnlyList<string> ForQuantitySpec(string spec) => ForSpec(spec);
     public static IReadOnlyList<string> ForFormulaInputSpec(string spec) => spec is "NUMBER" or "INTEGER" ? ["1"] : ForSpec(spec);
@@ -27,7 +27,9 @@ public static class UnitCatalog
         "mm2" or "cm2" or "m2" or "m²" => "m2",
         "cm3" or "m3" or "m³" => "m3",
         "deg" or "rad" => "rad",
-        "kg" or "kg/m3" or "St" or "psch" or "1" => unit,
+        "kg" or "t" => "kg",
+        "kg/m3" or "kg/m³" or "t/m3" or "t/m³" => "kg/m3",
+        "St" or "psch" or "1" => unit,
         _ => null
     };
     public static bool Compatible(string sourceUnit, string targetUnit) =>
@@ -43,7 +45,8 @@ public static class UnitCatalog
             "mm2" => 0.000001m, "cm2" => 0.0001m, "m2" or "m²" => 1m,
             "cm3" => 0.000001m, "m3" or "m³" => 1m,
             "deg" => 0.0174532925199432957692369077m, "rad" => 1m,
-            "kg" or "kg/m3" or "St" or "psch" or "1" => 1m,
+            "kg" or "kg/m3" or "kg/m³" or "St" or "psch" or "1" => 1m,
+            "t" or "t/m3" or "t/m³" => 1000m,
             _ => throw new System.IO.InvalidDataException("Unbekannte Einheit: " + unit)
         };
         try { return checked(value * ToBase(sourceUnit) / ToBase(targetUnit)); }

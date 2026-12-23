@@ -10,6 +10,8 @@
     <Compile Include="../../Ava/Revit/RevitQuantityReader.cs" Link="RevitQuantityReader.cs" />
     <Compile Include="../../Ava/Revit/RevitUnitCatalog.cs" Link="RevitUnitCatalog.cs" />
     <Compile Include="../../Ava/Revit/AvaPhysicalModelCandidates.cs" Link="AvaPhysicalModelCandidates.cs" />
+    <Compile Include="../../Ava/Revit/AvaQuantityExclusionStorage.cs" Link="AvaQuantityExclusionStorage.cs" />
+    <Compile Include="../AvaRevitReaderTests/ExtensibleStorageDoubles.cs" Link="ExtensibleStorageDoubles.cs" />
     <Compile Include="../../Ava/Revit/X31ReviewViewCandidates.cs" Link="X31ReviewViewCandidates.cs" />
     <Compile Include="../../Ava/Revit/X31ReviewTransactionRecovery.cs" Link="X31ReviewTransactionRecovery.cs" />
     <Compile Include="../../Core/Bgk3DTextSpec.cs" Link="Bgk3DTextSpec.cs" />

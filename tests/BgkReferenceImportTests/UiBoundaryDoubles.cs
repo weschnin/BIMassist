@@ -61,7 +61,7 @@ namespace Autodesk.Revit.UI
         public TaskDialogResult Show()
         {
             Shown.Add(title); OnShow?.Invoke(this);
-            return title == "Nicht übernommene Typen" ? ReportConfirmation
+            return title == "BGK-Ergebnisbericht" ? ReportConfirmation
                 : CommonButtons.HasFlag(TaskDialogCommonButtons.Yes) ? Confirmation : TaskDialogResult.Ok;
         }
         public static TaskDialogResult Show(string title, string message) { Shown.Add(title); return TaskDialogResult.No; }

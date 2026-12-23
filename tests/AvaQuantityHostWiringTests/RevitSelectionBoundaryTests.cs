@@ -42,6 +42,7 @@ internal static class RevitSelectionBoundaryTests
                     var handler = new X31ReviewExternalEventHandler(document, new HashSet<long>());
                     AvaQuantityTakeoffCommand.Calls = 0;
                     AvaQuantityTakeoffCommand.ReceivedTemplate = null;
+                    AvaQuantityTakeoffCommand.Incremental = false;
                     var draft = new AvaTakeoffTemplateSnapshot("working JSON", "working.json", true);
                     var computed = action.StartsWith("computed-", StringComparison.Ordinal);
                     var run = new AvaQuantityRun(1, Guid.NewGuid(), DateTimeOffset.UtcNow, "", "", "", "{}", []);
@@ -93,7 +94,8 @@ internal static class RevitSelectionBoundaryTests
                     else if (action.StartsWith("statistics-", StringComparison.Ordinal))
                     {
                         AvaQuantityTakeoffCommand.ZeroRows = action == "statistics-empty";
-                        if (action == "statistics-snapshot") handler.SetRecalculateRequest(true, draft);
+                        if (action == "statistics-update") handler.SetUpdateRequest(draft);
+                        else if (action == "statistics-snapshot") handler.SetRecalculateRequest(true, draft);
                         else handler.SetRecalculateRequest(false);
                         if (AvaQuantityTakeoffCommand.Calls != 0) throw new Exception("Recalculation must wait for Execute.");
                     }
@@ -109,14 +111,13 @@ internal static class RevitSelectionBoundaryTests
                     {
                         string[] ids = action == "computed-mark" ? ["9007199254740993", "9007199254740993"]
                             : action == "computed-outside-run" ? ["42", "99"]
-                            : action is "computed-marker-only-undo" or "computed-bulk-mark" or "computed-bulk-unmark"
+                            : action == "computed-marker-only-undo"
                                 ? ["42", "9007199254740993"] : ["42"];
-                        if (action is "computed-marker-only-undo" or "computed-bulk-mark" or "computed-bulk-unmark")
+                        if (action == "computed-marker-only-undo")
                             AvaComputedElementStorage.Replace([99, 9007199254740993L]); // Undo without changing the saved run.
                         if (action == "computed-unrelated-marker-change")
                             AvaComputedElementStorage.Replace([42, 77]);
-                        handler.SetComputedRequest(ids, action is "computed-mark" or "computed-noop" or "computed-bulk-mark",
-                            fromCheckbox: action is not ("computed-bulk-mark" or "computed-bulk-unmark" or "computed-noop"));
+                        handler.SetComputedRequest(ids, action is "computed-mark" or "computed-noop", fromCheckbox: true);
                         if (action == "computed-stale-run") handler.UpdateRun(run with { RunId = Guid.NewGuid() });
                         if (action == "computed-storage-error") Transaction.RejectStorageWrite = true;
                         if (action == "computed-unreadable-store") AvaComputedElementStorage.FailReads = true;
@@ -151,6 +152,11 @@ internal static class RevitSelectionBoundaryTests
                     };
                     handler.Execute(app);
                     handler.Execute(app); // Consumed or cancelled requests may not run a second time.
+                    if (action == "statistics-update")
+                    {
+                        if (!AvaQuantityTakeoffCommand.Incremental || !window.DisplayedComputedIds.SetEquals([77]))
+                            throw new Exception("Update must use the incremental route and present the confirmed marker readback.");
+                    }
                     if (action == "computed-unreadable-store")
                     {
                         if (AvaComputedElementStorage.Writes != 0 || Transaction.Disposals != 0 || window.Marked.Length != 0
@@ -166,7 +172,7 @@ internal static class RevitSelectionBoundaryTests
                         if (!window.DisplayedComputedIds.SetEquals([99, 9007199254740993L])
                             || !window.Status.Contains("erneut", StringComparison.Ordinal))
                             throw new Exception("The stale click must refresh the checkboxes and tell the user to retry.");
-                        handler.SetComputedRequest(["42", "9007199254740993"], !window.DisplayedComputedIds.Contains(42), fromCheckbox: true);
+                        handler.SetComputedRequest(["42", "9007199254740993"], !window.DisplayedComputedIds.Contains(42), fromCheckbox: false);
                         handler.Execute(app);
                     }
                     if (action == "missing-select-pending")
@@ -355,12 +361,15 @@ internal static class RevitSelectionBoundaryTests
                 && !attempt.Contains("abgebrochen", StringComparison.Ordinal),
                 "Informational BGK counts must reach the independently savable attempt, including zero-row outcomes.");
             Check((int)report[15] == 1 && (bool)report[17]
-                && ((string[])report[14]).SequenceEqual(action == "statistics-empty" ? ["attempt"] : ["run", "attempt"]),
+                && ((string[])report[14]).SequenceEqual(action == "statistics-empty" ? ["attempt"] : ["markers", "run", "attempt"]),
                 "A default recalculation must execute once without a snapshot and install the report separately from any saved run refresh.");
         }
         var fromDraft = Exercise("statistics-snapshot");
-        Check((int)fromDraft[15] == 1 && (bool)fromDraft[16] && ((string[])fromDraft[14]).SequenceEqual(["run", "attempt"]),
+        Check((int)fromDraft[15] == 1 && (bool)fromDraft[16] && ((string[])fromDraft[14]).SequenceEqual(["markers", "run", "attempt"]),
             "A first calculation must deliver the exact queued working template snapshot before publishing its run and attempt.");
+        var update = Exercise("statistics-update");
+        Check((int)update[15] == 1 && (bool)update[16] && ((string[])update[14]).SequenceEqual(["markers", "run", "attempt"]),
+            "An update must use the queued template and install the confirmed markers before rebuilding the rows.");
         var rejectedRecalculate = Exercise("statistics-measured", same: false);
         Check((int)rejectedRecalculate[15] == 0 && ((string[])rejectedRecalculate[14]).SequenceEqual(["attempt"])
             && ((string)rejectedRecalculate[13]).Contains("nicht gestartet", StringComparison.Ordinal),
@@ -404,8 +413,7 @@ internal static class RevitSelectionBoundaryTests
         foreach (var (action, expected) in new (string, long[])[]
         {
             ("computed-mark", [42, 99, 9007199254740993L]), ("computed-unmark", [99]), ("computed-pending", [99]), ("computed-last-marker", []),
-            ("computed-marker-only-undo", [42, 99, 9007199254740993L]), ("computed-unrelated-marker-change", [77]),
-            ("computed-bulk-mark", [42, 99, 9007199254740993L]), ("computed-bulk-unmark", [99])
+            ("computed-marker-only-undo", [42, 99, 9007199254740993L]), ("computed-unrelated-marker-change", [77])
         })
         {
             var result = Exercise(action);
@@ -614,14 +622,14 @@ internal static class RevitSelectionBoundaryTests
             public bool IsVisible => true;
             public long[] Marked = [];
             public IReadOnlySet<long> DisplayedComputedIds = new HashSet<long>();
-            public IReadOnlySet<long>? ComputedElementIds => DisplayedComputedIds;
+
             public string Status = "";
             public string Attempt = "";
             public List<string> PresentationSteps = [];
             public void SetAttemptReport(string summary, string text, Func<string, Func<string, bool>, bool> save) { Attempt = summary; PresentationSteps.Add("attempt"); }
             public void MarkRevitSelection(IReadOnlyCollection<long> ids) => Marked = ids.ToArray();
             public bool IsComputedElementId(long id) => DisplayedComputedIds.Contains(id);
-            public void SetComputedElementIds(IReadOnlyCollection<long> ids) { Marked = ids.ToArray(); DisplayedComputedIds = ids.ToHashSet(); }
+            public void SetComputedElementIds(IReadOnlyCollection<long> ids) { Marked = ids.ToArray(); DisplayedComputedIds = ids.ToHashSet(); PresentationSteps.Add("markers"); }
             public void ShowStatus(string message) => Status = message;
             public void SetRun(AvaQuantityRun run) => PresentationSteps.Add("run");
         }
@@ -639,23 +647,31 @@ internal static class RevitSelectionBoundaryTests
         {
             public static bool ZeroRows;
             public static int Calls;
+            public static bool Incremental;
             public static AvaQuantityRun UpdatedRun = null!;
             public static AvaTakeoffTemplateSnapshot? ReceivedTemplate;
             public static Result Recalculate(UIApplication app, bool visibleOnly, Action<AvaQuantityRun> updated, out string message,
-                out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? template = null,
-                IReadOnlySet<long>? computedElementIds = null)
+                out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? template,
+                Action<IReadOnlySet<long>> presentComputed, Func<bool> isCurrent)
             {
                 Calls++;
                 ReceivedTemplate = template;
                 message = "BGK-Statistik: 2 ohne Kennzeichnung, 1 ohne Zuordnung.";
                 report = new(message);
-                if (!ZeroRows) updated(UpdatedRun);
+                if (!ZeroRows && isCurrent())
+                {
+                    presentComputed(new HashSet<long> { 77 });
+                    updated(UpdatedRun);
+                }
                 return ZeroRows ? Result.Cancelled : Result.Succeeded;
             }
             public static Result Update(UIApplication app, Action<AvaQuantityRun> updated, out string message,
-                out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? template = null,
-                IReadOnlySet<long>? computedElementIds = null, Func<bool>? isCurrent = null)
-                => Recalculate(app, false, updated, out message, out report, template, computedElementIds);
+                out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? template,
+                Action<IReadOnlySet<long>> presentComputed, Func<bool> isCurrent)
+            {
+                Incremental = true;
+                return Recalculate(app, false, updated, out message, out report, template, presentComputed, isCurrent);
+            }
         }
         """;
 }

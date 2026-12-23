@@ -88,6 +88,10 @@ internal static class FileViewerUiTests
                     .All(button => !button.IsEnabled), "Run-dependent actions must be disabled until a real run, and obsolete template navigation must be absent.");
             Program.Check(x31Button.IsEnabled && x82Button.IsEnabled && recalculate.IsEnabled,
                 "Both file viewers and recalculation must be available before the first run.");
+            var x31Actions = x31Button.ContextMenu!.Items.OfType<MenuItem>().ToArray();
+            Program.Check(x31Actions.Select(item => item.Header).SequenceEqual(new[] { "Menge exportieren", "X31 betrachten", "Excel exportieren" })
+                && x31Actions.Select(item => item.IsEnabled).SequenceEqual([false, true, false]),
+                "Only the X31 viewer must be enabled without a run, not either export.");
             MenuClick(recalculate, "Neu berechnen");
             MenuClick(x31Button, "X31 betrachten");
             MenuClick(x82Button, "X82 betrachten");
@@ -95,20 +99,16 @@ internal static class FileViewerUiTests
                 "Empty pane must honor recalculation scope and open viewers without posting a model/export action.");
             window.SetRun(run);
             Program.Check(ReferenceEquals(window.CurrentRun, run) && window.CaptureSettings().Grouping == "OZ"
-                && buttons["Fehlende Elemente ▾"].IsEnabled && x31Button.IsEnabled,
+                && buttons["Fehlende Elemente ▾"].IsEnabled && x31Actions.All(item => item.IsEnabled),
                 "The first real run must restore the saved grouping and enable applicable model/export actions.");
             var replacement = run with { RunId = Guid.NewGuid(), TemplateJson = "new snapshot" };
             window.SetRun(replacement);
             Program.Check(ReferenceEquals(window.CurrentRun, replacement), "SetRun must refresh the snapshot offered to file viewers.");
             Program.Check(x31Button.IsEnabled && x82Button.IsEnabled && Descendants<DataGrid>(window).Single().SelectedItems.Count == 0, "File viewers must be available without selected rows, even on an empty run.");
             var modelRow = buttons["Tabellenzeilen ▾"].Parent;
-            var fileRow = x31Button.Parent;
-            Program.Check(!ReferenceEquals(modelRow, fileRow)
-                && new[] { "Mengenermittlung ▾", "Tabellenzeilen ▾", "Revit-Auswahl markieren", "Fehlende Elemente ▾", "Nicht geprüfte Elemente ▾" }
-                    .All(label => ReferenceEquals(buttons[label].Parent, modelRow))
-                && new[] { "X31 Menge ▾", "X82 LV ▾", "Excel exportieren" }
-                    .All(label => ReferenceEquals(buttons[label].Parent, fileRow)),
-                "Model actions must live on the first toolbar row, with the file viewers by the exports on the second.");
+            Program.Check(modelRow is StackPanel row && row.Children.OfType<Button>().Select(button => button.Content)
+                .SequenceEqual(new[] { "Mengenermittlung ▾", "Tabellenzeilen ▾", "Revit-Auswahl markieren", "Fehlende Elemente ▾", "Nicht geprüfte Elemente ▾", "X31 Menge ▾", "X82 LV ▾" }),
+                "All model and file actions must share one ordered row.");
             var clear = buttons["Filter zurücksetzen"];
             var reset = buttons["Isolierung aufheben"];
             Program.Check(clear.Parent is StackPanel options
@@ -118,8 +118,8 @@ internal static class FileViewerUiTests
             Program.Check(!reset.IsEnabled, "Without a Revit isolation-reset callback, the heading action must be disabled.");
             Program.Check(!report.IsEnabled, "Viewing quantity files must not create a recalculation report.");
             Program.Check(buttons.Values.Where(button => button != clear && button != reset && button != report && button != missingDetails)
-                .All(button => ReferenceEquals(button.Parent, modelRow) || ReferenceEquals(button.Parent, fileRow)),
-                "Actions below the heading must be in one of the two toolbar rows.");
+                .All(button => ReferenceEquals(button.Parent, modelRow)),
+                "Actions below the heading must be in the single toolbar row.");
             foreach (var group in buttons.Values.GroupBy(button => button.Parent))
             {
                 Program.Check(group.Select(button => button.TranslatePoint(new Point(0, 0), layout).Y).Distinct().Count() == 1,

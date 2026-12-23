@@ -78,9 +78,10 @@ internal static class ShutdownTests
         TaskDialog.Reset();
         var target = new Document { CommitResult = TransactionStatus.Pending, ThrowRollback = !pending };
         target.Symbols.Add(new FamilySymbol { Bgk = new() { Value = "old", ReturnFalse = !pending } });
-        target.Instances.Add(new Element { Id = new(7), TypeId = target.Symbols[0].Id });
+        target.Instances.Add(new FamilyInstance { Id = new(7), TypeId = target.Symbols[0].Id });
         var source = new Document();
         source.Symbols.Add(new FamilySymbol { Bgk = new() { Value = "new" } });
+        source.PlaceTypes();
         var app = new UIApplication { ActiveUIDocument = new(target) };
         app.ActiveUIDocument.Selection.Ids = [new(7)];
         app.Application.Documents.AddRange([target, source]);

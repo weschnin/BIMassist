@@ -8,8 +8,10 @@ internal static class WorkflowTests
 {
     internal static void Run()
     {
+        OnlyTypesOfPhysicalInstances();
         var target = new Document(); target.Symbols.Add(new FamilySymbol());
         var reference = new Document(); reference.Symbols.Add(new FamilySymbol { Bgk = new Parameter { Value = "09-25" } });
+        target.PlaceTypes(); reference.PlaceTypes();
         var other = new Document();
         var app = new UIApplication { ActiveUIDocument = new(target) };
         app.Application.Documents.AddRange([target, reference, other]);
@@ -20,6 +22,18 @@ internal static class WorkflowTests
         if (result != Result.Failed || target.Symbols[0].Bgk!.SetCount != 0 || other.LastTransaction != null)
             throw new Exception("A project switch during confirmation must prevent writes to both projects");
         Console.WriteLine("PASS BGK import rechecks the bound target after confirmation");
+        foreach (var changedDocument in new[] { target, reference })
+        {
+            app.ActiveUIDocument = new(target);
+            TaskDialog.Reset();
+            var placed = changedDocument.Instances.Single();
+            TaskDialog.OnShow = d => { if (d.Title == "BGK aus Referenzprojekt übernehmen") changedDocument.Instances.Remove(placed); };
+            result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference);
+            changedDocument.Instances.Add(placed);
+            if (result != Result.Failed || target.LastTransaction != null)
+                throw new Exception("If either project's geometry membership changes during consent, the old transfer plan must not write.");
+        }
+        Console.WriteLine("PASS BGK import invalidates stale physical candidate plans after consent");
         CompleteBgkFieldsAndReport();
         TaskDialog.Reset(); app.ActiveUIDocument = new(target); reference.IsValidObject = false;
         result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference);
@@ -53,6 +67,7 @@ internal static class WorkflowTests
         var targetAlias = new Document { Identity = wrapperTarget.Identity };
         var wrapperReference = new Document();
         wrapperReference.Symbols.Add(new FamilySymbol { Bgk = new Parameter { Value = "09-25" } });
+        wrapperTarget.PlaceTypes(); wrapperReference.PlaceTypes();
         var wrapperApp = new UIApplication { ActiveUIDocument = new(wrapperTarget) };
         wrapperApp.Application.Documents.AddRange([targetAlias, wrapperReference]);
         TaskDialog.Reset();
@@ -73,6 +88,52 @@ internal static class WorkflowTests
         ReportRequiresOverwriteConsent();
     }
 
+    private static void OnlyTypesOfPhysicalInstances()
+    {
+        var target = new Document();
+        var reference = new Document();
+        var modelCategory = new Category { HasMaterialQuantities = true };
+        foreach (var doc in new[] { target, reference })
+        {
+            doc.Symbols.AddRange([
+                new() { Name = "Physisch" },
+                new() { Id = new(2), Name = "Physisch" }, // Duplicate key, but only a resource refers to it.
+                new() { Id = new(3), Name = "Ungenutzt" },
+                new() { Id = new(4), Name = "Detail" },
+                new() { Id = new(5), Name = "Nur im Ziel platziert" },
+                new() { Id = new(6), Name = "Nur in Referenz platziert" },
+                new() { Id = new(8), Name = "Skizze" },
+                new() { Id = new(9), Name = "Link" },
+                new() { Id = new(10), Name = "Zone" }]);
+            doc.SystemTypes.Add(new() { Id = new(7), Name = "Wand", Category = modelCategory, Bgk = doc == target ? null : new() });
+            doc.Instances.AddRange([
+                new FamilyInstance { Id = new(101), TypeId = new(1) },
+                new FamilyInstance { Id = new(102), TypeId = new(1) }, // Must not duplicate a real type.
+                new Element { Id = new(103), TypeId = new(2) },
+                new FamilyInstance { Id = new(104), TypeId = new(4), ViewSpecific = true },
+                new FamilyInstance { Id = new(105), TypeId = new(doc == target ? 5 : 6) },
+                new Element { Id = new(106), TypeId = new(7), Category = modelCategory },
+                new CurveElement { Id = new(107), TypeId = new(8), Category = modelCategory },
+                new ImportInstance { Id = new(108), TypeId = new(9), Category = modelCategory, IsLinked = true },
+                new DirectShape { Id = new(109) }, // Physical but typeless.
+                new Autodesk.Revit.DB.Mechanical.Zone { Id = new(110), TypeId = new(10), Category = modelCategory }]);
+        }
+        foreach (var type in reference.Types) type.Bgk!.Value = "new";
+        var app = new UIApplication { ActiveUIDocument = new(target) };
+        app.Application.Documents.AddRange([target, reference]);
+        TaskDialog.Reset();
+        string message = "";
+        var outcome = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference);
+        if (outcome != Result.Succeeded || target.Symbols[0].Bgk!.Value != "new" || target.Symbols[0].Bgk!.SetCount != 1
+            || target.Symbols.Skip(1).Any(t => t.Bgk!.SetCount != 0) || reference.Types.Any(t => t.Bgk!.SetCount != 0))
+            throw new Exception("Only types reached through eligible physical instances in both projects may match or receive writes; resources cannot introduce ambiguity.");
+        var (types, plan) = BgkReferenceImportWorkflow.PreparePlan(target, reference);
+        if (!types.Select(t => t.Id.Value).Order().SequenceEqual(new long[] { 1, 5, 7 })
+            || !plan.Any(d => d.Target.TypeName == "Wand" && d.Status == BIMassist.Ava.Core.BgkTransferStatus.TargetUnavailable))
+            throw new Exception("The plan must retain blocked geometric types and omit resources and unplaced types.");
+        Console.WriteLine("PASS BGK plans on distinct placed physical type IDs in both projects");
+    }
+
     private static void CompleteBgkFieldsAndReport()
     {
         var target = new Document();
@@ -89,6 +150,7 @@ internal static class WorkflowTests
             new() { Id = new(2), Name = "Gleich", Bgk = new() { Value = "02" }, Description = new() { Value = " " } },
             new() { Id = new(5), Name = "Gesperrt", Bgk = new() { Value = "03" }, Other = new() { Value = "4" } }]);
         reference.SystemTypes.Add(new() { Id = new(4), Name = "Wand", Bgk = new() { Value = "04" } });
+        target.PlaceTypes(); reference.PlaceTypes();
         var app = new UIApplication { ActiveUIDocument = new(target) };
         app.Application.Documents.AddRange([target, reference]);
         TaskDialog.Reset();
@@ -97,10 +159,22 @@ internal static class WorkflowTests
         {
             if (d.Title == "BGK aus Referenzprojekt übernehmen") preview = d;
             if (d.Title == "BGK-Übernahme abgeschlossen") completed = d;
-            if (d.Title == "Nicht übernommene Typen") report = d;
+            if (d.Title == "BGK-Ergebnisbericht") report = d;
         };
         string message = "";
-        var result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference);
+        var scratch = Directory.CreateTempSubdirectory("bimassist-bgk-full-report-");
+        var fullReport = Path.Combine(scratch.FullName, "result.txt");
+        TaskDialog.ReportConfirmation = TaskDialogResult.Yes;
+        var result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference, () => fullReport);
+        try
+        {
+            var text = File.ReadAllText(fullReport);
+            if (!text.Contains("Übernommen und rückgelesen (2)") || !text.Contains("Bereits identisch (1)")
+                || !text.Contains("Nicht übernommen (2)") || !text.Contains("Typnummer (Typkommentare): \"1\" → \"2\"")
+                || !text.Contains("Nur im Ziel") || !text.Contains("Gesperrt"))
+                throw new Exception("A saved BGK outcome report must contain verified changes with before/after fields, unchanged types and skipped reasons.");
+        }
+        finally { scratch.Delete(recursive: true); }
         if (result != Result.Succeeded || matching.Other.Value != "2" || matching.Description.Value != "neu"
             || matching.Bgk!.SetCount != 0 || system.Bgk!.Value != "04" || alreadyCorrect.Bgk!.SetCount != 0
             || alreadyCorrect.Description.Value != "behalten" || blocked.Bgk!.SetCount != 0 || noMatch.Bgk!.SetCount != 0
@@ -121,6 +195,7 @@ internal static class WorkflowTests
     private static void ReportRequiresOverwriteConsent()
     {
         var target = new Document(); target.Symbols.Add(new FamilySymbol { Name = "Ohne Treffer" });
+        target.PlaceTypes();
         var reference = new Document();
         var app = new UIApplication { ActiveUIDocument = new(target) };
         app.Application.Documents.AddRange([target, reference]);
@@ -149,7 +224,7 @@ internal static class WorkflowTests
             TaskDialog.Reset();
             TaskDialog.ReportConfirmation = TaskDialogResult.Yes;
             result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference, () => collision);
-            if (result != Result.Succeeded || !File.ReadAllText(collision).Contains("Family\tOhne Treffer\tKein exakter Familien-/Typ-Treffer")
+            if (result != Result.Succeeded || !File.ReadAllText(collision).Contains("Family / Ohne Treffer [Typ-ID 1] — Kein exakter Familien-/Typ-Treffer")
                 || !File.ReadAllBytes(collision).Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF }))
                 throw new Exception("Confirmed replacement must publish the actual BGK text report with its UTF-8 BOM.");
             TaskDialog.Reset();
@@ -177,7 +252,7 @@ internal static class WorkflowTests
             TaskDialog.Reset();
             TaskDialog.ReportConfirmation = TaskDialogResult.Yes;
             result = BgkReferenceImportWorkflow.Run(app, target, new(), ref message, (_, _) => reference, () => fresh);
-            if (result != Result.Succeeded || !File.ReadAllText(fresh).Contains("Family\tOhne Treffer\tKein exakter Familien-/Typ-Treffer")
+            if (result != Result.Succeeded || !File.ReadAllText(fresh).Contains("Family / Ohne Treffer [Typ-ID 1] — Kein exakter Familien-/Typ-Treffer")
                 || TaskDialog.Shown.Contains("Bericht konnte nicht gespeichert werden") || scratch.GetFiles().Length != 2)
                 throw new Exception("A new report must publish the actual skipped family and reason, without temporary files.");
 

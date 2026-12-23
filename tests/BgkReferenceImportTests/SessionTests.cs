@@ -8,6 +8,7 @@ internal static class SessionTests
     {
         var target = new Document(); target.Symbols.Add(new FamilySymbol());
         var reference = new Document(); reference.Symbols.Add(new FamilySymbol { Bgk = new Parameter { Value = "09-25" } });
+        target.PlaceTypes(); reference.PlaceTypes();
         var app = new UIApplication { ActiveUIDocument = new(target) };
         app.Application.Documents.AddRange([target, reference]);
         TaskDialog.Reset();
@@ -37,7 +38,8 @@ internal static class SessionTests
         target.CommitResult = TransactionStatus.Pending; target.IsModifiable = false; TaskDialog.Reset(); messages.Clear();
         session = new BgkReferenceImportSession(app, messages.Add, (_, _) => reference); externalEvent = ExternalEvent.Last!;
         ApiContext.Allowed = false; session.Queue(target); ApiContext.Allowed = true; externalEvent.Fire(app);
-        if (TaskDialog.Shown.Contains("BGK-Übernahme abgeschlossen")) throw new Exception("Pending callback showed early success");
+        if (session.LastResult == Result.Succeeded || TaskDialog.Shown.Contains("BGK-Übernahme abgeschlossen"))
+            throw new Exception("Pending callback must not report or return successful transfer before terminal readback.");
         ApiContext.Allowed = false; session.Close(); ApiContext.Allowed = true;
         int reportsBeforeRecovery = messages.Count;
         app.Idle();
@@ -84,5 +86,27 @@ internal static class SessionTests
         app.Idle();
         if (app.IdlingSubscribers != 0) throw new Exception("Direct reference session did not detach in API context");
         Console.WriteLine("PASS AVA BGK reference transfer: modeless choice, post-consent liveness, shared write, and API-context cleanup");
+
+        foreach (var terminal in new[] { TransactionStatus.Committed, TransactionStatus.RolledBack })
+        {
+            var outcomes = new List<BgkReferenceTransferReport>();
+            session = new BgkReferenceImportSession(app, messages.Add, ownExternalEvent: false, presentOutcome: outcomes.Add);
+            TaskDialog.Reset();
+            target.CommitResult = TransactionStatus.Pending;
+            reference.Symbols[0].Bgk!.Value = "new " + terminal;
+            if (session.RunInContext(app, target, out _, Choose) == Result.Succeeded || !session.IsBusy || outcomes.Count != 0)
+                throw new Exception("The editor must not receive a finished outcome while the transaction is Pending.");
+            target.LastTransaction!.Status = terminal;
+            target.IsModifiable = false;
+            app.Idle(); app.Idle();
+            bool committed = terminal == TransactionStatus.Committed;
+            if (session.IsBusy || !target.LastTransaction.Disposed || outcomes.Count != 1
+                || session.LastResult != (committed ? Result.Succeeded : Result.Failed)
+                || !outcomes[0].Text.Contains($"Übernommen und rückgelesen ({(committed ? 1 : 0)})")
+                || (!committed && !outcomes[0].Text.Contains("Geplant, aber nicht als übernommen bestätigt (1)")))
+                throw new Exception("Idling must publish exactly one truthful report after terminal commit readback or rollback.");
+            session.Close(inApiContext: true);
+        }
+        Console.WriteLine("PASS AVA BGK terminal outcomes reach the editor exactly once after pending commit/readback or rollback");
     }
 }

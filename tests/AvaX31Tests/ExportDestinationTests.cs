@@ -4,6 +4,141 @@ internal static class ExportDestinationTests
 {
     public static void Run(Action<string, Action> test)
     {
+        test("the shared export adapter protects configured settings even without caller paths", () => InDirectory(directory =>
+        {
+            const string variable = "BIMASSIST_AVA_PARAMETER_CHOICES";
+            var old = Environment.GetEnvironmentVariable(variable);
+            string path = Path.Combine(directory, "protected.txt");
+            try
+            {
+                Environment.SetEnvironmentVariable(variable, path);
+                ExpectRejected(() => AvaExportDestination.NewFile(path));
+                Equal(false, File.Exists(path));
+                File.WriteAllText(path, "settings bytes");
+                ExpectRejected(() => AvaExportDestination.Choose(path, [], _ => throw new Exception("Settings prompted")));
+                Equal("settings bytes", File.ReadAllText(path));
+
+                string changed = Path.Combine(directory, "new-settings.txt");
+                var choice = AvaExportDestination.NewFile(changed);
+                ExpectRejected(() => choice.SavePrepared(changed, output =>
+                {
+                    output.WriteByte(42);
+                    Environment.SetEnvironmentVariable(variable, changed);
+                }));
+                Equal(false, File.Exists(changed));
+            }
+            finally { Environment.SetEnvironmentVariable(variable, old); }
+        }));
+
+        if (Environment.GetEnvironmentVariable("BIMASSIST_AVA_TEST_NETWORK_DIR") is { Length: > 0 } networkRoot
+            && Environment.GetEnvironmentVariable("BIMASSIST_AVA_TEST_NETWORK_LOCAL_DIR") is { Length: > 0 } localRoot)
+        {
+            test("measured X31 and X82 create and explicitly replace on the supplied filesystem", () => InNetworkDirectory(networkRoot, localRoot, (remote, local) =>
+            {
+                var run = MeasuredRun();
+                var updated = run with { Records = [run.Records.Single() with { Result = 9m }] };
+                foreach (var (extension, save) in new (string, Action<string, AvaQuantityRun, AvaExportDestination?>)[]
+                {
+                    (".x31", AvaQuantityRunExport.SaveX31), (".x82", AvaQuantityRunExport.SaveX82)
+                })
+                {
+                    var path = Path.Combine(remote, "measured" + extension);
+                    var readBack = Path.Combine(local, "measured" + extension);
+                    save(path, run, null);
+                    var before = File.ReadAllBytes(readBack);
+                    Equal<AvaExportDestination?>(null, AvaExportDestination.Choose(path, [], _ => false));
+                    ExpectIo(() => save(path, updated, null));
+                    Equal(true, before.SequenceEqual(File.ReadAllBytes(readBack)));
+                    var stale = AvaExportDestination.Choose(path, [], _ => true)!;
+                    File.WriteAllText(readBack, "changed since consent");
+                    ExpectIo(() => save(path, updated, stale));
+                    Equal("changed since consent", File.ReadAllText(readBack));
+                    save(path, updated, AvaExportDestination.Choose(path, [], _ => true));
+                    var expected = extension == ".x31" ? AvaQuantityRunExport.SerializeX31(updated) : AvaQuantityRunExport.SerializeX82(updated);
+                    Equal(expected, File.ReadAllText(readBack));
+                }
+                Equal(2, Directory.GetFiles(local).Length);
+            }));
+
+            test("attempt report creates and explicitly replaces with protection across path aliases", () => InNetworkDirectory(networkRoot, localRoot, (remote, local) =>
+            {
+                string path = Path.Combine(remote, "report.txt"), readBack = Path.Combine(local, "report.txt");
+                var first = AvaQuantityAttemptReport.NotStarted(null, false, "first attempt");
+                var next = AvaQuantityAttemptReport.NotStarted(null, false, "next attempt");
+                Equal(true, first.Save(path, _ => throw new Exception("A new report prompted")));
+                var before = File.ReadAllBytes(readBack);
+                Equal(false, next.Save(path, _ => false));
+                Equal(true, before.SequenceEqual(File.ReadAllBytes(readBack)));
+                Equal(true, next.Save(path, selected => { Equal(path, selected); return true; }));
+                Equal(next.Text + Environment.NewLine, File.ReadAllText(readBack));
+                foreach (var (selectedRoot, protectedRoot) in new[] { (remote, local), (local, remote) })
+                foreach (var name in new[] { "report.txt", "absent-settings.json" })
+                    ExpectRejected(() => AvaExportDestination.Choose(Path.Combine(selectedRoot, name), [Path.Combine(protectedRoot, name)],
+                        _ => throw new Exception("A protected alias prompted")));
+                Equal(1, Directory.GetFiles(local).Length);
+            }));
+
+            test("Excel, catalog X82 and BGK XML use checked publication on the supplied filesystem", () => InNetworkDirectory(networkRoot, localRoot, (remote, local) =>
+            {
+                string workbookPath = Path.Combine(remote, "table.xlsx");
+                var table = new AvaQuantityTable([new("amount", "Quantity", 100)], [new object?[] { 5m }]);
+                AvaQuantityXlsxWriter.Save(workbookPath, table);
+                var workbookLocal = Path.Combine(local, "table.xlsx");
+                byte[] originalWorkbook = File.ReadAllBytes(workbookLocal);
+                Equal<AvaExportDestination?>(null, AvaExportDestination.Choose(workbookPath, [], _ => false));
+                Equal(true, originalWorkbook.SequenceEqual(File.ReadAllBytes(workbookLocal)));
+                AvaExportDestination.Choose(workbookPath, [], _ => true)!.SavePrepared(workbookPath, stream =>
+                    AvaQuantityXlsxWriter.WriteAndVerify(stream, table with { Rows = [new object?[] { 11m }] }));
+                using (var workbook = System.IO.Compression.ZipFile.OpenRead(workbookLocal))
+                using (var reader = new StreamReader(workbook.GetEntry("xl/worksheets/sheet1.xml")!.Open()))
+                    Equal(true, reader.ReadToEnd().Contains(">11<", StringComparison.Ordinal));
+
+                var template = TemplateJson.Deserialize(MeasuredRun().TemplateJson);
+                string catalogPath = Path.Combine(remote, "catalog.x82");
+                X82QuantityWriter.SaveCatalog(catalogPath, template, supplementsOnly: false);
+                var catalogLocal = Path.Combine(local, "catalog.x82");
+                byte[] originalCatalog = File.ReadAllBytes(catalogLocal);
+                ExpectIo(() => X82QuantityWriter.SaveCatalog(catalogPath, template, supplementsOnly: false));
+                Equal(true, originalCatalog.SequenceEqual(File.ReadAllBytes(catalogLocal)));
+
+                string bgkPath = Path.Combine(remote, "bgk.xml");
+                var bgk = new Catalog<BgkEntry>(new("source.xml", "xml", ""), [new("01", "Original", "", [])]);
+                BgkManagerCatalogWriter.Save(bgkPath, bgk);
+                string updatedXml = BgkManagerCatalogWriter.Serialize(bgk with { Entries = [new("01", "Updated", "", [])] });
+                Equal(false, BgkManagerCatalogWriter.ReplaceConfigured(bgkPath, updatedXml, [], () => { }, _ => false));
+                Equal(BgkManagerCatalogWriter.Serialize(bgk), File.ReadAllText(Path.Combine(local, "bgk.xml")));
+                Equal(true, BgkManagerCatalogWriter.ReplaceConfigured(bgkPath, updatedXml, [], () => { }, _ => true));
+                Equal(updatedXml, File.ReadAllText(Path.Combine(local, "bgk.xml")));
+                Equal(3, Directory.GetFiles(local).Length);
+            }));
+
+            test("a late arrival on the supplied filesystem survives rollback and the original stays at recovery", () => InNetworkDirectory(networkRoot, localRoot, (remote, local) =>
+            {
+                const string target = "target.txt", recovery = "recovery.bak";
+                var path = Path.Combine(remote, target);
+                File.WriteAllText(path, "original bytes");
+                using (var directory = AvaExportWindows.OpenDirectory(path))
+                using (var stage = directory.CreateStaging("stage.tmp"))
+                using (var original = directory.OpenTarget(target, forRename: true)!)
+                {
+                    try
+                    {
+                        AvaExportDestination.PublishReplacement(() => directory.MoveAndVerify(original, recovery), () =>
+                        {
+                            File.WriteAllText(Path.Combine(local, target), "late arrival");
+                            directory.MoveAndVerify(stage, target);
+                        }, () => directory.MoveAndVerify(original, target), Path.Combine(remote, recovery));
+                        throw new Exception("A collision was overwritten");
+                    }
+                    catch (IOException ex) when (ex.Message.Contains(Path.Combine(remote, recovery), StringComparison.Ordinal)) { }
+                    Equal(true, directory.TryDeleteStagingIfStillNamed(stage, "stage.tmp", target));
+                }
+                Equal("late arrival", File.ReadAllText(Path.Combine(local, target)));
+                Equal("original bytes", File.ReadAllText(Path.Combine(local, recovery)));
+                Equal(2, Directory.GetFiles(local).Length);
+            }));
+        }
+
         test("measured X31 replaces a prior export in a compressed NTFS folder without dropping compression", () => InDirectory(directory =>
         {
             SetCompression(directory, compressed: true);
@@ -460,7 +595,7 @@ internal static class ExportDestinationTests
             <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3"><GAEBInfo><Version>3.3</Version><VersDate>2021-05</VersDate><Date>2026-01-01</Date></GAEBInfo>
             <Award><DP>82</DP><BoQ ID="BoQ"><BoQInfo><Name>Test</Name><LblBoQ>Test</LblBoQ><Date>2026-01-01</Date><OutlCompl>AllTxt</OutlCompl>
             <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn><BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn></BoQInfo>
-            <BoQBody><BoQCtgy ID="Category" RNoPart="01"><BoQBody><Itemlist><Item ID="Position" RNoPart="0010"><QU>m2</QU></Item></Itemlist></BoQBody></BoQCtgy></BoQBody>
+            <BoQBody><BoQCtgy ID="Category" RNoPart="01"><LblTx><p><span>Category</span></p></LblTx><BoQBody><Itemlist><Item ID="Position" RNoPart="0010"><QU>m2</QU></Item></Itemlist></BoQBody></BoQCtgy></BoQBody>
             </BoQ></Award></GAEB>
             """;
         using var input = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(catalog));
@@ -504,6 +639,18 @@ internal static class ExportDestinationTests
         var directory = Path.Combine(Environment.GetEnvironmentVariable("TMPDIR")!, "export-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try { action(directory); } finally { Directory.Delete(directory, true); }
+    }
+    private static void InNetworkDirectory(string networkRoot, string localRoot, Action<string, string> action)
+    {
+        string name = "ava-export-test-" + Guid.NewGuid().ToString("N");
+        string remote = Path.Combine(networkRoot, name), local = Path.Combine(localRoot, name);
+        Directory.CreateDirectory(local);
+        try
+        {
+            Equal(true, Directory.Exists(remote));
+            action(remote, local);
+        }
+        finally { Directory.Delete(local, true); }
     }
     private static void Equal<T>(T expected, T actual) { if (!Equals(expected, actual)) throw new Exception($"Expected {expected}, got {actual}"); }
     private static void ExpectIo(Action action) { try { action(); } catch (IOException) { return; } throw new Exception("Expected IOException; destination was replaced"); }

@@ -330,11 +330,8 @@ internal static class Program
                 }
                 var editorTabs = (TabControl)main.FindName("EditorTabs");
                 var headers = editorTabs.Items.Cast<TabItem>().Select(item => item.Header?.ToString()).ToArray();
-                Check(headers.Any(h => h!.Contains("BGK-Katalog", StringComparison.Ordinal))
-                    && headers.Any(h => h!.Contains("LV-Katalog", StringComparison.Ordinal))
-                    && headers.Any(h => h!.Contains("Parameter-Katalog", StringComparison.Ordinal))
-                    && !headers.Any(h => h!.Contains("Quellkataloge", StringComparison.Ordinal)),
-                    "BGK, LV and parameter catalogs must have separate top-level tabs");
+                Check(headers.SequenceEqual(["BGK-Katalog", "LV-Katalog", "Zuordnungen", "Mengenermittlung"]),
+                    "Only the four unnumbered work tabs must remain");
                 var tree = (TreeView)main.FindName("MappingsTree"); var root = (TreeViewItem)tree.Items[0]; var type = (TreeViewItem)root.Items[0]; var row = (TreeViewItem)type.Items[0];
                 var mappingTab = editorTabs.Items.Cast<TabItem>().Single(item => item.Header!.ToString()!.Contains("Zuordnungen", StringComparison.Ordinal));
                 var mappingPanel = (DockPanel)mappingTab.Content;
@@ -468,8 +465,11 @@ internal static class Program
                     "BGK and LV catalogs lack independent expand-all / collapse-all controls");
                 Check(main.FindName("TemplateFilePath") is TextBlock pathLabel && pathLabel.Text.Contains(temp, StringComparison.OrdinalIgnoreCase),
                     "Current AVA template path is not shown below the toolbar");
-                editorTabs.SelectedIndex = Array.FindIndex(headers, h => h!.Contains("Parameter-Katalog", StringComparison.Ordinal)); Layout(main);
-                Check(main.FindName("ParameterCatalogGrid") is DataGrid, "Parameter catalog is not an independent tab with its own grid");
+                ((Button)main.FindName("ShowParameterCatalog")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var parameterWindow = main.OwnedWindows.Cast<Window>().Single(); Layout(parameterWindow);
+                Check(main.FindName("ParameterCatalogGrid") is DataGrid catalogGrid && Window.GetWindow(catalogGrid) == parameterWindow,
+                    "Parameter catalog must have its own window and grid");
+                parameterWindow.Close();
                 if (args.Length > 1)
                 {
                     row.IsExpanded = true;
@@ -532,7 +532,7 @@ internal static class Program
             new System.Windows.Interop.WindowInteropHelper(window).Owner = hostHandle;
             window.Show();
             var tabs = (TabControl)window.FindName("EditorTabs");
-            var tab = Tabs(window)[4]; tabs.SelectedItem = tab;
+            var tab = Tabs(window)[2]; tabs.SelectedItem = tab;
             var tree = Field<TreeView>(window, "mappings");
             FindMappingTreeItem(tree, "bgk:44").IsExpanded = true;
             FindMappingTreeItem(tree, "bgk:44/typ:110").IsExpanded = true;
@@ -616,7 +616,7 @@ internal static class Program
         {
             Check(window.OpenPath(path, import: true), "Could not open BGK lifecycle fixture");
             window.Show();
-            var tab = Tabs(window)[1]; tab.IsSelected = true;
+            var tab = Tabs(window)[0]; tab.IsSelected = true;
             var editor = Field<TemplateEditor>(window, "editor");
             var original = TemplateJson.Serialize(editor.Document);
             var draft = OpenDraft();
@@ -948,7 +948,7 @@ internal static class Program
             var duplicate = diagnostics.ItemsSource.Cast<Diagnostic>().Single(d => d.Code == "MULTIPLE_RULES");
             DoubleClick(duplicate);
             Check(opened?.Id == rule.Id, "Duplicate-rule warning opened an unrelated earlier rule of the same BGK/type");
-            ((TabControl)window.FindName("EditorTabs")).SelectedIndex = 6;
+            ((Button)window.FindName("ShowValidation")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             diagnostics.SelectedItem = diagnostics.ItemsSource.Cast<Diagnostic>().Single(d => d.Code == "MULTIPLE_RULES");
             Layout(window);
             var details = (TextBox)window.FindName("ValidationDetails");

@@ -8,8 +8,7 @@ public static class AvaFileDialogs
 {
     private static string Filter(string label, string extension) => $"{label} (*{extension})|*{extension}|Alle Dateien (*.*)|*.*";
 
-    public static OpenFileDialog OpenTemplate(bool import = false) => Open(
-        import ? "Portable Vorlage importieren" : "AVA-Vorlage öffnen", "AVA-Vorlage", ".json");
+    public static OpenFileDialog OpenTemplate() => Open("AVA-Vorlage öffnen", "AVA-Vorlage", ".json");
 
     public static OpenFileDialog OpenX31() => Open("X31-Mengenermittlung öffnen", "GAEB DA31/3.3", ".x31");
 

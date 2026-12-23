@@ -493,13 +493,10 @@ internal static class Program
                 Check(w.ResizeMode == System.Windows.ResizeMode.CanResize && w.MinWidth >= 800, "window layout");
                 w.Measure(new System.Windows.Size(1180, 800)); w.Arrange(new System.Windows.Rect(0, 0, 1180, 800)); w.UpdateLayout();
                 var tabs = (System.Windows.Controls.TabControl)w.FindName("EditorTabs");
-                Check(tabs.Items.Count == 8, "profile, three catalog, mapping, checklist, diagnostic and quantity tabs");
                 var headers = tabs.Items.Cast<System.Windows.Controls.TabItem>().Select(item => item.Header?.ToString()).ToArray();
-                Check(headers[^1] == "8 Mengenermittlung", "quantity takeoff must be the final editor tab");
-                Check(headers.Any(header => header!.Contains("BGK-Katalog", StringComparison.Ordinal))
-                    && headers.Any(header => header!.Contains("LV-Katalog", StringComparison.Ordinal))
-                    && headers.Any(header => header!.Contains("Parameter-Katalog", StringComparison.Ordinal)),
-                    "catalog types must be separate top-level tabs");
+                Check(headers.SequenceEqual(["BGK-Katalog", "LV-Katalog", "Zuordnungen", "Mengenermittlung"]), "four unnumbered work tabs");
+                Check(new[] { "ShowValidation", "ShowProfile", "ShowParameterCatalog", "ShowChecklist" }
+                    .All(name => w.FindName(name) is System.Windows.Controls.Button), "auxiliary areas must be accessible by buttons");
                 Check(w.FindName("ProfileName") is System.Windows.Controls.TextBox, "name editor missing");
                 w.Close();
             });
@@ -729,7 +726,7 @@ internal static class Program
             TemplateJson.Save(path, template);
             Check(window.OpenPath(path, import: true), "Cannot open BGK hierarchy fixture");
             var tabs = (System.Windows.Controls.TabControl)window.FindName("EditorTabs");
-            tabs.SelectedIndex = 1;
+            tabs.SelectedIndex = 0;
             window.Show();
             var tree = PrivateField<System.Windows.Controls.TreeView>(window, "bgkCatalogTree");
             var expand = PrivateField<System.Windows.Controls.Button>(window, "bgkExpandAll");
@@ -804,7 +801,7 @@ internal static class Program
         {
             Check(window.OpenPath(path, import: true), "Cannot open BGK action fixture");
             var tabs = (System.Windows.Controls.TabControl)window.FindName("EditorTabs");
-            tabs.SelectedIndex = 1;
+            tabs.SelectedIndex = 0;
             window.Show();
             var tree = PrivateField<System.Windows.Controls.TreeView>(window, "bgkCatalogTree");
             var editor = PrivateField<TemplateEditor>(window, "editor");

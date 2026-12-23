@@ -422,18 +422,23 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                 if (recalculate)
                 {
                     if (RunWindow is not { } targetPane) return;
+                    bool IsCurrent() => ReferenceEquals(RunWindow, targetPane) && !AvaTemplateWindowHost.IsShuttingDown;
+                    void PresentComputed(IReadOnlySet<long> ids)
+                    {
+                        if (IsCurrent()) targetPane.SetComputedElementIds(ids);
+                    }
                     void Present(AvaQuantityRun updated)
                     {
+                        if (!IsCurrent()) return;
                         UpdateRun(updated);
-                        RunWindow?.SetRun(updated);
+                        targetPane.SetRun(updated);
                     }
                     AvaQuantityAttemptReport report;
                     if (incremental)
-                        AvaQuantityTakeoffCommand.Update(app, Present, out _, out report, template, targetPane.ComputedElementIds,
-                            () => ReferenceEquals(RunWindow, targetPane) && !AvaTemplateWindowHost.IsShuttingDown);
+                        AvaQuantityTakeoffCommand.Update(app, Present, out _, out report, template, PresentComputed, IsCurrent);
                     else
-                        AvaQuantityTakeoffCommand.Recalculate(app, visibleOnly, Present, out _, out report, template, targetPane.ComputedElementIds);
-                    RunWindow?.SetAttemptReport(report.Summary, report.Text, report.Save);
+                        AvaQuantityTakeoffCommand.Recalculate(app, visibleOnly, Present, out _, out report, template, PresentComputed, IsCurrent);
+                    if (IsCurrent()) targetPane.SetAttemptReport(report.Summary, report.Text, report.Save);
                     return;
                 }
                 if (exportX31)

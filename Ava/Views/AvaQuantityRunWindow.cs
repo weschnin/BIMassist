@@ -18,6 +18,7 @@ namespace BIMassist.Ava.Views;
 
 internal sealed class AvaQuantityRunWindow : UserControl
 {
+    internal event Action<AvaQuantityRecord>? EditPositionRequested;
     private static TextBlock ThemedText(TextBlock text, string brush)
     {
         text.SetResourceReference(TextBlock.ForegroundProperty, brush);
@@ -38,7 +39,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private readonly Action postX82;
     private readonly Action<GroupingParameterOption?> postGrouping;
     private readonly Action<bool> postRecalculate;
-    private readonly bool hasX31Viewer, hasX82Viewer;
+
     private readonly Action<IReadOnlyList<string>, bool, bool>? postSetComputed;
     private readonly TextBlock status;
     private readonly Button missingSelectionDetails;
@@ -97,8 +98,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         BIMassist.UI.Services.ThemeService.Apply(this);
         Resources[typeof(Button)] = FindResource("OutlineButton");
         this.actionsEnabled = actionsEnabled;
-        hasX31Viewer = openX31Viewer != null;
-        hasX82Viewer = openX82Viewer != null;
+
         this.postSettings = postSettings;
         this.postSetComputed = selectionActionsEnabled ? postSetComputed : null;
         if (initiallyComputedElementIds != null) computedElementIds = initiallyComputedElementIds.ToHashSet();
@@ -116,7 +116,6 @@ internal sealed class AvaQuantityRunWindow : UserControl
         VerticalContentAlignment = VerticalAlignment.Stretch;
 
         var layout = new Grid { Margin = new Thickness(12) };
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -198,7 +197,14 @@ internal sealed class AvaQuantityRunWindow : UserControl
         markSelectionButton.ToolTip = "Markiert alle zur Revit-Auswahl passenden Zeilen, sortiert die Revit-ElementID numerisch aufsteigend und springt zur ersten passenden Zeile in der Tabelle. "
             + "Bei Bedarf werden Tabellenfilter zurückgesetzt. Die Revit-Auswahl und -Ansicht bleiben unverändert.";
         var x31Button = x31ActionButton = ActionMenuButton("X31 Menge",
-            ("Menge exportieren", this.postX31), ("X31 betrachten", openX31Viewer));
+            ("Menge exportieren", this.postX31), ("X31 betrachten", openX31Viewer),
+            ("Excel exportieren", postExcel == null ? null : () =>
+            {
+                var table = CaptureTable();
+                if (table.Columns.Count == 0) { ShowStatus("Keine sichtbaren Spalten für den Excel-Export. Spaltenauswahl per Rechtsklick in die Tabelle öffnen."); return; }
+                if (table.Rows.Count == 0) { ShowStatus("Keine Datensätze für den Excel-Export vorhanden."); return; }
+                postExcel(table);
+            }));
         x31Button.ToolTip = "Die X31-Bemerkung enthält die unveränderte Revit-ElementID (maximal neun Ziffern).";
         var x82Button = x82ActionButton = ActionMenuButton("X82 LV",
             ("LV exportieren", this.postX82), ("X82 betrachten", openX82Viewer));
@@ -208,10 +214,6 @@ internal sealed class AvaQuantityRunWindow : UserControl
             ("Fehlende Elemente selektieren", postMissing == null ? null : () => postMissing(false)));
         missingButton.ToolTip = missingExplanation;
 
-        var markComputedButton = Button("Alle Datensätze als geprüft markieren", () => ApplyComputed(rows, true, fromCheckbox: false));
-        var unmarkComputedButton = Button("Alle Datensätze als geprüft demarkieren", () => ApplyComputed(rows, false, fromCheckbox: false));
-        markComputedButton.ToolTip = unmarkComputedButton.ToolTip =
-            "Gilt für alle ElementIDs des aktuellen Mengenermittlungslaufs, auch für ausgefilterte Zeilen.";
         var uncomputedButton = ActionMenuButton("Nicht geprüfte Elemente",
             ("Nicht geprüfte Elemente isolieren", postUncomputedIsolation == null ? null : () => postUncomputedIsolation(true)),
             ("Nicht geprüfte Elemente selektieren", postUncomputedIsolation == null ? null : () => postUncomputedIsolation(false)));
@@ -224,20 +226,9 @@ internal sealed class AvaQuantityRunWindow : UserControl
         toolbar.Children.Add(missingButton);
         toolbar.Children.Add(uncomputedButton);
 
-        var files = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-        files.Children.Add(markComputedButton);
-        files.Children.Add(unmarkComputedButton);
-        files.Children.Add(ToolbarDivider());
-        files.Children.Add(x31Button);
-        files.Children.Add(x82Button);
-        var excelButton = Button("Excel exportieren", () =>
-        {
-            var table = CaptureTable();
-            if (table.Columns.Count == 0) { ShowStatus("Keine sichtbaren Spalten für den Excel-Export. Spaltenauswahl per Rechtsklick in die Tabelle öffnen."); return; }
-            if (table.Rows.Count == 0) { ShowStatus("Keine Datensätze für den Excel-Export vorhanden."); return; }
-            postExcel?.Invoke(table);
-        });
-        files.Children.Add(excelButton);
+        toolbar.Children.Add(ToolbarDivider());
+        toolbar.Children.Add(x31Button);
+        toolbar.Children.Add(x82Button);
         if (!actionsEnabled)
         {
             recalculateButton.IsEnabled = false;
@@ -249,17 +240,13 @@ internal sealed class AvaQuantityRunWindow : UserControl
         runActions[selectionButton] = selectionActionsEnabled;
         runActions[markSelectionButton] = selectionActionsEnabled && postReadSelection != null;
         runActions[missingButton] = selectionActionsEnabled && postMissing != null;
-        runActions[markComputedButton] = runActions[unmarkComputedButton] = this.postSetComputed != null;
         runActions[uncomputedButton] = selectionActionsEnabled && postUncomputedIsolation != null;
         runActions[(MenuItem)x31Button.ContextMenu!.Items[0]] = actionsEnabled || x31ExportEnabled;
         runActions[(MenuItem)x82Button.ContextMenu!.Items[0]] = actionsEnabled || x82ExportEnabled;
-        runActions[excelButton] = postExcel != null;
+        runActions[(MenuItem)x31Button.ContextMenu!.Items[2]] = postExcel != null;
         Grid.SetRow(toolbar, 1);
         layout.Children.Add(toolbar);
-        files.Children.Add(ToolbarDivider());
 
-        Grid.SetRow(files, 2);
-        layout.Children.Add(files);
 
         grid = new QuantityGrid
         {
@@ -289,7 +276,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         AddColumn("EP", nameof(RunRow.UnitPrice), 90);
         AddColumn("GP", nameof(RunRow.LinePrice), 90);
         grid.Columns.Add(new ComputedColumn(SnapshotComputedTargets,
-            (targets, computed) => ApplyComputed(targets, computed, fromCheckbox: true), this.postSetComputed != null)
+            ApplyComputed, this.postSetComputed != null)
         {
             Header = "geprüft", SortMemberPath = nameof(RunRow.IsComputed),
             Binding = new Binding(nameof(RunRow.IsComputed)) { Mode = BindingMode.OneWay },
@@ -341,7 +328,8 @@ internal sealed class AvaQuantityRunWindow : UserControl
         rowsView.Filter = item => item is RunRow row && columnFilters.All(filter => filter.Value.Contains(FilterValue(row, filter.Key)));
         grid.ItemsSource = rowsView;
         grid.Sorting += SortColumn;
-        Grid.SetRow(grid, 3);
+        grid.PreviewMouseDown += EditQuantityRow;
+        Grid.SetRow(grid, 2);
         layout.Children.Add(grid);
 
         status = new TextBlock { Name = "QuantityStatus", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
@@ -382,7 +370,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         statusLine.Children.Add(missingSelectionDetails);
         statusLine.Children.Add(status);
         footer.Children.Add(statusLine);
-        Grid.SetRow(footer, 4);
+        Grid.SetRow(footer, 3);
         layout.Children.Add(footer);
         Content = layout;
         SetRun(run);
@@ -408,6 +396,23 @@ internal sealed class AvaQuantityRunWindow : UserControl
         visibleOnly.Checked += (_, _) => SettingsChanged();
         visibleOnly.Unchecked += (_, _) => SettingsChanged();
         suppressSettings = false;
+    }
+
+    private void EditQuantityRow(object sender, MouseButtonEventArgs e)
+    {
+        if (presentationClosed || !grid.IsEnabled || e.ChangedButton != MouseButton.Left || e.ClickCount != 2
+            || Keyboard.Modifiers != ModifierKeys.None || EditPositionRequested is not { } edit) return;
+        for (var hit = e.OriginalSource as DependencyObject; hit is Visual && hit != grid; hit = VisualTreeHelper.GetParent(hit))
+        {
+            if (hit is ButtonBase or DataGridColumnHeader) return;
+            if (hit is not DataGridCell cell) continue;
+            if (cell.Column is not ComputedColumn && cell.DataContext is RunRow row)
+            {
+                e.Handled = true;
+                edit(row.Record);
+            }
+            return;
+        }
     }
 
     // Flush a pending reorder without pumping the dispatcher. A tab switch can unload
@@ -523,10 +528,9 @@ internal sealed class AvaQuantityRunWindow : UserControl
             UpdateFilterMarkers();
             foreach (var (action, supported) in runActions)
                 action.IsEnabled = run != null && supported;
-            if (x31ActionButton?.ContextMenu?.Items[0] is MenuItem x31Export)
-                x31ActionButton.IsEnabled = hasX31Viewer || run != null && runActions[x31Export];
-            if (x82ActionButton?.ContextMenu?.Items[0] is MenuItem x82Export)
-                x82ActionButton.IsEnabled = hasX82Viewer || run != null && runActions[x82Export];
+            foreach (var exportButton in new[] { x31ActionButton, x82ActionButton })
+                if (exportButton?.ContextMenu is { } menu)
+                    exportButton.IsEnabled = menu.Items.OfType<MenuItem>().Any(item => item.IsEnabled);
             currentTemplate = null;
             financialWarning.Text = "";
             rows.Clear();
@@ -1092,14 +1096,14 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private RunRow[] SnapshotComputedTargets(RunRow clicked) => grid.SelectedItems.Contains(clicked)
         ? grid.SelectedItems.OfType<RunRow>().ToArray() : [clicked];
 
-    private void ApplyComputed(IEnumerable<RunRow> targets, bool computed, bool fromCheckbox)
+    private void ApplyComputed(IEnumerable<RunRow> targets, bool computed)
     {
         if (presentationClosed || CurrentRun == null || postSetComputed == null) return;
         var ids = targets.Select(row => (Id: row.RevitElementIdNumber, Text: row.RevitElementId))
             .Where(item => item.Id.HasValue && item.Id.Value > 0 && IsCanonicalPositiveElementId(item.Text))
             .DistinctBy(item => item.Id).Select(item => item.Text).ToArray();
         if (ids.Length == 0) { ShowStatus("Die Datensätze enthalten keine gültigen Revit-ElementIDs."); return; }
-        postSetComputed(ids, computed, fromCheckbox);
+        postSetComputed(ids, computed, true);
     }
 
     private static bool IsCanonicalPositiveElementId(string text) =>
@@ -1276,6 +1280,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
 
     private sealed class RunRow(AvaQuantityRecord record, decimal? unitPrice, bool isComputed) : INotifyPropertyChanged
     {
+        internal AvaQuantityRecord Record => record;
         private GroupingChoice? selectedGrouping;
         private bool computed = isComputed;
         private readonly decimal? linePrice = GetLinePrice(record.Result, unitPrice);

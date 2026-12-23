@@ -259,6 +259,23 @@ namespace BIMassist.Ava.Revit
         }
         public static void Reset() { LastRun = null; savedDocument = null; SaveCount = 0; OnLoad = null; }
     }
+
+    internal static class AvaComputedElementStorage
+    {
+        public static HashSet<long> Stored { get; set; } = [];
+        public static int SaveCount { get; set; }
+        public static bool RejectSave { get; set; }
+        public static IReadOnlySet<long> Load(Autodesk.Revit.DB.Document document) => Stored.ToHashSet();
+        public static void Save(Autodesk.Revit.DB.Document document, IEnumerable<long> ids)
+        {
+            if (!document.IsModifiable) throw new InvalidOperationException("Marker write outside a transaction");
+            var before = Stored;
+            Autodesk.Revit.DB.Transaction.Current!.OnRollback(() => Stored = before);
+            Stored = ids.ToHashSet();
+            SaveCount++;
+            if (RejectSave) throw new InvalidOperationException("Marker write failed");
+        }
+    }
 }
 namespace Microsoft.Win32
 {

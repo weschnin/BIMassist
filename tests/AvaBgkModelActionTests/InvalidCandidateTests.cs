@@ -24,6 +24,9 @@ internal static class InvalidCandidateTests
         Add(3, null, null); Add(4, "unbekannt", "001"); Add(5, "101", "099");
         Add(6, "101 Gruppe veraltet", "001"); Add(7, "101", "001 "); Add(8, null, null, visible: false);
         Add(11, "[BIMassist-AVA:Exclude:1]invalid beforehand", "099");
+        document.IsModifiable = true;
+        AvaQuantityExclusionStorage.Set(document.GetElement(new ElementId(11))!, true);
+        document.IsModifiable = false;
         var camera = new Element { Id = new(9), Category = new() { CanAddSubcategory = false } };
         camera.VisibleInViews.Add(100); document.Elements.Add(camera);
         var hidden = new FamilyInstance { Id = new(10) }; hidden.VisibleInViews.Add(100); hidden.HiddenInViews.Add(100); document.Elements.Add(hidden);

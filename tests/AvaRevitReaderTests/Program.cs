@@ -10,6 +10,13 @@ var manualUnits = RevitUnitCatalog.GetManualUnitChoices();
 Check(manualUnits.Contains("m") && manualUnits.Contains("Feet"), "manual units must include common symbols and Revit's complete runtime unit catalog");
 var document = new Document(); var instance = new FamilyInstance { Id = new(100), TypeId = new(200) }; var symbol = new FamilySymbol { Id = new(200) };
 document.Elements.AddRange([instance, symbol]);
+instance.Parameters.Add(new("Rohdichte", SpecTypeId.MassDensity, 2500d, StorageType.Double));
+var density = new ParameterSource { Kind = ParameterKind.ByName, Name = "Rohdichte", Spec = "MASS_DENSITY", Scope = ParameterScope.Instance };
+Check(RevitQuantityReader.Read(document, instance, density, "kg/m³").Number == 2500m
+    && RevitQuantityReader.Read(document, instance, density, "t/m3").Number == 2.5m
+    && RevitQuantityReader.Read(document, instance, density, "t/m³").Number == 2.5m,
+    "Mass density must be read in both supported units, independent of cubic-metre spelling");
+Reject(() => RevitQuantityReader.Read(document, instance, density, "t"), "Mass density must not be read as mass");
 var id = Guid.NewGuid();
 // A missing source must reveal evidence, without borrowing the opposite scope's value.
 var dnGuid = Guid.Parse("83af7484-32f1-4f7d-9b79-eab347958b56");

@@ -83,8 +83,9 @@ internal static class Program
                 try
                 {
                     window.Measure(new Size(1200, 820)); window.Arrange(new Rect(0, 0, 1200, 820)); window.UpdateLayout();
-                    Require(window.FindName("EditorTabs") is System.Windows.Controls.TabControl { Items.Count: 8 } tabs
-                        && tabs.Items[7] is System.Windows.Controls.TabItem { Header: "8 Mengenermittlung" },
+                    Require(window.FindName("EditorTabs") is System.Windows.Controls.TabControl tabs
+                        && tabs.Items.Cast<System.Windows.Controls.TabItem>().Select(tab => tab.Header).SequenceEqual(
+                            new[] { "BGK-Katalog", "LV-Katalog", "Zuordnungen", "Mengenermittlung" }),
                         "WPF editor did not initialize with the embedded quantity tab");
                     // The production position dialog is intentionally internal; test the real
                     // artifact without widening its API merely for the external smoke harness.

@@ -14,6 +14,7 @@ internal static class CatalogInteractionSpecs
 {
     internal static void Run()
     {
+        QuantityRowOpensExactPositionEditor();
         ThemeSelectorIsAtTopRight();
         NewBgkIsCommittedAndRevealedThroughActiveFilter();
         CatalogRowsUseCompactLeftPaddingAndKeepExpanders();
@@ -34,6 +35,61 @@ internal static class CatalogInteractionSpecs
         RefreshKeepsInactiveCatalogViewport();
         RepeatedBgkEditReturnsKeyboardAndViewport();
         ChangedRowHeightKeepsSelectedRowVisible();
+    }
+
+    private static void QuantityRowOpensExactPositionEditor()
+    {
+        var fixture = Fixture();
+        fixture.LvCatalog.Entries.Add(new("same-lv", "b", ["01"], "01", "Gleicher Kurztext", "", "St"));
+        MappingRule Rule(decimal value) => new() { BgkKey = "03", TypeNumber = "110", Positions =
+            [new() { LvItemId = "same-lv", Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = value, Unit = "St" } }] };
+        var other = Rule(1);
+        var target = Rule(2);
+        fixture.Mappings.AddRange([other, target]);
+        AvaQuantityRecord Row(MappingRule rule, int n) => new(Guid.NewGuid(), AvaQuantityRunCodec.CreateBimassistId(n),
+            "same-lv", "01", "Gleicher Kurztext", "St", "42", "", "", "", "", "", "", 1)
+            { MatchedRuleId = rule.Id, MatchedPositionId = rule.Positions[0].Id };
+        var run = new AvaQuantityRun(1, Guid.NewGuid(), DateTimeOffset.UtcNow, "Probe", "", "", TemplateJson.Serialize(fixture),
+            [Row(other, 1), Row(target, 2), Row(target, 3) with { MatchedPositionId = other.Positions[0].Id },
+                Row(target, 4) with { MatchedRuleId = null, MatchedPositionId = null }]);
+        var pane = new AvaQuantityRunWindow(run, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { });
+        var w = Window(fixture);
+        try
+        {
+            w.SetQuantityContent(pane);
+            w.Show(); w.ShowQuantityTab(); Pump(w);
+            var grid = Visual<DataGrid>(pane).Single();
+            grid.SelectedIndex = 0;
+            var column = grid.Columns.Single(c => Equals(c.Header, "OZ"));
+            UIElement Cell(int index) => column.GetCellContent(grid.Items[index]);
+            void MouseDown(UIElement source, int count)
+            {
+                var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent };
+                typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(args, count);
+                source.RaiseEvent(args);
+                Pump(w);
+            }
+            MouseDown(Visual<DataGridColumnHeader>(grid).First(h => Equals(h.Content, "OZ")), 2);
+            MouseDown(grid, 2);
+            MouseDown(Cell(1), 1);
+            MouseDown(Cell(1), 3);
+            MouseDown(Cell(2), 2);
+            MouseDown(Cell(3), 2);
+            Check(w.OwnedWindows.Count == 0, "Headers, background, other click counts and unresolvable provenance must never open an editor.");
+            MouseDown(Cell(1), 2);
+            var positionEditor = w.OwnedWindows.OfType<PositionEditorWindow>().SingleOrDefault();
+            Check(positionEditor != null, "Double-clicking the realized quantity row must open the existing position editor.");
+            var draft = Field<MappingPosition>(positionEditor!, "draft");
+            Check(draft.Id == target.Positions[0].Id && draft.Quantity?.ConstantValue == 2,
+                "A matching LV ID, text, OZ and Revit ID must not take precedence over the clicked rule and position IDs.");
+            MouseDown(Cell(0), 2);
+            Check(w.OwnedWindows.OfType<PositionEditorWindow>().Single() == positionEditor, "Only one position editor may be pending.");
+            positionEditor!.Close(); Pump(w);
+            Check(Field<TemplateEditor>(w, "editor").Document.Mappings[0].Positions[0].Quantity?.ConstantValue == 1,
+                "Cancelling the row editor must not change its sibling mapping.");
+            Console.WriteLine("PASS: realized quantity cell opens the exact existing mapping position, rejects false targets and opens only one editor.");
+        }
+        finally { pane.ClosePresentation(); w.Close(); }
     }
 
     private static void ThemeSelectorIsAtTopRight()
@@ -69,7 +125,7 @@ internal static class CatalogInteractionSpecs
         var w = Window(t);
         try
         {
-            w.Show(); Tabs(w).SelectedIndex = 1; Pump(w);
+            w.Show(); Tabs(w).SelectedIndex = 0; Pump(w);
             Field<TextBox>(w, "bgkCatalogSearch").Text = "not present";
             Click(w, "BGK hinzufügen…");
             var child = w.OwnedWindows.OfType<BgkEntryEditorWindow>().Single();
@@ -98,7 +154,7 @@ internal static class CatalogInteractionSpecs
         {
             w.Show();
             w.Width = 1400; // A capped, stretched header would center in the spare width.
-            foreach (var (index, treeName) in new[] { (1, "bgkCatalogTree"), (2, "lvCatalogTree"), (4, "mappings") })
+            foreach (var (index, treeName) in new[] { (0, "bgkCatalogTree"), (1, "lvCatalogTree"), (2, "mappings") })
             {
                 Tabs(w).SelectedIndex = index; Pump(w);
                 var pane = (FrameworkElement)Tabs(w).SelectedContent;
@@ -106,7 +162,7 @@ internal static class CatalogInteractionSpecs
                 var root = tree.Items.OfType<TreeViewItem>().First();
                 double Left(TreeViewItem row) => ((FrameworkElement)row.Header).TranslatePoint(new Point(), pane).X;
                 double rootLeft = Left(root);
-                Check(rootLeft is >= 19 and <= 27, $"{treeName}: root label is not at compact left padding ({rootLeft} DIP).");
+                Check(rootLeft is >= 57 and <= 65, $"{treeName}: expected approximately 1 cm more left inset ({rootLeft} DIP).");
                 var expander = (ToggleButton)root.Template.FindName("Expander", root);
                 Check(expander.IsVisible && expander.ActualWidth >= 16, $"{treeName}: root lost its expander.");
                 expander.IsChecked = false; Pump(w);
@@ -115,6 +171,9 @@ internal static class CatalogInteractionSpecs
                 var child = root.Items.OfType<TreeViewItem>().First();
                 Check(root.IsExpanded && Left(child) - rootLeft is >= 18 and <= 22,
                     $"{treeName}: expander did not reveal the child at one indentation level.");
+                if (treeName is "bgkCatalogTree" or "mappings")
+                    Check(((TextBlock)root.Header).FontWeight == FontWeights.SemiBold && ((TextBlock)child.Header).FontWeight == FontWeights.SemiBold,
+                        "BGK and type labels must have the same emphasis in the catalog and mappings.");
             }
         }
         finally { w.Close(); }
@@ -132,12 +191,12 @@ internal static class CatalogInteractionSpecs
         var w = Window(fixture);
         try
         {
-            w.Show(); Tabs(w).SelectedIndex = 4; Pump(w);
+            w.Show(); Tabs(w).SelectedIndex = 2; Pump(w);
             var mappings = (TreeView)w.FindName("MappingsTree");
             var search = (TextBox)w.FindName("MappingSearch");
             search.Text = "Unrelated type"; Pump(w);
             Find(mappings, "bgk:98/typ:110").IsSelected = true;
-            Tabs(w).SelectedIndex = 1; Pump(w);
+            Tabs(w).SelectedIndex = 0; Pump(w);
             var catalog = Field<TreeView>(w, "bgkCatalogTree");
             Find(catalog, "bgk:98").IsExpanded = true;
             Find(catalog, "bgk:98-01").IsExpanded = true; Pump(w);
@@ -146,7 +205,7 @@ internal static class CatalogInteractionSpecs
             Check(action.IsEnabled, "Exact type must enable the catalog assignment action.");
             action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump(w);
             var target = mappings.SelectedItem as TreeViewItem;
-            Check(Tabs(w).SelectedIndex == 4 && search.Text == ""
+            Check(Tabs(w).SelectedIndex == 2 && search.Text == ""
                 && target is { IsExpanded: true, Tag: MappingTreeNode { Kind: "Typ", BgkKey: "98-01", TypeNumber: "110" } }
                 && target.Items.OfType<TreeViewItem>().Select(row => ((MappingTreeNode)row.Tag).Rule!.Id)
                     .SequenceEqual(fixture.Mappings.Select(rule => rule.Id))
@@ -165,11 +224,11 @@ internal static class CatalogInteractionSpecs
         var w = Window(fixture);
         try
         {
-            w.Show(); Tabs(w).SelectedIndex = 4; Pump(w);
+            w.Show(); Tabs(w).SelectedIndex = 2; Pump(w);
             var mappings = (TreeView)w.FindName("MappingsTree");
             var search = (TextBox)w.FindName("MappingSearch");
             search.Text = "not present";
-            Tabs(w).SelectedIndex = 1; Pump(w);
+            Tabs(w).SelectedIndex = 0; Pump(w);
             var catalog = Field<TreeView>(w, "bgkCatalogTree");
             Find(catalog, "bgk:03").IsSelected = true;
             var action = (Button)w.FindName("BgkCatalogMappingButton");
@@ -179,7 +238,7 @@ internal static class CatalogInteractionSpecs
             var typeChoice = Visual<ComboBox>(child).Single();
             Check(typeChoice.SelectedItem == null && typeChoice.Items.Count == 2,
                 "New assignment must offer only the selected BGK's own types and not guess one.");
-            Check(Tabs(w).SelectedIndex == 4 && search.Text == ""
+            Check(Tabs(w).SelectedIndex == 2 && search.Text == ""
                 && mappings.SelectedItem is TreeViewItem { Tag: MappingTreeNode { Kind: "BGK", BgkKey: "03", TypeNumber: null } },
                 "BGK-only catalog action must reveal the exact BGK before editing.");
             typeChoice.SelectedIndex = 1;
@@ -208,7 +267,7 @@ internal static class CatalogInteractionSpecs
         var w = Window(Fixture());
         try
         {
-            w.Show(); Tabs(w).SelectedIndex = 2; Pump(w);
+            w.Show(); Tabs(w).SelectedIndex = 1; Pump(w);
             foreach (var (name, label) in new[]
             {
                 ("LvTitleAdd", "Titel hinzufügen…"), ("LvSupplementAdd", "Position hinzufügen…"),
@@ -261,10 +320,13 @@ internal static class CatalogInteractionSpecs
         {
             w.Show(); Pump(w);
             var buttons = Visual<Button>(w).ToArray();
-            Check(buttons.Any(b => Equals(b.Content, "AVA-Vorlage importieren…"))
-                && buttons.Any(b => Equals(b.Content, "AVA-Vorlage exportieren…"))
-                && !buttons.Any(b => b.Content?.ToString()?.StartsWith("JSON ") == true),
-                "Portable template controls must use AVA labels rather than the internal JSON format.");
+            var captions = buttons.Select(b => b.Content?.ToString()).ToArray();
+            Check(new[] { "Öffnen…", "Speichern", "Speichern unter…" }.All(captions.Contains)
+                && !captions.Any(caption => caption is "AVA-Vorlage importieren…" or "AVA-Vorlage exportieren…"),
+                "Only ordinary open and save actions must be offered for template files.");
+            Check(Tabs(w).Items.Cast<TabItem>().Select(tab => tab.Header).SequenceEqual(
+                new[] { "BGK-Katalog", "LV-Katalog", "Zuordnungen", "Mengenermittlung" }),
+                "Only the four unnumbered work tabs must remain.");
             var outlineStyle = w.FindResource("OutlineButton");
             var dangerStyle = w.FindResource("DangerButton");
             var accent = w.FindResource("Brush.Accent");
@@ -279,6 +341,7 @@ internal static class CatalogInteractionSpecs
                     var caption = (string)button.Content;
                     bool destructive = remainingDangerActions.Remove(caption);
                     var expectedBorder = destructive ? error
+                        : button.Name == "ShowValidation" && !Equals(button.Content, "Validierung") ? w.FindResource("Brush.Warning")
                         : button.IsEnabled ? accent : w.FindResource("Brush.Border");
                     Check(ReferenceEquals(button.Style, destructive ? dangerStyle : outlineStyle)
                         && Equals(button.BorderBrush, expectedBorder),
@@ -289,6 +352,20 @@ internal static class CatalogInteractionSpecs
                 }
             }
             Check(remainingDangerActions.Count == 0, "Destructive actions missing: " + string.Join(", ", remainingDangerActions));
+            foreach (var (name, title) in new[] { ("ShowValidation", "Validierung"), ("ShowProfile", "Profil / Prüfumfang"),
+                ("ShowParameterCatalog", "Parameter-Katalog"), ("ShowChecklist", "Abgeleitete Prüfliste") })
+            {
+                var button = (Button)w.FindName(name);
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var owned = w.OwnedWindows.Cast<Window>().Single();
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(w.OwnedWindows.Cast<Window>().Single() == owned && owned.IsVisible && owned.Title == title,
+                    "Each auxiliary area must open exactly one modeless owned window.");
+                owned.Close();
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(w.OwnedWindows.Cast<Window>().Single() != owned, "A closed auxiliary area must reopen with its content.");
+                w.OwnedWindows.Cast<Window>().Single().Close();
+            }
         }
         finally { w.Close(); }
     }
@@ -316,8 +393,14 @@ internal static class CatalogInteractionSpecs
         try
         {
             w.Width = w.MinWidth; w.Height = w.MinHeight;
-            w.Show(); Tabs(w).SelectedIndex = 6; Pump(w);
-            var grid = Visual<DataGrid>(w).Single();
+            w.Show(); Pump(w);
+            var validationButton = (Button)w.FindName("ShowValidation");
+            Check(Equals(validationButton.Content, "Validierung (2)") && Equals(validationButton.BorderBrush, w.FindResource("Brush.Warning")),
+                "Diagnostic counts and the amber border must be visible before opening the window.");
+            validationButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var validation = w.OwnedWindows.Cast<Window>().Single();
+            validation.Width = validation.MinWidth; validation.Height = w.MinHeight; Pump(validation);
+            var grid = Visual<DataGrid>(validation).Single();
             var details = (TextBox)w.FindName("ValidationDetails");
             var editor = Field<TemplateEditor>(w, "editor");
             string before = TemplateJson.Serialize(editor.Document);
@@ -327,7 +410,7 @@ internal static class CatalogInteractionSpecs
             void Expect(string bgk, string type, string title, MappingRule first, MappingRule second, string conditionB, string positionB)
             {
                 var finding = findings.Single(d => d.Path == $"({bgk}, {type})");
-                grid.SelectedItem = finding; Pump(w);
+                grid.SelectedItem = finding; Pump(validation);
                 var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(finding);
                 var visible = Visual<DataGridCell>(row).SelectMany(Visual<TextBlock>).ToArray();
                 var summary = visible.SingleOrDefault(text => text.Text.StartsWith(title, StringComparison.Ordinal));
@@ -361,7 +444,7 @@ internal static class CatalogInteractionSpecs
         var w = Window(Fixture());
         try
         {
-            w.Show(); Tabs(w).SelectedIndex = 4; Pump(w);
+            w.Show(); Tabs(w).SelectedIndex = 2; Pump(w);
             foreach (var (name, glyph, actionName) in new[]
             {
                 ("MoveMappingUp", "↑", "Zuordnung nach oben"),
@@ -397,7 +480,7 @@ internal static class CatalogInteractionSpecs
         var w = Window(fixture);
         try
         {
-            w.Show(); Tabs(w).SelectedIndex = 4; Pump(w);
+            w.Show(); Tabs(w).SelectedIndex = 2; Pump(w);
             ((Button)w.FindName("MappingExpandAll")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Pump(w);
             var row = Find(Field<TreeView>(w, "mappings"), "rule:" + rule.Id);
@@ -420,7 +503,7 @@ internal static class CatalogInteractionSpecs
         var w = Window(fixture);
         try
         {
-            w.Show(); Tabs(w).SelectedIndex = 4; Pump(w);
+            w.Show(); Tabs(w).SelectedIndex = 2; Pump(w);
             var search = w.FindName("MappingSearch") as TextBox;
             Check(search?.Parent is DockPanel row && row.Children.OfType<TextBlock>().Any(label => label.Text == "Zuordnungen durchsuchen")
                 && System.Windows.Automation.AutomationProperties.GetName(search) == "Zuordnungen durchsuchen"
@@ -463,28 +546,28 @@ internal static class CatalogInteractionSpecs
         {
             w.Width = w.MinWidth; w.Height = w.MinHeight;
             w.Show(); Pump(w);
-            var tabs = Tabs(w);
-            Check(Visual<TextBlock>(w).Any(text => text.Text.StartsWith("Profil-ID: ", StringComparison.Ordinal))
-                && Visual<Button>(w).Any(button => Equals(button.Content, "BGK-Identifikationsquelle bearbeiten…"))
-                && Visual<Button>(w).Any(button => Equals(button.Content, "Typnummer-Identifikationsquelle bearbeiten…")),
+            ((Button)w.FindName("ShowProfile")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var profile = w.OwnedWindows.Cast<Window>().Single();
+            Pump(profile);
+            Check(Visual<TextBlock>(profile).Any(text => text.Text.StartsWith("Profil-ID: ", StringComparison.Ordinal))
+                && Visual<Button>(profile).Any(button => Equals(button.Content, "BGK-Identifikationsquelle bearbeiten…"))
+                && Visual<Button>(profile).Any(button => Equals(button.Content, "Typnummer-Identifikationsquelle bearbeiten…")),
                 "Profile identity and identification sources must stay visible.");
 
-            tabs.SelectedIndex = 1; Pump(w);
+            profile.Close(); Tabs(w).SelectedIndex = 0; Pump(w);
             Check(!Visual<TextBlock>(w).Any(text => text.Text.Contains("BGK-Quelle", StringComparison.Ordinal)
                 || text.Text.Contains(bgkStamp.FileName, StringComparison.Ordinal)), "The BGK catalog source row must not be visible.");
             Check(w.FindName("CatalogTree") is TreeView { ActualHeight: > 100 }, "BGK catalog must retain a usable minimum-size viewport.");
             Check(Field<TemplateEditor>(w, "editor").Document.BgkCatalog.Source == bgkStamp,
                 "Removing the display row must not remove the persisted source stamp.");
 
-            foreach (var (index, label, fileName) in new[]
-            {
-                (2, "LV-Quelle:", "lv-fixture.x82"), (3, "Parameter-Quelle:", "parameter-fixture.txt")
-            })
-            {
-                tabs.SelectedIndex = index; Pump(w);
-                Check(Visual<TextBlock>(w).Any(text => text.Text.StartsWith(label, StringComparison.Ordinal)
-                    && text.Text.Contains(fileName, StringComparison.Ordinal)), $"The {label} source row must stay visible.");
-            }
+            Tabs(w).SelectedIndex = 1; Pump(w);
+            Check(Visual<TextBlock>(w).Any(text => text.Text.StartsWith("LV-Quelle:", StringComparison.Ordinal)
+                && text.Text.Contains("lv-fixture.x82", StringComparison.Ordinal)), "The LV source row must stay visible.");
+            ((Button)w.FindName("ShowParameterCatalog")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var parameters = w.OwnedWindows.Cast<Window>().Single(); Pump(parameters);
+            Check(Visual<TextBlock>(parameters).Any(text => text.Text.StartsWith("Parameter-Quelle:", StringComparison.Ordinal)
+                && text.Text.Contains("parameter-fixture.txt", StringComparison.Ordinal)), "The parameter source row must stay visible.");
         }
         finally { w.Close(); }
     }
@@ -508,7 +591,7 @@ internal static class CatalogInteractionSpecs
         var w = Window(t);
         try
         {
-            w.Show(); Tabs(w).SelectedIndex = 4; Pump(w);
+            w.Show(); Tabs(w).SelectedIndex = 2; Pump(w);
             var tree = Field<TreeView>(w, "mappings");
             Find(tree, "bgk:03").IsExpanded = true;
             Find(tree, "bgk:03/typ:110").IsExpanded = true;
@@ -560,7 +643,7 @@ internal static class CatalogInteractionSpecs
         try
         {
             w.Show();
-            foreach (var (index, field) in new[] { (1, "bgkCatalogTree"), (2, "lvCatalogTree"), (4, "mappings") })
+            foreach (var (index, field) in new[] { (0, "bgkCatalogTree"), (1, "lvCatalogTree"), (2, "mappings") })
             {
                 Tabs(w).SelectedIndex = index; Pump(w);
                 var tree = Field<TreeView>(w, field);
@@ -596,7 +679,7 @@ internal static class CatalogInteractionSpecs
         try
         {
             w.Show();
-            foreach (var (index, other, field) in new[] { (1, 2, "bgkCatalogTree"), (2, 1, "lvCatalogTree") })
+            foreach (var (index, other, field) in new[] { (0, 1, "bgkCatalogTree"), (1, 0, "lvCatalogTree") })
             {
                 Tabs(w).SelectedIndex = index; Pump(w);
                 var tree = Field<TreeView>(w, field);
@@ -648,7 +731,7 @@ internal static class CatalogInteractionSpecs
         var w = Window(t);
         try
         {
-            w.Show(); Tabs(w).SelectedIndex = 1; Pump(w);
+            w.Show(); Tabs(w).SelectedIndex = 0; Pump(w);
             var tree = Field<TreeView>(w, "bgkCatalogTree");
             var button = Visual<Button>(w).Single(b => Equals(b.Content, "BGK bearbeiten…"));
             tree.MaxWidth = 850;
@@ -710,7 +793,7 @@ internal static class CatalogInteractionSpecs
         var w = Window(t);
         try
         {
-            w.Show(); Tabs(w).SelectedIndex = 1; Pump(w);
+            w.Show(); Tabs(w).SelectedIndex = 0; Pump(w);
             var tree = Field<TreeView>(w, "bgkCatalogTree");
             var target = Find(tree, "bgk:042");
             target.IsSelected = true;

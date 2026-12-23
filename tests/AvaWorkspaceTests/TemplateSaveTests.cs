@@ -42,7 +42,7 @@ internal static class TemplateSaveTests
         test("lost remote rename reply preserves staging bytes when its handle now names the target", () => InDirectory(root, directory =>
         {
             string path = Path.Combine(directory, "published.json");
-            using var files = AvaTemplateWindows.OpenDirectory(path);
+            using var files = AvaExportWindows.OpenDirectory(path);
             using var staged = files.CreateStaging(".ava-template-simulated.tmp");
             using (var stream = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(staged.DangerousGetHandle(), ownsHandle: false), FileAccess.ReadWrite))
             {
@@ -61,15 +61,14 @@ internal static class TemplateSaveTests
             published.Position = 0;
             using var text = new StreamReader(published);
             Check(!removed && files.IsSameFileAt(staged, "published.json") && text.ReadToEnd() == "published bytes",
-                "Cleanup deleted a file that had already been published after a lost rename reply (final path: "
-                + AvaExportWindows.FinalPath(staged, 4) + ", removed: " + removed + ")");
+                "Cleanup deleted a file that had already been published after a lost rename reply (removed: " + removed + ")");
         }));
 
         test("relative native publication and restoration never replace a late arrival, retaining the original at the reported path", () => InDirectory(root, directory =>
         {
             string path = Path.Combine(directory, "target.json"), recovery = Path.Combine(directory, "known.recovery.bak");
             File.WriteAllText(path, "Previous bytes");
-            using (var files = AvaTemplateWindows.OpenDirectory(path))
+            using (var files = AvaExportWindows.OpenDirectory(path))
             using (var staged = files.CreateStaging("staged.tmp"))
             using (var original = files.OpenTarget("target.json", forRename: true)!)
             {
@@ -173,7 +172,7 @@ internal static class TemplateSaveTests
                     Check(File.ReadAllBytes(path).SequenceEqual(firstBytes), "New network target did not round-trip exact bytes");
 
                     string metadata;
-                    using (var files = AvaTemplateWindows.OpenDirectory(path))
+                    using (var files = AvaExportWindows.OpenDirectory(path))
                     using (var existing = files.OpenTarget(Path.GetFileName(path), forRename: false)!)
                     using (var staged = files.CreateStaging(".ava-metadata-probe.tmp"))
                     using (var oldStream = AvaExportWindows.BorrowReadStream(existing))

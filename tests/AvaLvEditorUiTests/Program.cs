@@ -339,7 +339,7 @@ internal static class Program
         editor.ImportJson(TemplateJson.Serialize(fixture));
         typeof(AvaTemplateWindow).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null);
         window.Show();
-        ((TabControl)window.FindName("EditorTabs")).SelectedIndex = 2;
+        ((TabControl)window.FindName("EditorTabs")).Items.Cast<TabItem>().Single(tab => Equals(tab.Header, "LV-Katalog")).IsSelected = true;
         try
         {
             var tree = (TreeView)window.FindName("LvCatalogTree");

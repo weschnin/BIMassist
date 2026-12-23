@@ -42,9 +42,10 @@ public static class RevitQuantityReader
         var candidates = addressedIds == null ? ModelInstances(document, viewId)
             : addressedIds.Distinct().Select(id => document.GetElement(id)).OfType<Element>()
                 .Where(AvaPhysicalModelCandidates.IsCandidate);
+        var exclusionSchema = AvaQuantityExclusionStorage.FindSchema();
         foreach (var element in candidates)
         {
-            if (AvaPhysicalModelCandidates.IsQuantityExcluded(document, element)) continue;
+            if (AvaQuantityExclusionStorage.IsExcluded(element, exclusionSchema)) continue;
             var captured = element;
             var type = document.GetElement(element.GetTypeId()) as ElementType;
             var typeName = string.IsNullOrWhiteSpace(type?.Name) ? element.Name : type.Name;
@@ -541,7 +542,12 @@ public static class RevitQuantityReader
             if (unit == "km") value /= 1000d;
         }
         if (!double.IsFinite(value)) throw Invalid(source, "Parameterwert ist nicht endlich.");
-        try { return new(Number: checked((decimal)value)); }
+        try
+        {
+            var number = checked((decimal)value);
+            // Read all mass-density variants in Revit's kg/m³; AVA owns the exact metric scale.
+            return new(Number: unit is "t/m3" or "t/m³" ? UnitCatalog.Convert(number, "kg/m3", unit) : number);
+        }
         catch (OverflowException ex) { throw new InvalidDataException(source.Name + ": Parameterwert überschreitet den Dezimalbereich.", ex); }
     }
 
@@ -550,7 +556,8 @@ public static class RevitQuantityReader
         "mm" => UnitTypeId.Millimeters, "cm" => UnitTypeId.Centimeters, "m" or "km" => UnitTypeId.Meters,
         "mm2" => UnitTypeId.SquareMillimeters, "cm2" => UnitTypeId.SquareCentimeters, "m2" or "m²" => UnitTypeId.SquareMeters,
         "cm3" => UnitTypeId.CubicCentimeters, "m3" or "m³" => UnitTypeId.CubicMeters,
-        "deg" => UnitTypeId.Degrees, "rad" => UnitTypeId.Radians, "kg/m3" => UnitTypeId.KilogramsPerCubicMeter,
+        "deg" => UnitTypeId.Degrees, "rad" => UnitTypeId.Radians,
+        "kg/m3" or "kg/m³" or "t/m3" or "t/m³" => UnitTypeId.KilogramsPerCubicMeter,
         _ => throw new InvalidDataException("Leseneinheit wird nicht unterstützt: " + unit)
     };
 

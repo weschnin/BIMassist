@@ -1,5 +1,7 @@
 using System.IO;
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace BIMassist.Ava.Core;
 
@@ -85,6 +87,68 @@ public static class AvaQuantityRunFactory
         return value;
     }
 
+    internal static bool CanMergeTemplates(string previousJson, string currentJson)
+    {
+        if (previousJson == currentJson) return true;
+        return JsonNode.DeepEquals(TakeoffFields(previousJson), TakeoffFields(currentJson));
+
+        static JsonObject TakeoffFields(string json)
+        {
+            var fields = JsonNode.Parse(json)!.AsObject();
+            // These labels/preferences are not used in measurement, saved row data or exports.
+            fields.Remove(nameof(AvaTemplate.Name));
+            fields.Remove(nameof(AvaTemplate.Version));
+            fields.Remove(nameof(AvaTemplate.ReviewScope));
+            fields.Remove(nameof(AvaTemplate.HiddenMappingGroups));
+            return fields;
+        }
+    }
+
+    internal static HashSet<long> ChangedCheckedElements(AvaQuantityRun? previous, AvaQuantityRun current,
+        IReadOnlySet<long> checkedIds, IReadOnlySet<long>? affectedIds)
+    {
+        if (checkedIds.Count == 0) return [];
+        var candidates = checkedIds.Where(id => affectedIds == null || affectedIds.Contains(id))
+            .ToDictionary(id => id.ToString(CultureInfo.InvariantCulture), StringComparer.Ordinal);
+        if (candidates.Count == 0) return [];
+        var compareCatalogs = previous != null && !CanMergeTemplates(previous.TemplateJson, current.TemplateJson);
+        var before = Results(previous);
+        var after = Results(current);
+        return before.Select(group => group.Key).Concat(after.Select(group => group.Key)).Distinct(StringComparer.Ordinal)
+            .Where(id => !SameResults(before[id], after[id])).Select(id => candidates[id]).ToHashSet();
+
+        ILookup<string, (AvaQuantityRecord Row, string Groups, string? Description, decimal? Price)> Results(AvaQuantityRun? run)
+        {
+            var lv = !compareCatalogs || run == null ? null : TemplateJson.Deserialize(run.TemplateJson).EffectiveLvEntries
+                .ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+            return (run?.Records ?? []).Where(row => candidates.ContainsKey(row.RevitElementId))
+                .ToLookup(row => row.RevitElementId, row =>
+                {
+                    var entry = lv?.GetValueOrDefault(row.LvItemId);
+                    // Auto-generated IDs and the order of rows/grouping labels are not result changes.
+                    // A missing grouping key and a blank value render identically.
+                    var groups = JsonSerializer.Serialize(row.GroupingValues.Where(pair => pair.Value.Length > 0)
+                        .OrderBy(pair => pair.Key, StringComparer.Ordinal));
+                    return (row with { RecordId = Guid.Empty, BimassistId = "", GroupingValues = EmptyGroups },
+                        groups, entry?.Description, entry?.UnitPrice);
+                }, StringComparer.Ordinal);
+        }
+
+        static bool SameResults<T>(IEnumerable<T> oldRows, IEnumerable<T> newRows) where T : notnull
+        {
+            var counts = oldRows.GroupBy(row => row).ToDictionary(group => group.Key, group => group.Count());
+            foreach (var row in newRows)
+            {
+                if (!counts.TryGetValue(row, out var count)) return false;
+                if (count == 1) counts.Remove(row);
+                else counts[row] = count - 1;
+            }
+            return counts.Count == 0;
+        }
+    }
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyGroups = new Dictionary<string, string>(StringComparer.Ordinal);
+
     /// <summary>Replace all outcomes for the addressed elements, not just elements yielding a new row.</summary>
     public static AvaQuantityRun Upsert(AvaQuantityRun previous, AvaQuantityRun measured, IReadOnlySet<long> addressedIds)
     {
@@ -94,7 +158,8 @@ public static class AvaQuantityRunFactory
         var retained = oldRows[false].ToArray();
         // The run has one template snapshot for display, pricing and export. Never
         // reinterpret frozen rows using a different catalog, overlay or mapping.
-        if (retained.Length != 0 && previous.TemplateJson != measured.TemplateJson)
+        var compatible = CanMergeTemplates(previous.TemplateJson, measured.TemplateJson);
+        if (retained.Length != 0 && !compatible)
             throw new InvalidDataException("Die AVA-Vorlage oder der Katalog wurde seit dem gespeicherten Lauf geändert. Bitte vollständig neu berechnen; der vorhandene Lauf bleibt unverändert.");
 
         var oldByKey = oldRows[true].ToLookup(Key);
@@ -107,7 +172,7 @@ public static class AvaQuantityRunFactory
         {
             var key = Key(row);
             // Legacy or ambiguous provenance cannot safely transfer a row identity.
-            if (previous.TemplateJson == measured.TemplateJson && key.MatchedPositionId.HasValue
+            if (compatible && key.MatchedPositionId.HasValue
                 && oldByKey[key].Count() == 1 && freshByKey[key].Count() == 1)
             {
                 var old = oldByKey[key].Single();

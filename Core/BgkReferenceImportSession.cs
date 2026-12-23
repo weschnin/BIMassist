@@ -14,16 +14,19 @@ internal sealed class BgkReferenceImportSession : IExternalEventHandler
     private readonly BgkReferenceImportWriter writer = new();
     private readonly Func<UIApplication, IReadOnlyList<Document>, Document?>? selectReference;
     private Action<string>? report;
+    private Action<BgkReferenceTransferReport>? presentOutcome;
     private Document? pending;
     private bool executing, closed, disposed;
     private bool IsInactive => closed || AvaIdlingSubscription.IsStopping;
 
     internal BgkReferenceImportSession(UIApplication application, Action<string> report,
-        Func<UIApplication, IReadOnlyList<Document>, Document?>? selectReference = null, bool ownExternalEvent = true)
+        Func<UIApplication, IReadOnlyList<Document>, Document?>? selectReference = null, bool ownExternalEvent = true,
+        Action<BgkReferenceTransferReport>? presentOutcome = null)
     {
         if (AvaIdlingSubscription.IsStopping) throw new InvalidOperationException("Revit wird beendet.");
         this.selectReference = selectReference;
         this.report = report;
+        this.presentOutcome = presentOutcome;
         if (ownExternalEvent) externalEvent = ExternalEvent.Create(this);
         writer.Report = Notify;
         try { idling = new(application, OnIdling); }
@@ -63,10 +66,11 @@ internal sealed class BgkReferenceImportSession : IExternalEventHandler
         {
             string message = "";
             var result = BgkReferenceImportWorkflow.Run(app, target, writer, ref message, select,
-                isCurrent: () => !IsInactive && isCurrent?.Invoke() != false, report: Notify);
+                isCurrent: () => !IsInactive && isCurrent?.Invoke() != false, report: Notify,
+                present: presentOutcome == null ? null : Present);
             LastResult = AvaIdlingSubscription.IsStopping ? Result.Cancelled : result;
             LastMessage = message;
-            if (LastResult != Result.Succeeded) Notify(LastResult == Result.Cancelled ? "BGK-Übernahme abgebrochen." : message);
+            if (LastResult != Result.Succeeded) Notify(string.IsNullOrEmpty(message) ? "BGK-Übernahme abgebrochen." : message);
         }
         finally { executing = false; }
     }
@@ -102,7 +106,7 @@ internal sealed class BgkReferenceImportSession : IExternalEventHandler
 
     internal void Close(bool inApiContext = false)
     {
-        closed = true; pending = null; report = null; writer.Committed = null;
+        closed = true; pending = null; report = null; presentOutcome = null; writer.Committed = null; writer.Unconfirmed = null;
         DisposeIfComplete();
         if (inApiContext && disposed && !AvaIdlingSubscription.IsStopping) idling.TryDetach();
         // Idling owns recovery and detaches its subscription in valid API context.
@@ -115,6 +119,13 @@ internal sealed class BgkReferenceImportSession : IExternalEventHandler
     }
 
     private void Notify(string message) { if (IsInactive) return; try { report?.Invoke(message); } catch { } }
+
+    private void Present(BgkReferenceTransferReport outcome, Result result)
+    {
+        if (IsInactive) return;
+        LastResult = result; LastMessage = outcome.Summary;
+        presentOutcome?.Invoke(outcome);
+    }
 
     public string GetName() => "BIMassist – BGK aus Referenzprojekt übernehmen";
 }

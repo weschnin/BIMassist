@@ -25,7 +25,10 @@ internal static class ExecuteTests
         Test("a reserved BGK exclusion skips full takeoff before any quantity reads", f =>
         {
             f.Type.BuiltIns[BuiltInParameter.ASSEMBLY_CODE] = new("BGK", SpecTypeId.String.Text,
-                "[BIMassist-AVA:Exclude:1]001", StorageType.String);
+                "001", StorageType.String);
+            f.Document.IsModifiable = true;
+            AvaQuantityExclusionStorage.Set(f.Document.GetElement(f.Instance.Id)!, true);
+            f.Document.IsModifiable = false;
             var template = f.Template();
             // Use another configured identification source to ensure the marker is model-wide.
             template.BgkIdentification = new() { Kind = ParameterKind.ByName, Scope = ParameterScope.Instance,
@@ -59,6 +62,143 @@ internal static class ExecuteTests
                 out _, out _, snapshot));
             Equal(0, updated.Records.Count);
             Equal(updated.RunId, AvaQuantityRunStorage.Load(f.Document)!.RunId);
+        });
+        foreach (var change in new[] { "rule", "catalog", "view metadata", "invalid" })
+        Test("a selected update handles a " + change + " template change without mixing snapshots", f =>
+        {
+            var other = new FamilyInstance { Id = new(429497), TypeId = f.Type.Id, UniqueId = "other" };
+            f.Document.Elements.Add(other); // Not selected and not in the active view.
+            var template = f.Template();
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            var previous = AvaQuantityRunStorage.Load(f.Document)!;
+            f.Data.Application.ActiveUIDocument!.Selection.Ids.Add(f.Instance.Id);
+            switch (change)
+            {
+                case "rule": template.Mappings[0].Positions[0].Quantity!.ConstantValue = 7; break;
+                case "catalog": template.LvCatalog.Entries[0] = template.LvCatalog.Entries[0] with { Text = "Neuer Kurztext" }; break;
+                case "view metadata": template.Name = "Neu benannt"; break;
+                case "invalid": template.Mappings[0].BgkKey = "NEVER-MATCH"; break;
+            }
+            AvaQuantityRun? updated = null;
+            var snapshot = new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, true);
+            var outcome = AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run, out var status, out var report, snapshot);
+            if (change == "invalid")
+            {
+                Equal(Result.Failed, outcome);
+                Equal(null, updated);
+                Equal(previous, AvaQuantityRunStorage.Load(f.Document));
+                Equal(1, Transaction.StartCount);
+                Contains("NEVER-MATCH", report.Text);
+                return;
+            }
+            Equal(Result.Succeeded, outcome);
+            Equal(2, updated!.Records.Count);
+            Equal(snapshot.Json, updated.TemplateJson);
+            if (change == "view metadata")
+            {
+                var previousOther = previous.Records.Single(row => row.RevitElementId == "429497");
+                Equal(previousOther, updated.Records.Single(row => row.RevitElementId == "429497"));
+                Contains("ausgewählte Elemente", report.Text);
+                return;
+            }
+            Check(updated.Records.All(row => change == "rule" ? row.Result == 7m : row.Kurztext == "Neuer Kurztext"),
+                "Selected and unrelated elements must both be remeasured with the replacement template");
+            Contains("Vorlage oder LV/BGK-Katalog geändert", status);
+            Contains("gesamte Hauptmodell", report.Text);
+        });
+        foreach (var mode in new[] { "update yes", "update no", "update remove", "update rollback", "update pending", "update write failure",
+                     "recalculate yes", "recalculate no", "recalculate active view", "recalculate unchanged" })
+        Test("checked result invalidation respects transaction and element scope: " + mode, f =>
+        {
+            const long changed = 429496, unchanged = 429497, outside = 429498, unrelatedMarker = 900001;
+            var checkedIds = new HashSet<long> { changed, unchanged, outside, unrelatedMarker };
+            var template = f.Template();
+            template.Mappings[0].Positions[0].Quantity = new() { Source = new() { Kind = ParameterKind.ByName,
+                Name = "Länge", Spec = "LENGTH", Scope = ParameterScope.Instance }, Unit = "m" };
+            template.Mappings[0].Positions.Add(new() { LvItemId = "FirstItem", Quantity = new()
+                { Kind = QuantityKind.Constant, Source = null, ConstantValue = 2m, Unit = "m" } });
+            var length = new Parameter("Länge", SpecTypeId.Length, 10d, StorageType.Double);
+            f.Instance.Parameters.Add(length);
+            f.Instance.VisibleInViews.Add(700);
+            foreach (var id in new[] { unchanged, outside })
+            {
+                var instance = new FamilyInstance { Id = new(id), TypeId = f.Type.Id, UniqueId = "element-" + id };
+                instance.Parameters.Add(new("Länge", SpecTypeId.Length, 10d, StorageType.Double));
+                if (id == unchanged) instance.VisibleInViews.Add(700);
+                f.Document.Elements.Add(instance);
+            }
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            var previous = AvaQuantityRunStorage.Load(f.Document)!;
+            AvaComputedElementStorage.Stored = checkedIds.ToHashSet();
+            if (mode == "update remove") f.Type.BuiltIns[BuiltInParameter.ASSEMBLY_CODE].ReplaceValue("");
+            else if (mode != "recalculate unchanged") length.ReplaceValue(20d);
+            if (mode == "update rollback") Transaction.NextCommitStatus = TransactionStatus.RolledBack;
+            if (mode == "update pending") Transaction.NextCommitStatus = TransactionStatus.Pending;
+            if (mode == "update write failure") AvaComputedElementStorage.RejectSave = true;
+            // Deliberately pass no checked IDs from the UI; the stored IDs must decide.
+            f.Data.Application.ActiveUIDocument!.Selection.Ids.Add(f.Instance.Id);
+            var keep = mode.EndsWith("no", StringComparison.Ordinal) || mode == "recalculate unchanged";
+            TaskDialog.Answers.Enqueue(keep ? TaskDialogResult.No : TaskDialogResult.Yes);
+            AvaQuantityRun? updated = null;
+            IReadOnlySet<long>? displayedMarkers = null;
+            void ShowMarkers(IReadOnlySet<long> ids)
+            {
+                Check(!f.Document.IsModifiable && AvaComputedElementStorage.Stored.SetEquals(ids), "Markers published before committed readback");
+                displayedMarkers = ids;
+            }
+            void Present(AvaQuantityRun run)
+            {
+                Check(displayedMarkers != null, "The new rows rendered before their checked state");
+                updated = run;
+            }
+            AvaQuantityAttemptReport report;
+            var incremental = mode.StartsWith("update", StringComparison.Ordinal);
+            var outcome = incremental
+                ? AvaQuantityTakeoffCommand.Update(f.Data.Application, Present, out _, out report, presentComputed: ShowMarkers)
+                : AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, mode == "recalculate active view", Present, out _, out report, presentComputed: ShowMarkers);
+            var failed = mode is "update rollback" or "update pending" or "update write failure";
+            Equal(failed ? Result.Failed : Result.Succeeded, outcome);
+            if (mode != "recalculate unchanged")
+            {
+                var prompt = TaskDialog.Confirmations.Single();
+                Equal(TaskDialogResult.No, prompt.DefaultButton);
+                Contains("1 Revit-Element", prompt.MainContent);
+            }
+            else Equal(0, TaskDialog.Confirmations.Count);
+            if (mode == "update pending")
+            {
+                Equal(0, Transaction.PendingDisposeAttempts);
+                Transaction.Current!.Complete(TransactionStatus.RolledBack);
+                f.Data.Application.RaiseIdling();
+            }
+            if (failed)
+            {
+                Equal(null, updated);
+                Equal(null, displayedMarkers);
+                Equal(previous, AvaQuantityRunStorage.Load(f.Document));
+                Check(AvaComputedElementStorage.Stored.SetEquals(checkedIds), "Unconfirmed storage changed checked markers");
+                Check(!report.Text.Contains("Neuer Mengenlauf im Revit-Projekt bestätigt"), "Failed transaction reported success");
+                return;
+            }
+            Equal(updated, AvaQuantityRunStorage.Load(f.Document));
+            Check(updated!.Records.Where(row => row.RevitElementId == unchanged.ToString()).Count() == 2,
+                "Unrelated rows were lost");
+            var affected = updated.Records.Where(row => row.RevitElementId == changed.ToString()).ToArray();
+            if (mode == "update remove") Equal(0, affected.Length);
+            else
+            {
+                Equal(2, affected.Length);
+                Check(affected.Any(row => row.Result == (mode == "recalculate unchanged" ? 3.048m : 6.096m)),
+                    "Checked selected element was not remeasured");
+            }
+            var expected = keep ? checkedIds : checkedIds.Where(id => id != changed).ToHashSet();
+            Check(AvaComputedElementStorage.Stored.SetEquals(expected) && displayedMarkers!.SetEquals(expected),
+                "Only the affected checked ElementID may be cleared in storage and on screen");
+            Equal(keep ? 0 : 1, AvaComputedElementStorage.SaveCount);
+            Equal(2, Transaction.StartCount); // Both stores commit together, not in two transactions.
+            if (mode != "update remove") Contains(keep ? "enthalten und geprüft" : "enthalten, aber nicht geprüft (1 Element)", report.Text);
         });
         Test("a genuinely unset shared length is committed before the actual takeoff reads zero", f =>
         {
@@ -916,9 +1056,10 @@ internal static class ExecuteTests
                 { Kind = QuantityKind.Constant, ConstantValue = 8m, Source = null, Unit = "m" } });
             f.Remember(template);
             var exportsBefore = Directory.GetFiles(f.Directory);
+            AvaComputedElementStorage.Stored = [429496];
 
             var result = AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => { },
-                out _, out var report, computedElementIds: new HashSet<long> { 429496 });
+                out _, out var report);
 
             Equal(Result.Succeeded, result);
             Check(oldRun!.RunId != AvaQuantityRunStorage.LastRun!.RunId, "Expected the newly committed quantities");
@@ -950,7 +1091,7 @@ internal static class ExecuteTests
             f.Remember(template);
 
             Equal(Result.Cancelled, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => { },
-                out _, out var report, computedElementIds: new HashSet<long>()));
+                out _, out var report));
             var text = string.Join("\n", report.Lines());
             var unmetSectionStart = text.IndexOf("Nicht erfüllte Bedingungen (1, kein Fehler)", StringComparison.Ordinal);
             Check(unmetSectionStart >= 0 && text[unmetSectionStart..].Contains("Element 429496", StringComparison.Ordinal),
@@ -985,7 +1126,7 @@ internal static class ExecuteTests
             f.Remember(template);
 
             Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, _ => { },
-                out _, out var report, computedElementIds: new HashSet<long>()));
+                out _, out var report));
             var path = Path.Combine(f.Directory, "Gemischtes-Ergebnis.txt");
             report.Save(path);
             var text = File.ReadAllText(path, Encoding.UTF8);
@@ -1408,6 +1549,7 @@ internal static class ExecuteTests
             Environment.SetEnvironmentVariable("BIMASSIST_AVA_WORKSPACE_SETTINGS", Settings);
             Environment.SetEnvironmentVariable("BIMASSIST_AVA_PARAMETER_CHOICES", ChoiceSettings);
             TaskDialog.Reset(); CommonDialog.Reset(); AvaQuantityRunStorage.Reset(); AvaQuantityViewSettingsStorage.Reset();
+            AvaComputedElementStorage.Stored = []; AvaComputedElementStorage.SaveCount = 0; AvaComputedElementStorage.RejectSave = false;
             BIMassist.Ava.Views.ParameterChoiceWindow.Reset();
             System.Windows.Window.Created = System.Windows.Window.Closed = 0;
             Transaction.Reset();

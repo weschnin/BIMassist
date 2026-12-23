@@ -12,8 +12,7 @@ using BIMassist.Ava.Views;
 
 internal static class Program
 {
-    private const string MarkAll = "Alle Datensätze als geprüft markieren";
-    private const string UnmarkAll = "Alle Datensätze als geprüft demarkieren";
+
 
     [STAThread] private static int Main()
     {
@@ -99,8 +98,8 @@ internal static class Program
                 Check(toolbarButtons.Where(button => !button.IsEnabled).All(button =>
                     Equals(button.Foreground, window.FindResource("Brush.TextPrimary"))), "Disabled actions must retain readable foreground on the neutral disabled surface.");
                 Check(toolbarButtons.Where(button => button.Parent is StackPanel parent && ReferenceEquals(parent.Parent, layout))
-                    .Select(button => button.TranslatePoint(new Point(), layout).Y).Distinct().Count() == 2,
-                    "Toolbar actions below the heading must occupy exactly two rows at minimum width.");
+                    .Select(button => button.TranslatePoint(new Point(), layout).Y).Distinct().Count() == 1,
+                    "Toolbar actions below the heading must occupy exactly one row at minimum width.");
                 foreach (var button in toolbarButtons)
                 {
                     var right = button.TranslatePoint(new Point(button.ActualWidth, 0), layout).X;
@@ -133,7 +132,7 @@ internal static class Program
             buttons["Isolierung aufheben"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             ClickAction(buttons["X31 Menge ▾"], "Menge exportieren");
             ClickAction(buttons["X82 LV ▾"], "LV exportieren");
-            buttons["Excel exportieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ClickAction(buttons["X31 Menge ▾"], "Excel exportieren");
             ClickAction(buttons["Mengenermittlung ▾"], "Neu berechnen");
             buttons["Revit-Auswahl markieren"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             ClickAction(buttons["Fehlende Elemente ▾"], "Fehlende Elemente selektieren");
@@ -266,35 +265,15 @@ internal static class Program
     }
     private static void SetAllComputed()
     {
-        var run = Run(Template());
-        run = run with { Records = [.. run.Records, run.Records[0] with { RecordId = Guid.NewGuid(), RevitElementId = "001" },
-            run.Records[0] with { RecordId = Guid.NewGuid(), RevitElementId = "not-an-id" },
-            run.Records[0] with { RecordId = Guid.NewGuid(), RevitElementId = "0" },
-            run.Records[0] with { RecordId = Guid.NewGuid(), RevitElementId = "-5" },
-            run.Records[0] with { RecordId = Guid.NewGuid(), RevitElementId = "+7" }] };
-        var requests = new List<(IReadOnlyList<string> Ids, bool Value, bool FromCheckbox)>();
-        var window = Window(run, (ids, value, fromCheckbox) => requests.Add((ids, value, fromCheckbox)));
+        var window = Window(Run(Template()));
         try
         {
             ShowPane(window); Pump();
-            var grid = Descendants(window).OfType<DataGrid>().Single();
-            var buttons = Descendants(window).OfType<Button>().Where(button => button.Content is string)
-                .ToDictionary(button => (string)button.Content);
-            Check(buttons.ContainsKey(MarkAll) && buttons.ContainsKey(UnmarkAll), "Both exact localized bulk computed captions must be present.");
-            var ordinal = grid.Columns.Single(column => column.SortMemberPath == "Ordinal");
-            var menu = OpenCellMenu(ordinal.GetCellContent(grid.Items[0]));
-            MenuClick(menu, "Keine Werte");
-            MenuClick(menu, "Anwenden");
-            Check(grid.Items.Count == 0, "The filter must hide every run row for this bulk test.");
-
-            buttons[MarkAll].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            buttons[UnmarkAll].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(requests.Count == 2 && requests[0].Value && !requests[1].Value
-                && requests.All(request => !request.FromCheckbox && request.Ids.SequenceEqual(new[] { "1", "2", "3" })),
-                "Each bulk button must post one explicit request for every valid distinct ElementID in the unfiltered run.");
-            window.SetRun(run with { Records = [run.Records[1]] }); Pump();
-            buttons[MarkAll].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(requests.Count == 3 && requests[2].Ids.SequenceEqual(new[] { "2" }), "Bulk actions must use the current run after refresh.");
+            var captions = Descendants(window).OfType<Button>().Where(button => button.Content is string)
+                .Select(button => (string)button.Content).ToHashSet(StringComparer.Ordinal);
+            Check(!captions.Contains("Alle Datensätze als geprüft markieren")
+                && !captions.Contains("Alle Datensätze als geprüft demarkieren"),
+                "Removed bulk computed actions must not be present in the quantity window.");
         }
         finally { ClosePane(window); Pump(); }
     }

@@ -8,6 +8,7 @@ internal static class SelectionTests
 {
     internal static void Run()
     {
+        LegacyTypeMarkerRemainsExcludedForReadCompatibility();
         var template = new AvaTemplate { BgkCatalog = new(new("draft.xml", "BGK", "hash"),
             [new("101", "Gruppe", "", [new("001", "Typ")])]) };
         var snapshot = new BgkCatalogSnapshot(TemplateJson.Serialize(template));
@@ -50,6 +51,26 @@ internal static class SelectionTests
         ExclusionWritesOnlyConfirmedCompleteTypeSelection();
     }
 
+    private static void LegacyTypeMarkerRemainsExcludedForReadCompatibility()
+    {
+        var document = new Document();
+        var view = new View { Id = new(100), Category = null };
+        var type = new ElementType { Id = new(10) };
+        type.BuiltIns[BuiltInParameter.ASSEMBLY_CODE] = new("code", SpecTypeId.String.Text,
+            "[BIMassist-AVA:Exclude:1]101", StorageType.String) { Document = document };
+        var instance = new FamilyInstance { Id = new(1), TypeId = type.Id };
+        instance.VisibleInViews.Add(100);
+        document.Elements.AddRange([view, type, instance]); document.ActiveView = view;
+        Program.Check(X31ReviewViewCandidates.FindExcluded(document, view).SequenceEqual([instance.Id]),
+            "Legacy type-level exclusions must remain excluded until they are explicitly migrated");
+        document.IsModifiable = true;
+        AvaQuantityExclusionStorage.MigrateLegacyTypeExclusion(document, document.GetElement(instance.Id)!);
+        document.IsModifiable = false;
+        Program.Check(type.get_Parameter(BuiltInParameter.ASSEMBLY_CODE)!.AsString() == "101"
+            && AvaQuantityExclusionStorage.IsExcluded(instance, AvaQuantityExclusionStorage.FindSchema()),
+            "Migrating a legacy exclusion must remove the type marker and preserve the excluded instance in project data");
+    }
+
     private static void ExclusionWritesOnlyConfirmedCompleteTypeSelection()
     {
         var document = new Document();
@@ -79,27 +100,37 @@ internal static class SelectionTests
                 throw new Exception("An unsafe BGK exclusion was accepted.");
             }
             var change = new BgkRevitRequest.SetQuantityExclusion(true);
-            Reject(() => Send(change));
-            Program.Check(Transaction.Created == 0 && TaskDialog.Shown == 0, "Partial selection must not modify the type or prompt");
-            selection.SetElementIds([first.Id, second.Id]);
             TaskDialog.Answer = TaskDialogResult.No;
             Send(change);
-            Program.Check(Transaction.Created == 0 && TaskDialog.Shown == 1, "No must leave the parameter unchanged");
+            Program.Check(Transaction.Created == 0 && TaskDialog.Shown == 1
+                && !AvaQuantityExclusionStorage.IsExcluded(first, AvaQuantityExclusionStorage.FindSchema()),
+                "No must leave the selected instance unchanged");
+            selection.SetElementIds([first.Id]);
             TaskDialog.Answer = TaskDialogResult.Yes;
-            TaskDialog.DuringShow = () => selection.SetElementIds([first.Id]);
+            TaskDialog.DuringShow = () => selection.SetElementIds([second.Id]);
             Reject(() => Send(change));
-            Program.Check(Transaction.Created == 0, "A changed selection invalidates consent");
+            Program.Check(Transaction.Created == 0 && !AvaQuantityExclusionStorage.IsExcluded(first, AvaQuantityExclusionStorage.FindSchema())
+                && !AvaQuantityExclusionStorage.IsExcluded(second, AvaQuantityExclusionStorage.FindSchema()),
+                "A changed selection invalidates instance consent");
             TaskDialog.DuringShow = null;
-            selection.SetElementIds([first.Id, second.Id]);
+            selection.SetElementIds([first.Id]);
             Send(change);
-            Program.Check(type.get_Parameter(BuiltInParameter.ASSEMBLY_CODE)!.AsString() == "[BIMassist-AVA:Exclude:1]" + original
+            Program.Check(AvaQuantityExclusionStorage.IsExcluded(first, AvaQuantityExclusionStorage.FindSchema())
+                && !AvaQuantityExclusionStorage.IsExcluded(second, AvaQuantityExclusionStorage.FindSchema())
+                && type.get_Parameter(BuiltInParameter.ASSEMBLY_CODE)!.AsString() == original
                 && type.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_COMMENTS)!.AsString() == "003",
-                "Only the exact built-in code changes; the previous code must be recoverable");
+                "Only the selected instance receives the exclusion; type parameters remain unchanged");
+            var schema = AvaQuantityExclusionStorage.FindSchema();
+            Program.Check(schema?.GetType().GetProperty("WriteAccessLevel")?.GetValue(schema)?.ToString() == "Vendor"
+                && schema.GetType().GetProperty("VendorId")?.GetValue(schema)?.ToString() == "github.com.weschnin",
+                "Exclusion storage must restrict writes to the BIMassist vendor");
             Send(new BgkRevitRequest.SelectQuantityExcluded(false));
             Program.Check(selection.Ids.SequenceEqual([first.Id]), "Excluded selection must honor visibility");
             selection.SetElementIds([first.Id, second.Id]);
             Send(new BgkRevitRequest.SetQuantityExclusion(false));
-            Program.Check(type.get_Parameter(BuiltInParameter.ASSEMBLY_CODE)!.AsString() == original
+            Program.Check(!AvaQuantityExclusionStorage.IsExcluded(first, AvaQuantityExclusionStorage.FindSchema())
+                && !AvaQuantityExclusionStorage.IsExcluded(second, AvaQuantityExclusionStorage.FindSchema())
+                && type.get_Parameter(BuiltInParameter.ASSEMBLY_CODE)!.AsString() == original
                 && Transaction.Last is { DisposeCalls: 1, CommitCalls: 1 }, "Restore must round-trip the exact BGK and verify commit");
         }
         finally { TaskDialog.DuringShow = null; actions.Close(false); editor.Close(); application.Idle(); }

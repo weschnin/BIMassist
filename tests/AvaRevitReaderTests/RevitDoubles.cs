@@ -105,6 +105,7 @@ public sealed class Parameter(string name, ForgeTypeId spec, object? value, Stor
     public string? AsString() => ReadError is { } error ? throw error : (string?)currentValue;
     public int AsInteger() => currentValue is int number ? number : 0;
     public double AsDouble() => ReadError is { } error ? throw error : currentValue is double number ? number : 0d;
+    public bool Set(string value) => SetValue(value);
     public bool Set(int number) => SetValue(number);
     public bool Set(double number) => SetValue(number);
     public void ReplaceValue(object? newValue) { currentValue = newValue; hasValue = newValue != null; }
@@ -126,7 +127,7 @@ public static class ModelPathUtils
 {
     public static string ConvertModelPathToUserVisiblePath(ModelPath path) => path.UserVisiblePath;
 }
-public class Element
+public partial class Element
 {
     public Document Document { get; set; } = null!;
     public ElementId Id { get; set; } = new(1);

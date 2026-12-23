@@ -6,20 +6,20 @@ using static BIMassist.Ava.Core.AvaExportWindows;
 
 namespace BIMassist.Ava.Core;
 
-/// <summary>Single-use consent to export to an exact local directory and, for replacement, an exact file.</summary>
+/// <summary>Single-use consent to export to an exact directory and, for replacement, an exact file.</summary>
 public sealed class AvaExportDestination
 {
     private const string ProtectedMessage = "Die Exportdatei darf das Revit-Projekt, eine AVA-Vorlage, Arbeitsbereich-Einstellungen oder ein Quell-LV nicht überschreiben.";
     private const string StaleMessage = "Die Zieldatei oder ihr Ordner wurde seit der Auswahl geändert. Wählen und bestätigen Sie die Datei erneut.";
     private readonly string path;
-    private readonly FileId directoryId;
+    private readonly FileIdentity directoryId;
     private readonly string[] protectedPaths;
     private readonly Func<IEnumerable<string?>>? currentProtectedPaths;
     private readonly SourceStamp[] sources;
     private readonly FileState? approved;
     private int consumed;
 
-    private AvaExportDestination(string path, FileId directoryId, string[] protectedPaths, SourceStamp[] sources, FileState? approved,
+    private AvaExportDestination(string path, FileIdentity directoryId, string[] protectedPaths, SourceStamp[] sources, FileState? approved,
         Func<IEnumerable<string?>>? currentProtectedPaths)
     {
         this.path = path;
@@ -78,7 +78,7 @@ public sealed class AvaExportDestination
     }
 
     private static string[] ProtectedPaths(IEnumerable<string?> paths, IEnumerable<SourceStamp> sources) => paths
-        .Concat(sources.Select(source => source.FileName).Where(Path.IsPathFullyQualified))
+        .Concat(UserSettingsPaths()).Concat(sources.Select(source => source.FileName).Where(Path.IsPathFullyQualified))
         .Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => Normalize(value!))
         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
@@ -89,16 +89,18 @@ public sealed class AvaExportDestination
 
     private static void CheckProtected(string path, AvaExportWindows directory, SafeFileHandle? target, string[] paths)
     {
-        var id = target == null ? (FileId?)null : Identity(target);
+        var id = target == null ? (FileIdentity?)null : Identity(target);
         foreach (var protectedPath in paths)
         {
+            // An absent, distinctly named target cannot already be an alias of a protected file.
+            if (!id.HasValue && !SamePath(Path.GetFileName(path), Path.GetFileName(protectedPath))) continue;
             using var protectedFile = OpenProtected(protectedPath);
-            if (protectedFile != null && id.HasValue && Identity(protectedFile) == id.Value)
+            if (protectedFile != null && id.HasValue && Identity(protectedFile).CouldBeSame(id.Value))
                 throw new InvalidDataException(ProtectedMessage);
             // A protected pathname can be temporarily absent, including via an aliased parent.
             if (!SamePath(Path.GetFileName(path), Path.GetFileName(protectedPath))) continue;
             using var protectedParent = OpenProtected(Path.GetDirectoryName(protectedPath)!);
-            if (protectedParent != null && Identity(protectedParent) == directory.DirectoryId)
+            if (protectedParent != null && Identity(protectedParent).CouldBeSame(directory.DirectoryId))
                 throw new InvalidDataException(ProtectedMessage);
         }
     }
@@ -115,19 +117,22 @@ public sealed class AvaExportDestination
     public void Save(string path, Action<string> prepare)
     {
         ArgumentNullException.ThrowIfNull(prepare);
-        SaveCore(path, (directory, output) =>
+        SaveCore(path, output =>
         {
-            var name = UniqueName("producer", ".tmp");
-            var temporary = Path.Combine(directory.DisplayPath, name);
+            // This compatibility adapter gives pathname-based producers a private local scratch
+            // directory, never the drive/share binding used for the pinned publication.
+            var scratch = Directory.CreateTempSubdirectory("BIMassist-AVA-");
+            var temporary = Path.Combine(scratch.FullName, "producer.tmp");
             try
             {
                 prepare(temporary);
-                using var inputHandle = directory.OpenTarget(name, forRename: false)
+                using var directory = OpenDirectory(temporary);
+                using var inputHandle = directory.OpenTarget(Path.GetFileName(temporary), forRename: false)
                     ?? throw new IOException("Die vorbereitete Exportdatei fehlt.");
                 using var input = BorrowReadStream(inputHandle);
                 input.CopyTo(output);
             }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            finally { scratch.Delete(recursive: true); }
         }, [], null);
     }
 
@@ -136,10 +141,10 @@ public sealed class AvaExportDestination
         SourceStamp? additionalSource = null)
     {
         ArgumentNullException.ThrowIfNull(prepare);
-        SaveCore(path, (_, stream) => prepare(stream), additionalProtectedPaths ?? [], additionalSource);
+        SaveCore(path, prepare, additionalProtectedPaths ?? [], additionalSource);
     }
 
-    private void SaveCore(string path, Action<AvaExportWindows, FileStream> prepare, IEnumerable<string?> additionalPaths, SourceStamp? additionalSource)
+    private void SaveCore(string path, Action<FileStream> prepare, IEnumerable<string?> additionalPaths, SourceStamp? additionalSource)
     {
         if (!SamePath(this.path, Normalize(path)))
             throw new InvalidDataException("Die Überschreibbestätigung gilt nicht für diesen Dateipfad.");
@@ -150,44 +155,32 @@ public sealed class AvaExportDestination
             throw new IOException("Die Exportbestätigung wurde bereits verwendet. Wählen und bestätigen Sie die Datei erneut.");
         using var directory = OpenDirectory(this.path);
         if (directory.DirectoryId != directoryId) throw new IOException(StaleMessage);
-        using var handle = directory.CreateStaging(UniqueName("export", ".tmp"));
+        var name = Path.GetFileName(this.path);
+        var temporary = UniqueName("export", ".tmp");
+        using var handle = directory.CreateStaging(temporary);
         using var output = new FileStream(handle, FileAccess.ReadWrite);
-        var published = false;
         try
         {
-            prepare(directory, output);
+            prepare(output);
             output.Flush(flushToDisk: true);
-            if (currentProtectedPaths != null)
-                paths = ProtectedPaths(paths.Concat(currentProtectedPaths()), checks);
+            paths = ProtectedPaths(paths.Concat(currentProtectedPaths?.Invoke() ?? []), checks);
             RejectDirectPath(this.path, paths);
-            var name = Path.GetFileName(this.path);
             using var original = directory.OpenTarget(name, forRename: approved != null);
             CheckProtected(this.path, directory, original, paths);
             var current = original == null ? null : Capture(original);
             foreach (var source in checks) CheckSource(this.path, source, current);
             if (current != approved) throw new IOException(StaleMessage);
-            void Publish()
-            {
-                directory.RenameSibling(handle, name);
-                directory.VerifyPublishedPath(handle, name);
-            }
-            if (original == null) Publish();
-            else
-            {
-                CheckReplacementMetadata(original, current!, output);
-                // Not a transaction or CAS. Move only the verified original, then publish with no
-                // replacement. If another file takes the name, don't touch it, even on rollback.
-                var recovery = UniqueName("recovery", ".bak");
-                var recoveryPath = Path.Combine(directory.DisplayPath, recovery);
-                PublishReplacement(() => directory.RenameSibling(original, recovery), Publish,
-                    () => directory.RenameSibling(original, name), recoveryPath);
-                published = true;
-                if (!MarkForDeletion(original))
-                    throw new IOException("Export veröffentlicht; die ursprüngliche Datei verbleibt unter „" + recoveryPath + "“.");
-            }
-            published = true;
+            if (original != null) CheckReplacementMetadata(original, current!, output);
+            // Revalidate the selected drive/share binding; all renames still use the held handles.
+            using var finalDirectory = OpenDirectory(this.path);
+            if (finalDirectory.DirectoryId != directoryId) throw new IOException(StaleMessage);
+            Publish(directory, handle, original, name, "recovery");
         }
-        finally { if (!published) _ = MarkForDeletion(handle); }
+        catch (Exception ex)
+        {
+            directory.CleanupFailedStaging(handle, temporary, name, ex);
+            throw;
+        }
     }
 
     private static void CheckReplacementMetadata(SafeFileHandle original, FileState state, FileStream output)
@@ -222,20 +215,47 @@ public sealed class AvaExportDestination
         }
     }
 
-    private static string UniqueName(string purpose, string extension) => ".ava-" + purpose + "-" + Guid.NewGuid().ToString("N") + extension;
+    internal static void Publish(AvaExportWindows directory, SafeFileHandle stage, SafeFileHandle? original, string name, string recoveryPurpose)
+    {
+        if (original == null)
+        {
+            directory.MoveAndVerify(stage, name);
+            return;
+        }
+        // Two non-replacing renames, not a transaction. If the original's move fails or
+        // the reply is lost, the user must have both names. Do not retry by pathname.
+        var recovery = UniqueName(recoveryPurpose, ".bak");
+        var recoveryPath = Path.Combine(directory.DisplayPath, recovery);
+        void Recover()
+        {
+            try { directory.MoveAndVerify(original, recovery); }
+            catch (IOException ex)
+            {
+                throw new IOException("Die bisherige Datei konnte nicht sicher verschoben werden. Prüfen Sie Zieldatei und Sicherung „"
+                    + recoveryPath + "“. " + ex.Message, ex);
+            }
+        }
+        PublishReplacement(Recover, () => directory.MoveAndVerify(stage, name),
+            () => directory.MoveAndVerify(original, name), recoveryPath);
+        if (!MarkForDeletion(original))
+            throw new IOException("Datei gespeichert; die bisherige Datei konnte unter „" + recoveryPath + "“ nicht sicher entfernt werden.");
+    }
+
+    // Avoid leading dots: SMB servers may synthesize Hidden for dotfiles.
+    internal static string UniqueName(string purpose, string extension) => "ava-" + purpose + "-" + Guid.NewGuid().ToString("N") + extension;
 
     private static string Normalize(string path)
     {
         var fullPath = Path.GetFullPath(path);
         var relative = fullPath[(Path.GetPathRoot(fullPath)?.Length ?? 0)..];
         if (fullPath.StartsWith(@"\\?\", StringComparison.Ordinal) || fullPath.StartsWith(@"\\.\", StringComparison.Ordinal)
-            || string.IsNullOrEmpty(Path.GetFileName(fullPath)) || relative.Contains(':')
-            || relative.Split(['\\', '/']).Any(part => part.EndsWith('.') || part.EndsWith(' ')))
+            || string.IsNullOrEmpty(Path.GetFileName(fullPath))
+            || relative.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries).Any(IsInvalidComponent))
             throw new InvalidDataException("Der Exportpfad enthält einen mehrdeutigen Windows-Dateinamen oder Datenstrom. Wählen Sie einen normalen Dateipfad.");
         return fullPath;
     }
 
-    private sealed record FileState(FileId Id, long Length, DateTime CreationUtc, DateTime WriteUtc, FileAttributes Attributes, string Sha256);
+    private sealed record FileState(FileIdentity Id, long Length, DateTime CreationUtc, DateTime WriteUtc, FileAttributes Attributes, string Sha256);
     private static FileState Capture(SafeFileHandle handle)
     {
         using var stream = BorrowReadStream(handle);

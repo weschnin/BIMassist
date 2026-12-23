@@ -601,7 +601,7 @@ internal static class QuantityRunWindowTests
         Console.WriteLine("PASS: actual DataGrid header sorts numeric values in both directions and with grouping.");
     }
 
-    internal static void TwoActionRowsAndMissingCallbacks()
+    internal static void SingleActionRowAndMissingCallbacks()
     {
         bool? missing = null;
         var changes = new List<AvaQuantityViewSettings>();
@@ -609,7 +609,7 @@ internal static class QuantityRunWindowTests
         try
         {
             var toolbars = Toolbars(window).OrderBy(System.Windows.Controls.Grid.GetRow).ToArray();
-            Check(toolbars.Length == 2, "The window must use only a calculation/model row and a file row.");
+            Check(toolbars.Length == 1, "Calculation, model and export actions must share one row.");
             var runOptions = RunOptions(window);
             Check(runOptions.Orientation == Orientation.Horizontal
                 && runOptions.Children.OfType<TextBlock>().Any(text => text.Text == "Gruppierung:")
@@ -617,12 +617,11 @@ internal static class QuantityRunWindowTests
                 "Grouping and visible-only scope must remain together in the heading options row.");
             Check(toolbars[0].Children.OfType<Button>().Select(button => button.Content?.ToString())
                 .SequenceEqual(["Mengenermittlung ▾", "Tabellenzeilen ▾", "Revit-Auswahl markieren",
-                    "Fehlende Elemente ▾", "Nicht geprüfte Elemente ▾"]),
-                "The calculation/model row must group recalculation and actions on selected, missing or unreviewed elements.");
-            Check(toolbars[1].Children.OfType<Button>().Select(button => button.Content?.ToString())
-                .SequenceEqual(["Alle Datensätze als geprüft markieren", "Alle Datensätze als geprüft demarkieren",
-                    "X31 Menge ▾", "X82 LV ▾", "Excel exportieren"]),
-                "Bulk status, exports and viewers are grouped in the second row.");
+                    "Fehlende Elemente ▾", "Nicht geprüfte Elemente ▾", "X31 Menge ▾", "X82 LV ▾"]),
+                "Only the seven requested actions must appear, in order, without bulk review buttons.");
+            var x31 = Button(window, "X31 Menge ▾");
+            Check(MenuLabels(x31).SequenceEqual(["Menge exportieren", "X31 betrachten", "Excel exportieren"])
+                && !((MenuItem)x31.ContextMenu.Items[2]).IsEnabled, "Excel must be the third X31 action and be disabled without an Excel callback.");
             Check(missing == null, "Initialization must not post missing actions.");
             var missingButton = Button(window, "Fehlende Elemente ▾");
             Check(MenuLabels(missingButton).SequenceEqual(["Fehlende Elemente isolieren", "Fehlende Elemente selektieren"]),
@@ -667,7 +666,11 @@ internal static class QuantityRunWindowTests
             var uncomputedButton = Button(freshPane, "Nicht geprüfte Elemente ▾");
             Check(run.IsEnabled && excludedButton.IsEnabled && !uncomputedButton.IsEnabled && updates == 0 && recalculations == 0 && excluded.Count == 0,
                 "Recalculation and exclusion review are available without a saved run; unreviewed items require one.");
-            Check(Toolbars(freshPane).All(row => row.DesiredSize.Width <= row.ActualWidth + 1), "Action rows must fit at the pane minimum width.");
+            var row = Toolbars(freshPane).Single();
+            var bounds = row.Children.OfType<Button>().Select(button => new Rect(button.TranslatePoint(new Point(), freshPane), button.RenderSize)).ToArray();
+            Check(bounds.All(button => button.Width > 0 && button.Right <= freshPane.ActualWidth - 12 && button.Top == bounds[0].Top)
+                && bounds.Zip(bounds.Skip(1), (left, right) => left.Right <= right.Left).All(fits => fits),
+                "All seven rendered toolbar buttons must fit on one row at the pane minimum width without overlap or clipping.");
             Check(MenuLabels(run).SequenceEqual(["Neu berechnen", "Mengen aktualisieren"])
                 && MenuLabels(excludedButton).SequenceEqual(["Ausgeschlossene Elemente isolieren", "Ausgeschlossene Elemente selektieren"])
                 && MenuLabels(uncomputedButton).SequenceEqual(["Nicht geprüfte Elemente isolieren", "Nicht geprüfte Elemente selektieren"]),
@@ -679,7 +682,7 @@ internal static class QuantityRunWindowTests
                 "Available dropdown choices must post distinct callbacks with their isolate/select intent.");
         }
         finally { ClosePane(freshPane); }
-        Console.WriteLine("PASS: two ordered toolbar rows, action dropdown callbacks, scope defaults, and settings controls (real WPF).");
+        Console.WriteLine("PASS: single ordered toolbar row, action dropdown callbacks, scope defaults, and settings controls (real WPF).");
     }
 
     internal static void ExcelCapturesCurrentPresentation()
@@ -705,7 +708,7 @@ internal static class QuantityRunWindowTests
             window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             id.DisplayIndex = 4;
             result.Width = 185;
-            Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            InvokeMenu(Button(window, "X31 Menge ▾"), "Excel exportieren");
             var expectedColumns = grid.Columns.OrderBy(column => column.DisplayIndex).Where(column => column.Visibility == Visibility.Visible)
                 .Select(column => column.SortMemberPath == "RevitElementIdNumber" ? "RevitElementId" : column.SortMemberPath).ToArray();
             Check(exported != null && exported.Columns.Select(column => column.Key).SequenceEqual(expectedColumns)
@@ -727,7 +730,7 @@ internal static class QuantityRunWindowTests
             Choose(window, "Keine Gruppierung");
             grid.Items.SortDescriptions.Clear();
             grid.Items.SortDescriptions.Add(new("Result", System.ComponentModel.ListSortDirection.Ascending));
-            Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            InvokeMenu(Button(window, "X31 Menge ▾"), "Excel exportieren");
             Check(exported.Rows.Select(row => row[idIndex]).SequenceEqual(["00014", "00013", "00012"])
                 && exported.Rows.All(row => Equals(row[exported.Columns.ToList().FindIndex(column => column.Key == "GroupingValue")], "")),
                 "Each export must recapture current sorting and grouping, not reuse a stale table.");
@@ -768,7 +771,7 @@ internal static class QuantityRunWindowTests
             Toggle(unit, "(Leer)");
             Invoke(unit, "Anwenden");
             Check(GridIds(grid).SequenceEqual(["10", "2"]), "Different column filters must be ANDed.");
-            Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            InvokeMenu(Button(window, "X31 Menge ▾"), "Excel exportieren");
             var idIndex = Array.FindIndex(exported!.Columns.ToArray(), column => column.Key == "RevitElementId");
             Check(exported.Rows.Select(row => row[idIndex]).SequenceEqual(GridIds(grid)), "Excel must use the filtered view order and rows.");
             Check(window.CurrentRun?.Records.SequenceEqual(records) == true, "Filtering must not alter the run used by the source exports.");
@@ -814,7 +817,7 @@ internal static class QuantityRunWindowTests
             var idHeader = ColumnHeader(grid, "RevitElementIdNumber");
             Check(idHeader.FontWeight == FontWeights.Bold && ReferenceEquals(idHeader.ContextMenu, grid.ContextMenu),
                 "A filtered header must visibly stay marked after sorting and retain the column-selection menu.");
-            Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            InvokeMenu(Button(window, "X31 Menge ▾"), "Excel exportieren");
             Check(exported.Columns[idIndex].Header == "Revit-ElementID" && exported.Rows.Select(row => row[idIndex]).SequenceEqual(GridIds(grid)),
                 "A filter mark must not alter the exported header or the filtered numeric sort order.");
 
@@ -902,12 +905,12 @@ internal static class QuantityRunWindowTests
         var window = WithSettings(Run(), new(), _ => { }, excel: _ => posts++);
         try
         {
-            Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            InvokeMenu(Button(window, "X31 Menge ▾"), "Excel exportieren");
             Check(posts == 0 && Status(window).Text.Contains("Keine Datensätze"),
                 "An empty run must visibly explain why Excel export cannot proceed, without posting an empty table.");
             window.SetRun(Run(Record()));
             foreach (var column in Grid(window).Columns) column.Visibility = Visibility.Collapsed;
-            Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            InvokeMenu(Button(window, "X31 Menge ▾"), "Excel exportieren");
             Check(posts == 1, "Hiding all optional columns must still allow export of the mandatory columns.");
             var captured = window.CaptureTable();
             Check(captured.Columns.Select(column => column.Header).SequenceEqual(["BGK", "Typ", "Beschreibung"])
@@ -924,7 +927,7 @@ internal static class QuantityRunWindowTests
             showColumn.IsChecked = true;
             showColumn.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Check(Grid(window).Columns[0].Visibility == Visibility.Visible, "The all-hidden state must be recoverable through the table menu.");
-            Button(window, "Excel exportieren").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            InvokeMenu(Button(window, "X31 Menge ▾"), "Excel exportieren");
             Check(posts == 2 && window.CaptureTable().Columns.Count == 4,
                 "Excel export must include the restored optional column.");
         }

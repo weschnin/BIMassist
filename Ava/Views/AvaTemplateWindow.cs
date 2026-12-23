@@ -32,7 +32,9 @@ public sealed class AvaTemplateWindow : Window
     private readonly W.Button bgkCollapseAll;
     private readonly W.Button lvExpandAll;
     private readonly W.Button lvCollapseAll;
-    private readonly W.TabItem quantityTab = new() { Header = "8 Mengenermittlung" };
+    private readonly W.TabItem mappingTab = new() { Header = "Zuordnungen" };
+    private readonly W.TabItem quantityTab = new() { Header = "Mengenermittlung" };
+    private readonly W.Button validationButton;
     private bool closing;
     private bool closed;
 
@@ -57,8 +59,30 @@ public sealed class AvaTemplateWindow : Window
     internal bool IsStopping => shuttingDown || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished || Environment.HasShutdownStarted;
     internal void ShowStatus(string message) => status.Text = message;
 
-    internal void SetQuantityContent(UIElement? content) => quantityTab.Content = content
-        ?? EditorUi.Text("Für die Mengenermittlung ein Revit-Projekt öffnen und LV/AVA dort aufrufen.");
+    internal void SetQuantityContent(UIElement? content)
+    {
+        if (quantityTab.Content is AvaQuantityRunWindow previous) previous.EditPositionRequested -= EditMeasuredPosition;
+        quantityTab.Content = content ?? EditorUi.Text("Für die Mengenermittlung ein Revit-Projekt öffnen und LV/AVA dort aufrufen.");
+        if (content is AvaQuantityRunWindow current) current.EditPositionRequested += EditMeasuredPosition;
+    }
+
+    private void EditMeasuredPosition(AvaQuantityRecord record)
+    {
+        if (closed || closing || IsStopping || childEditors.IsBusy || !quantityTab.IsSelected) return;
+        var matches = editor.Document.Mappings.Where(rule => rule.Id == record.MatchedRuleId).Take(2).ToArray();
+        if (matches.Length == 1)
+        {
+            var rule = matches[0];
+            var positions = rule.Positions.Where(position => position.Id == record.MatchedPositionId).Take(2).ToArray();
+            if (positions.Length == 1 && string.Equals(positions[0].LvItemId, record.LvItemId, StringComparison.Ordinal))
+            {
+                EditPosition(rule, positions[0]);
+                return;
+            }
+        }
+        (quantityTab.Content as AvaQuantityRunWindow)?.ShowStatus(
+            "Die Leistungsposition dieses Mengendatensatzes ist in der aktuellen Vorlage nicht eindeutig zugeordnet. Bitte die Mengenermittlung neu berechnen.");
+    }
 
     internal void ShowQuantityTab() => quantityTab.IsSelected = true;
 
@@ -175,13 +199,10 @@ public sealed class AvaTemplateWindow : Window
                 .Single(item => Equals(item.Tag, BIMassist.UI.Services.ThemeService.Current))));
         var toolbar = new W.WrapPanel(); topbar.Children.Add(toolbar);
         toolbar.Children.Add(EditorUi.Button("Neu", () => { if (ConfirmPending()) { editor.New(); importedTemplatePath = null; childEditors.Cancel(); ResetMappingTree(); Refresh(); } }));
-        toolbar.Children.Add(EditorUi.Button("Öffnen…", () => Open(false)));
+        toolbar.Children.Add(EditorUi.Button("Öffnen…", Open));
         toolbar.Children.Add(EditorUi.Button("Speichern", () => Save(false)));
         toolbar.Children.Add(EditorUi.Button("Speichern unter…", () => Save(true)));
-        var importTemplate = EditorUi.Button("AVA-Vorlage importieren…", () => Open(true));
-        importTemplate.Margin = new Thickness(12, 0, 7, 7);
-        toolbar.Children.Add(importTemplate);
-        toolbar.Children.Add(EditorUi.Button("AVA-Vorlage exportieren…", Export));
+
 
         activeTemplatePath.Name = "TemplateFilePath"; RegisterName(activeTemplatePath.Name, activeTemplatePath);
         var templatePathBorder = new W.Border
@@ -193,7 +214,7 @@ public sealed class AvaTemplateWindow : Window
         };
         templatePathBorder.SetResourceReference(W.Border.BorderBrushProperty, "Brush.Border");
         W.DockPanel.SetDock(templatePathBorder, W.Dock.Top); root.Children.Add(templatePathBorder);
-        var notice = EditorUi.Text("Die Prüfliste wird aus der Vorlage abgeleitet. Register 8 berechnet mit dem aktuellen Bearbeitungsstand der Vorlage; die Vorlagendatei wird dabei nicht gespeichert.");
+        var notice = EditorUi.Text("Die Prüfliste wird aus der Vorlage abgeleitet. Die Mengenermittlung berechnet mit dem aktuellen Bearbeitungsstand der Vorlage; die Vorlagendatei wird dabei nicht gespeichert.");
         W.DockPanel.SetDock(notice, W.Dock.Top); root.Children.Add(notice);
         workspaceWarning.Name = "WorkspaceWarning"; RegisterName(workspaceWarning.Name, workspaceWarning);
         workspaceWarning.Visibility = Visibility.Collapsed;
@@ -201,13 +222,13 @@ public sealed class AvaTemplateWindow : Window
         W.DockPanel.SetDock(workspaceWarning, W.Dock.Top); root.Children.Add(workspaceWarning);
         W.DockPanel.SetDock(status, W.Dock.Bottom); root.Children.Add(status);
         var tabs = new W.TabControl { Name = "EditorTabs" }; RegisterName(tabs.Name, tabs); root.Children.Add(tabs);
-        tabs.Items.Add(new W.TabItem { Header = "1  Profil / Prüfumfang", Content = ProfileTab() });
-        tabs.Items.Add(new W.TabItem { Header = "2  BGK-Katalog", Content = CatalogTab("bgk") });
-        tabs.Items.Add(new W.TabItem { Header = "3  LV-Katalog", Content = CatalogTab("lv") });
-        tabs.Items.Add(new W.TabItem { Header = "4  Parameter-Katalog", Content = CatalogTab("parameters") });
-        tabs.Items.Add(new W.TabItem { Header = "5  Zuordnungen", Content = MappingTab() });
+        var bgkTab = new W.TabItem { Header = "BGK-Katalog", Content = CatalogTab("bgk") };
+        var lvTab = new W.TabItem { Header = "LV-Katalog", Content = CatalogTab("lv") };
+        tabs.Items.Add(bgkTab);
+        tabs.Items.Add(lvTab);
+        mappingTab.Content = MappingTab();
+        tabs.Items.Add(mappingTab);
         AddColumn(checklist, "Art", "Kind", 130); AddColumn(checklist, "Gilt für", "AppliesTo", 290); AddColumn(checklist, "Abgeleitete Anforderung", "Requirement", 1, true);
-        tabs.Items.Add(new W.TabItem { Header = "6  Abgeleitete Prüfliste", Content = checklist });
         diagnostics.RowHeight = double.NaN; // Override the shared single-line row height so wrapped cells can grow.
         AddColumn(diagnostics, "Schweregrad", nameof(Diagnostic.SeverityLabel), 115);
         AddColumn(diagnostics, "Bereich (BGK, Typ)", nameof(Diagnostic.Path), 230);
@@ -243,7 +264,11 @@ public sealed class AvaTemplateWindow : Window
         };
         validation.Children.Add(diagnostics);
         W.Grid.SetRow(detailPanel, 1); validation.Children.Add(detailPanel);
-        tabs.Items.Add(new W.TabItem { Header = "7  Validierung", Content = validation });
+        validationButton = AddWindowButton("ShowValidation", "Validierung", validation);
+        validationButton.Margin = new Thickness(12, 0, 7, 7);
+        AddWindowButton("ShowProfile", "Profil / Prüfumfang", ProfileTab());
+        AddWindowButton("ShowParameterCatalog", "Parameter-Katalog", CatalogTab("parameters"));
+        AddWindowButton("ShowChecklist", "Abgeleitete Prüfliste", checklist);
         SetQuantityContent(null);
         tabs.Items.Add(quantityTab);
         diagnostics.MouseDoubleClick += (_, e) =>
@@ -254,11 +279,11 @@ public sealed class AvaTemplateWindow : Window
         tabs.SelectionChanged += (_, e) =>
         {
             if (!ReferenceEquals(e.Source, tabs)) return;
-            if (e.RemovedItems.Contains(tabs.Items[1])) restoreBgkViewport = EditorUi.RememberTreeScroll(bgkCatalogTree);
-            if (e.RemovedItems.Contains(tabs.Items[2])) restoreLvViewport = EditorUi.RememberTreeScroll(lvCatalogTree);
-            if (e.AddedItems.Contains(tabs.Items[1]) && restoreBgkViewport != null)
+            if (e.RemovedItems.Contains(bgkTab)) restoreBgkViewport = EditorUi.RememberTreeScroll(bgkCatalogTree);
+            if (e.RemovedItems.Contains(lvTab)) restoreLvViewport = EditorUi.RememberTreeScroll(lvCatalogTree);
+            if (e.AddedItems.Contains(bgkTab) && restoreBgkViewport != null)
                 Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, restoreBgkViewport);
-            if (e.AddedItems.Contains(tabs.Items[2]) && restoreLvViewport != null)
+            if (e.AddedItems.Contains(lvTab) && restoreLvViewport != null)
                 Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, restoreLvViewport);
             RefreshDerived();
         };
@@ -285,6 +310,32 @@ public sealed class AvaTemplateWindow : Window
         Content = root;
         Loaded += LoadWorkspace;
         Refresh();
+
+        W.Button AddWindowButton(string name, string title, UIElement content)
+        {
+            Window? window = null;
+            var button = EditorUi.Button(title, () =>
+            {
+                if (!IsVisible || closed || closing || IsStopping || childEditors.IsBusy) return;
+                if (window != null) { window.Activate(); return; }
+                RefreshDerived();
+                var child = new Window
+                {
+                    Title = title, Owner = this, ShowInTaskbar = false,
+                    Width = 1040, Height = 620, MinWidth = 680, MinHeight = 400,
+                    WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = content
+                };
+                BIMassist.UI.Services.ThemeService.Apply(child);
+                child.Resources[typeof(W.Button)] = child.FindResource("OutlineButton");
+                child.Closed += (_, _) => { child.Content = null; window = null; };
+                window = child;
+                child.Show();
+            });
+            button.Name = name;
+            RegisterName(name, button);
+            toolbar.Children.Add(button);
+            return button;
+        }
     }
     private void LoadWorkspace(object sender, RoutedEventArgs e)
     {
@@ -400,8 +451,8 @@ public sealed class AvaTemplateWindow : Window
             }
             void AddModelMenu(W.WrapPanel group, string name, string label, string tip, params (string Caption, Action Run)[] choices)
             {
-                (string Caption, Action? Invoke)[] actions = choices.Select(choice =>
-                    (choice.Caption, (Action)(() => bgkNavigation.Run(choice.Run)))).ToArray();
+                var actions = choices.Select<(string Caption, Action Run), (string Caption, Action? Invoke)>(choice =>
+                    (choice.Caption, () => bgkNavigation.Run(choice.Run))).ToArray();
                 var button = EditorUi.ActionMenuButton(label, actions);
                 button.Name = name; button.ToolTip = tip; button.IsEnabled = false;
                 RegisterName(name, button); bgkRevitButtons.Add(button); group.Children.Add(button);
@@ -992,7 +1043,7 @@ public sealed class AvaTemplateWindow : Window
     private void CommitAndRevealMapping(MappingRule result)
     {
         editor.UpsertMapping(result);
-        if (FindName("EditorTabs") is W.TabControl tabs) tabs.SelectedIndex = 4;
+        mappingTab.IsSelected = true;
         RefreshMappings("rule:" + result.Id, reveal: true);
         RefreshDerived(); MarkTitle();
     }
@@ -1023,7 +1074,7 @@ public sealed class AvaTemplateWindow : Window
         string kind = typeNumber == null ? "BGK" : "Typ";
         var matches = editor.Document.Mappings.Where(rule => rule.BgkKey == bgkKey
             && (typeNumber == null || rule.TypeNumber == typeNumber)).ToArray();
-        if (FindName("EditorTabs") is W.TabControl tabs) tabs.SelectedIndex = 4;
+        mappingTab.IsSelected = true;
         RefreshMappings(node => node.Kind == kind && node.BgkKey == bgkKey && node.TypeNumber == typeNumber,
             reveal: true, expandTarget: true);
         if (entry.Types.Count == 0)
@@ -1063,7 +1114,11 @@ public sealed class AvaTemplateWindow : Window
         var selected = SelectedMapping;
         if (selected?.Rule is not { } rule) { EditorUi.Error(this, new InvalidDataException("Zuerst eine Zuordnung oder ihre Leistungsposition auswählen.")); return; }
         if (edit && selected.Position == null) return;
-        var current = edit ? selected.Position : null;
+        EditPosition(rule, edit ? selected.Position : null);
+    }
+
+    private void EditPosition(MappingRule rule, MappingPosition? current)
+    {
         var unavailable = rule.Positions.Where(p => p.Id != current?.Id).Select(p => p.LvItemId).ToHashSet(StringComparer.Ordinal);
         ShowEditor(() => new PositionEditorWindow(editor.Document, current, unavailable), child => child.Result, result => {
             var copy = TemplateJson.Copy(rule);
@@ -1178,11 +1233,11 @@ public sealed class AvaTemplateWindow : Window
         }
         Apply(tree);
     }
-    private void Open(bool import)
+    private void Open()
     {
-        var dialog = AvaFileDialogs.OpenTemplate(import);
+        var dialog = AvaFileDialogs.OpenTemplate();
         if (dialog.ShowDialog(this) != true) return;
-        OpenPath(dialog.FileName, import);
+        OpenPath(dialog.FileName, import: false);
     }
     internal bool OpenPath(string path, bool import)
     {
@@ -1258,15 +1313,9 @@ public sealed class AvaTemplateWindow : Window
         }
         catch (Exception ex) when (IsSaveError(ex)) { ReportError(ex); RefreshDerived(); return false; }
     }
-    private void Export()
-    {
-        try
-        {
-            var dialog = SaveDialog("AVA-Vorlage exportieren"); if (dialog.ShowDialog(this) != true) return;
-            ExportPath(dialog.FileName);
-        }
-        catch (Exception ex) when (IsSaveError(ex)) { ReportError(ex); }
-    }
+
+
+    // Non-UI entry point for portable-copy validation; no workspace action invokes it.
     internal void ExportPath(string path)
     {
         if (closed || closing || IsStopping) return;
@@ -1592,6 +1641,9 @@ public sealed class AvaTemplateWindow : Window
     {
         var findings = TemplateValidator.Validate(editor.Document);
         diagnostics.ItemsSource = findings; checklist.ItemsSource = ChecklistBuilder.Build(editor.Document);
+        validationButton.Content = findings.Count == 0 ? "Validierung" : $"Validierung ({findings.Count})";
+        if (findings.Count > 0) validationButton.SetResourceReference(W.Control.BorderBrushProperty, "Brush.Warning");
+        else validationButton.ClearValue(W.Control.BorderBrushProperty);
         status.Text = $"{editor.Document.Mappings.Count} Zuordnungen · {editor.Document.Mappings.Sum(m => m.Positions.Count)} Leistungspositionen · {findings.Count(d => d.Severity == DiagnosticSeverity.Error)} Fehler · {findings.Count(d => d.Severity == DiagnosticSeverity.Warning)} Hinweise · Prüfliste = Anforderungen, keine Modellbefunde";
     }
     private void RefreshCatalogs()
@@ -1618,6 +1670,10 @@ public sealed class AvaTemplateWindow : Window
             var selected = navigation.BeforeRebuild();
             var expansion = isBgk ? bgkCatalogTreeExpansion : lvCatalogTreeExpansion;
             var nodes = isBgk ? CatalogTreeModel.BuildBgk(editor.Document, filter) : CatalogTreeModel.BuildLv(editor.Document, filter, includeUnresolved: true);
+            FontWeight CatalogWeight(CatalogTreeNode node) => isBgk
+                ? (node.Key.StartsWith("bgk:", StringComparison.Ordinal) || node.Key.StartsWith("typ:", StringComparison.Ordinal)
+                    ? FontWeights.SemiBold : FontWeights.Normal)
+                : (node.IsLvSupplement || node.IsLvProjectTitle ? FontWeights.Bold : FontWeights.Normal);
             if (isBgk) refreshingBgkCatalogTree = true; else refreshingLvCatalogTree = true;
             try
             {
@@ -1627,7 +1683,7 @@ public sealed class AvaTemplateWindow : Window
                     {
                         Tag = node,
                         Padding = TreeRowPadding,
-                        Header = TreeRowHeader(node.Label, node.IsLvSupplement || node.IsLvProjectTitle ? FontWeights.Bold : FontWeights.Normal),
+                        Header = TreeRowHeader(node.Label, CatalogWeight(node)),
                         IsExpanded = expansion.GetValueOrDefault(node.Identity)
                     };
                     EditorUi.SelectTreeItemOnClick(item);
@@ -1656,7 +1712,7 @@ public sealed class AvaTemplateWindow : Window
                         if (row.Header is W.TextBlock header)
                         {
                             header.Text = node.Label;
-                            header.FontWeight = node.IsLvSupplement || node.IsLvProjectTitle ? System.Windows.FontWeights.Bold : System.Windows.FontWeights.Normal;
+                            header.FontWeight = CatalogWeight(node);
                         }
                     },
                     node => node.Children);
@@ -1675,7 +1731,7 @@ public sealed class AvaTemplateWindow : Window
         var rows = editor.Document.ParameterCatalog.Entries.Select(p => new CatalogRow(p.Guid.ToString(), p.Spec, p.Name, p.Group));
         catalog.ItemsSource = rows.Where(r => r.ToString().Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
     }
-    private static W.TreeView CatalogTree() => new() { Margin = new Thickness(0, 6, 6, 6), Padding = new Thickness(0, 4, 4, 4) };
+    private static W.TreeView CatalogTree() => new() { Margin = new Thickness(38, 6, 6, 6), Padding = new Thickness(0, 4, 4, 4) };
     private static W.DataGrid Table() => new() { AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false, CanUserDeleteRows = false, SelectionMode = W.DataGridSelectionMode.Single, HeadersVisibility = W.DataGridHeadersVisibility.Column, GridLinesVisibility = W.DataGridGridLinesVisibility.Horizontal, Margin = new Thickness(6), EnableRowVirtualization = true };
     private void AddColumn(W.DataGrid grid, string header, string path, double width, bool star = false)
     {

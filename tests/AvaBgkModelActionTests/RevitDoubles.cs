@@ -127,7 +127,7 @@ public static class ModelPathUtils
 {
     public static string ConvertModelPathToUserVisiblePath(ModelPath path) => path.UserVisiblePath;
 }
-public class Element
+public partial class Element
 {
     public Document Document { get; set; } = null!;
     public ElementId Id { get; set; } = new(1);

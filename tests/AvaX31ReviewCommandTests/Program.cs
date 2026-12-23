@@ -32,7 +32,7 @@ internal static class Program
         QuantityRunWindowTests.SettingsRoundTripAndRefresh();
         QuantityRunWindowTests.CloseCapturesSettledColumnOrder();
         QuantityRunWindowTests.SortByHeader();
-        QuantityRunWindowTests.TwoActionRowsAndMissingCallbacks();
+        QuantityRunWindowTests.SingleActionRowAndMissingCallbacks();
         QuantityRunWindowTests.ExcelCapturesCurrentPresentation();
         QuantityRunWindowTests.ExcelEmptyStateIsVisible();
         QuantityRunWindowTests.LatestAttemptRemainsSeparateFromTheTable();
@@ -218,7 +218,7 @@ internal static class Program
                 "Isolate must be a separate action using the selected row's Revit IDs.");
             QuantityRunWindowTests.ShowPane(runWindow);
             runWindow.UpdateLayout();
-            Check(QuantityRunWindowTests.Toolbars(runWindow).OrderBy(Grid.GetRow).ElementAt(1).Children.OfType<ComboBox>().Count() == 0,
+            Check(!QuantityRunWindowTests.Toolbars(runWindow).Single().Children.OfType<ComboBox>().Any(),
                 "The X31 export toolbar must not offer an identity choice, even with default legacy settings.");
             MenuClick(runButtons["X31 Menge ▾"], "Menge exportieren");
             Check(requestedX31, "X31 must post through its independent callback without an identity argument.");
@@ -297,10 +297,11 @@ internal static class Program
             && !runHost.Contains("WpfOwner.ShowModeless(", StringComparison.Ordinal),
             "Same-document refresh and project switching must reuse the editor, not open a second window.");
         Check(runHost.Contains("SetRecalculateRequest", StringComparison.Ordinal)
+            && runHost.Contains("SetUpdateRequest", StringComparison.Ordinal)
             && command.Contains("AvaQuantityTakeoffCommand.Recalculate(", StringComparison.Ordinal)
-            && command.Contains("RunWindow?.SetRun(", StringComparison.Ordinal)
+            && command.Contains("AvaQuantityTakeoffCommand.Update(", StringComparison.Ordinal)
             && !runHost.Contains("actionsEnabled: false", StringComparison.Ordinal),
-            "The saved-run window must route recalculation through ExternalEvent and refresh the same window.");
+            "The saved-run window must route both quantity actions through ExternalEvent.");
         Check(command.Contains("internal sealed class X31ReviewExternalEventHandler", StringComparison.Ordinal)
             && command.Contains("public AvaQuantityRunWindow? RunWindow", StringComparison.Ordinal)
             && command.Contains("SetX31Request()", StringComparison.Ordinal)

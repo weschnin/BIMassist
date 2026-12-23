@@ -1,6 +1,7 @@
 using System.IO;
 using System.Security.AccessControl;
 using Microsoft.Win32.SafeHandles;
+using static BIMassist.Ava.Core.AvaExportDestination;
 using static BIMassist.Ava.Core.AvaExportWindows;
 
 namespace BIMassist.Ava.Core;
@@ -12,14 +13,14 @@ internal sealed class AvaTemplateDestination
     private const string WorkingConflict = "Die geöffnete Vorlagendatei wurde außerhalb des Editors geändert oder ist nicht mehr vorhanden. Wählen Sie „Speichern unter“ mit einem anderen Dateinamen, um Ihre Änderungen zu behalten. Über „Öffnen“ können Sie die gespeicherte Vorlage neu öffnen.";
     private const string Protected = "Dieser Pfad gehört zu einem Projekt, einer anderen AVA-Vorlage, AVA-Einstellungen oder einem Quellkatalog.";
     private readonly string path;
-    private readonly FileId directoryId;
+    private readonly FileIdentity directoryId;
     private readonly FileState? approved;
     private readonly string[] protectedPaths;
     private readonly Func<IEnumerable<string?>>? currentPaths;
     private readonly string staleMessage;
     private int consumed;
 
-    private AvaTemplateDestination(string path, FileId directoryId, FileState? approved, string[] protectedPaths,
+    private AvaTemplateDestination(string path, FileIdentity directoryId, FileState? approved, string[] protectedPaths,
         Func<IEnumerable<string?>>? currentPaths, string staleMessage) =>
         (this.path, this.directoryId, this.approved, this.protectedPaths, this.currentPaths, this.staleMessage) =
         (path, directoryId, approved, protectedPaths, currentPaths, staleMessage);
@@ -39,9 +40,9 @@ internal sealed class AvaTemplateDestination
         var paths = ProtectionPaths(template, protectedPaths);
         var name = Path.GetFileName(path);
         RejectDirectPath(path, paths);
-        FileId directoryId;
+        FileIdentity directoryId;
         FileState? approved = null;
-        using (var directory = AvaTemplateWindows.OpenDirectory(path))
+        using (var directory = OpenDirectory(path))
         using (var target = directory.OpenTarget(name, forRename: false))
         {
             directoryId = directory.DirectoryId;
@@ -72,17 +73,16 @@ internal sealed class AvaTemplateDestination
         var name = Path.GetFileName(this.path);
         var paths = ProtectionPaths(template, protectedPaths.Concat(additionalPaths));
         RejectDirectPath(this.path, paths);
-        using var directory = AvaTemplateWindows.OpenDirectory(this.path);
+        using var directory = OpenDirectory(this.path);
         if (directory.DirectoryId != directoryId) throw new IOException(staleMessage);
         var temporary = UniqueName("template", ".tmp");
         using var handle = directory.CreateStaging(temporary);
         using var output = new FileStream(handle, FileAccess.ReadWrite);
-        bool published = false;
         try
         {
             prepare(output);
             output.Flush(flushToDisk: true);
-            if (currentPaths != null) paths = ProtectionPaths(template, paths.Concat(currentPaths()));
+            paths = ProtectionPaths(template, paths.Concat(currentPaths?.Invoke() ?? []));
             RejectDirectPath(this.path, paths);
             using var original = directory.OpenTarget(name, forRename: approved != null);
             CheckProtected(this.path, directoryId, original, paths);
@@ -96,60 +96,14 @@ internal sealed class AvaTemplateDestination
             }
             // Detect a changed drive/share binding before publishing; all writes remain confined
             // to the already pinned parent irrespective of a later binding change.
-            using var finalDirectory = AvaTemplateWindows.OpenDirectory(this.path);
+            using var finalDirectory = OpenDirectory(this.path);
             if (finalDirectory.DirectoryId != directoryId) throw new IOException(staleMessage);
-            if (original == null)
-            {
-                try
-                {
-                    directory.RenameSibling(handle, name);
-                    if (!directory.IsSameFileAt(handle, name))
-                        throw new IOException("Die veröffentlichte Vorlagendatei konnte am Ziel nicht durch Dateiidentität bestätigt werden.");
-                    published = true;
-                    return;
-                }
-                catch (IOException ex) when (directory.IsSameFileAt(handle, name))
-                {
-                    published = true;
-                    throw new IOException("Die Umbenennung meldete einen Fehler, aber die Dateiidentität liegt bereits am Ziel. Die Vorlage kann veröffentlicht sein; prüfen Sie „"
-                        + this.path + "“ und öffnen Sie sie erneut, bevor Sie einen weiteren Speicherversuch starten.", ex);
-                }
-            }
-
-            var recovery = UniqueName("template-recovery", ".bak");
-            var recoveryPath = Path.Combine(directory.DisplayPath, recovery);
-            void Recover()
-            {
-                try { directory.RenameSibling(original, recovery); }
-                catch (IOException ex)
-                {
-                    // A server can complete a rename before losing the response. Do not retry with
-                    // a pathname-based write; give the user both paths to check if disconnected.
-                    throw new IOException("Die bisherige Vorlage konnte nicht sicher verschoben werden. Prüfen Sie Zieldatei und Sicherung „"
-                        + recoveryPath + "“. " + ex.Message, ex);
-                }
-            }
-            // Not a transaction: an interruption can leave the recovery sibling. Publication and
-            // restoration both refuse to overwrite a name taken since the original was moved.
-            AvaExportDestination.PublishReplacement(Recover, () =>
-                {
-                    try { directory.RenameSibling(handle, name); }
-                    catch (IOException ex) when (directory.IsSameFileAt(handle, name))
-                    {
-                        throw new IOException("Die Umbenennung meldete einen Fehler, aber die Dateiidentität liegt bereits am Ziel. Die neue Vorlage kann veröffentlicht sein; prüfen Sie „"
-                            + this.path + "“ und die Sicherung „" + recoveryPath + "“.", ex);
-                    }
-                },
-                () => directory.RenameSibling(original, name), recoveryPath);
-            published = true;
-            if (!MarkForDeletion(original))
-                throw new IOException("Vorlage gespeichert; die bisherige Datei verbleibt unter „" + recoveryPath + "“.");
+            Publish(directory, handle, original, name, "template-recovery");
         }
-        finally
+        catch (Exception ex)
         {
-            if (!published && !directory.TryDeleteStagingIfStillNamed(handle, temporary, name))
-                throw new IOException("Der Speicherversuch konnte die temporäre Vorlage nicht sicher entfernen. Die Bytes wurden erhalten; prüfen Sie „"
-                    + Path.Combine(directory.DisplayPath, temporary) + "“ und „" + this.path + "“.");
+            directory.CleanupFailedStaging(handle, temporary, name, ex);
+            throw;
         }
     }
 
@@ -175,7 +129,7 @@ internal sealed class AvaTemplateDestination
         return downloadZone;
     }
 
-    private sealed record FileState(FileId Id, long Length, DateTime Creation, DateTime Write, FileAttributes Attributes, string Hash);
+    private sealed record FileState(FileIdentity Id, long Length, DateTime Creation, DateTime Write, FileAttributes Attributes, string Hash);
 
     private static FileState Capture(SafeFileHandle handle, AvaTemplate template, string path, bool checkTemplate)
     {
@@ -193,7 +147,7 @@ internal sealed class AvaTemplateDestination
                 throw new InvalidDataException("Die vorhandene Datei ist keine lesbare AVA-Vorlage und wird nicht ersetzt. Wählen Sie einen neuen Namen.", ex);
             }
         }
-        return new(AvaTemplateWindows.ReadIdentity(handle), bytes.LongLength, File.GetCreationTimeUtc(handle), File.GetLastWriteTimeUtc(handle),
+        return new(Identity(handle), bytes.LongLength, File.GetCreationTimeUtc(handle), File.GetLastWriteTimeUtc(handle),
             GetAttributes(handle), hash);
     }
 
@@ -209,28 +163,24 @@ internal sealed class AvaTemplateDestination
         if (paths.Contains(path, StringComparer.OrdinalIgnoreCase)) throw new InvalidDataException(Protected);
     }
 
-    private static void CheckProtected(string path, FileId directoryId, SafeFileHandle? target, string[] paths)
+    private static void CheckProtected(string path, FileIdentity directoryId, SafeFileHandle? target, string[] paths)
     {
-        var id = target == null ? (FileId?)null : AvaTemplateWindows.ReadIdentity(target);
+        var id = target == null ? (FileIdentity?)null : Identity(target);
         foreach (var protectedPath in paths)
         {
             // A new differently named file cannot alias a protected name. Avoid probing unrelated
             // protected locations (which may be inaccessible network shares) in that case.
             if (!id.HasValue && !SamePath(Path.GetFileName(path), Path.GetFileName(protectedPath))) continue;
             using var protectedFile = OpenProtected(protectedPath);
-            if (id.HasValue && protectedFile != null && AvaTemplateWindows.ReadIdentity(protectedFile) == id.Value)
+            if (id.HasValue && protectedFile != null && Identity(protectedFile).CouldBeSame(id.Value))
                 throw new InvalidDataException(Protected);
             // Protect an absent name in a directory also reached through UNC, a drive mapping or a junction.
             if (!SamePath(Path.GetFileName(path), Path.GetFileName(protectedPath))) continue;
             using var protectedParent = OpenProtected(Path.GetDirectoryName(protectedPath)!);
-            if (protectedParent != null && AvaTemplateWindows.ReadIdentity(protectedParent) == directoryId)
+            if (protectedParent != null && Identity(protectedParent).CouldBeSame(directoryId))
                 throw new InvalidDataException(Protected);
         }
     }
-
-    // Do not lead with a dot: SMB/Samba shares commonly map dotfiles to the Hidden attribute,
-    // which disappears when the stage is renamed to a normal AVA filename and breaks replacement.
-    private static string UniqueName(string purpose, string extension) => "ava-" + purpose + "-" + Guid.NewGuid().ToString("N") + extension;
 
     private static string Normalize(string path)
     {
@@ -238,17 +188,8 @@ internal sealed class AvaTemplateDestination
         string root = Path.GetPathRoot(full)!;
         if (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal)
             || !string.Equals(Path.GetExtension(full), ".json", StringComparison.OrdinalIgnoreCase)
-            || full[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries).Any(InvalidComponent))
+            || full[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries).Any(IsInvalidComponent))
             throw new InvalidDataException("Wählen Sie einen eindeutigen Windows-Dateinamen mit der Erweiterung .json (kein Datenstrom oder Gerätename).");
         return full;
-    }
-
-    private static bool InvalidComponent(string component)
-    {
-        if (component.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || component.EndsWith('.') || component.EndsWith(' ')) return true;
-        string device = component.Split('.', 2)[0].TrimEnd().ToUpperInvariant();
-        return device is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" ||
-            (device.Length == 4 && (device.StartsWith("COM", StringComparison.Ordinal) || device.StartsWith("LPT", StringComparison.Ordinal))
-                && "123456789¹²³".Contains(device[3]));
     }
 }

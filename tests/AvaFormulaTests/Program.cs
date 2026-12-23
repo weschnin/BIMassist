@@ -120,6 +120,19 @@ internal static class Program
             foreach (var malformed in new[] { "2[unbekannt]", "2[]", "2[kg/m", "2[kg/]", "2[/m]", "2[kg//m]", "2[kg/(m)]", "2[kg/m^2]", "2[[kg]]", "2[KG]" })
                 Reject(() => QuantityFormula.Validate(malformed, []));
         });
+        Test("tonnes and density spellings preserve mass dimensions and metric scale", () =>
+        {
+            var volume = new Dictionary<string, (decimal Value, string Unit, string Spec)>
+                { ["V"] = (500000m, "cm3", "VOLUME") };
+            Equal(1250m, QuantityFormula.EvaluateWithUnits("2.5[t/m3]*V", volume, "kg"));
+            Equal(1.25m, QuantityFormula.EvaluateWithUnits("2500[kg/m³]*V", volume, "t"));
+            Equal(2500m, UnitCatalog.Convert(2.5m, "t/m³", "kg/m3"));
+            Equal(2.5m, UnitCatalog.Convert(2500m, "kg/m³", "t/m3"));
+            var density = new Dictionary<string, (decimal Value, string Unit, string Spec)>
+                { ["D"] = (2.5m, "t/m³", "MASS_DENSITY") };
+            Equal(1.25m, QuantityFormula.EvaluateWithUnits("D*0.5[m3]", density, "t"));
+            Reject(() => QuantityFormula.EvaluateWithUnits("2.5[t]*V", volume, "kg"));
+        });
         Test("roots and powers obey precedence and preserve physical dimensions", () =>
         {
             Equal(3m, QuantityFormula.Evaluate("sqrt(9)", Empty));

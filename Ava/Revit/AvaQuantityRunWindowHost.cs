@@ -77,8 +77,8 @@ internal sealed class AvaQuantityRunWindowHost : IDisposable
                 postReadSelection: () => Post(h => h.SetReadSelectionRequest()),
                 postExcel: table => Post(h => h.SetExcelRequest(table)),
                 openX31Viewer: () => fileViewers!.OpenX31(), openX82Viewer: () => fileViewers!.OpenX82(),
-                postSetComputed: markersAvailable ? (ids, computed, fromCheckbox) =>
-                    PostMarkerAction(h => h.SetComputedRequest(ids, computed, fromCheckbox)) : null,
+                postSetComputed: markersAvailable ? (Action<IReadOnlyList<string>, bool, bool>)((ids, computed, fromCheckbox) =>
+                    PostMarkerAction(h => h.SetComputedRequest(ids, computed, fromCheckbox))) : null,
                 initiallyComputedElementIds: computedIds,
                 postUncomputedIsolation: markersAvailable
                     ? (Action<bool>)(isolate => PostMarkerAction(h => h.SetUncomputedRequest(isolate))) : null,

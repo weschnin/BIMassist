@@ -133,12 +133,13 @@ internal static class Program
                 {
                     window.Show();
                     var tabs = (TabControl)window.FindName("EditorTabs");
-                    Check(tabs.Items.Count == 8 && ((TabItem)tabs.Items[7]).Header.ToString() == "8 Mengenermittlung", "Expected a dedicated real register 8 in LV/AVA");
+                    Check(tabs.Items.Cast<TabItem>().Select(tab => tab.Header).SequenceEqual(
+                        new[] { "BGK-Katalog", "LV-Katalog", "Zuordnungen", "Mengenermittlung" }), "Expected four named work tabs in LV/AVA");
                     Check(window.Title.StartsWith("LV/AVA", StringComparison.Ordinal), "The workspace caption must start with LV/AVA");
                     Check(window.FindName("OpenQuantityTakeoff") == null, "The obsolete navigation button is still registered");
                     var name = (TextBox)window.FindName("ProfileName");
                     name.Text = "Do not discard this change";
-                    tabs.SelectedIndex = 7;
+                    tabs.SelectedIndex = 3;
                     window.UpdateLayout();
                     tabs.SelectedIndex = 0;
                     Check(window.IsVisible && name.Text == "Do not discard this change" && closePrompts == 0,
@@ -168,7 +169,7 @@ internal static class Program
                 Check(Field<TemplateEditor>(window, "editor").FilePath == null && !Field<TemplateEditor>(window, "editor").IsDirty, "failed auto-open committed bad path or dirty document");
                 var warning = (TextBlock?)window.FindName("WorkspaceWarning");
                 Check(warning != null && warning.Visibility == Visibility.Visible && warning.Text.Contains("Vorlageneditor"), "auto-open failure has no visible actionable warning");
-                ((TabControl)window.FindName("EditorTabs")).SelectedIndex = 4;
+                ((TabControl)window.FindName("EditorTabs")).SelectedIndex = 2;
                 Check(warning!.Text.Length > 0 && warning.Visibility == Visibility.Visible, "validation refresh hid auto-open warning");
                 window.Show(); window.Close();
                 Check(File.ReadAllText(path) == "corrupt source - preserve me", "failed auto-open overwrote source");
@@ -208,7 +209,7 @@ internal static class Program
                     window.ShowQuantityTab();
                     var draftSnapshot = window.CaptureTakeoffTemplate();
                     Reject(() => TemplateEditor.EnsureValid(TemplateJson.Deserialize(draftSnapshot.Json)), "FORMULA_DIMENSION");
-                    Check(window.IsVisible && reportedErrors.Count == 0 && ((TabControl)window.FindName("EditorTabs")).SelectedIndex == 7,
+                    Check(window.IsVisible && reportedErrors.Count == 0 && ((TabControl)window.FindName("EditorTabs")).SelectedItem is TabItem { Header: "Mengenermittlung" },
                         "Opening the quantity tab must leave the editable invalid draft open without saving or throwing");
 
                     var mapping = editor.Document.Mappings.Single();
@@ -718,7 +719,7 @@ internal static class Program
                 Check(type != null && type.IsPublic, "Missing shared public AVA file-dialog factory");
                 foreach (bool import in new[] { false, true })
                 {
-                    var open = (Microsoft.Win32.OpenFileDialog)type!.GetMethod("OpenTemplate")!.Invoke(null, new object[] { import })!;
+                    var open = (Microsoft.Win32.OpenFileDialog)type!.GetMethod("OpenTemplate")!.Invoke(null, null)!;
                     CheckOpen(open, ".json");
                 }
                 foreach (var pair in new[] { ("lv", ".x82"), ("parameters", ".txt") })
@@ -742,7 +743,7 @@ internal static class Program
             Test("editor notice explains the template used by register 8", () => {
                 var window = Window(new AvaWorkspace(Path.Combine(directory, "notice-settings.json")));
                 var text = string.Join(" ", ((DockPanel)window.Content).Children.OfType<TextBlock>().Select(b => b.Text));
-                Check(text.Contains("Register 8") && text.Contains("aktuellen Bearbeitungsstand") && text.Contains("nicht gespeichert")
+                Check(text.Contains("Mengenermittlung") && text.Contains("aktuellen Bearbeitungsstand") && text.Contains("nicht gespeichert")
                     && !text.Contains("Zur Mengenermittlung"), "Editor notice must explain the snapshot and avoid retired navigation.");
                 window.Close();
             });
@@ -820,7 +821,7 @@ internal static class Program
             var snapshot = window.CaptureTakeoffTemplate();
             Check(window.IsVisible && prompts == 0 && snapshot.IsDirty && snapshot.Path == path
                 && TemplateJson.Deserialize(snapshot.Json).Name == "Saved by closing" && TemplateJson.Load(path).Name == "Remembered for navigation",
-                "Register 8 must capture the live edits without saving or closing.");
+                "Mengenermittlung must capture the live edits without saving or closing.");
             window.Close();
             Check(window.IsVisible && prompts == 1 && name.Text == "Saved by closing",
                 "Cancel must preserve the open editor and its edits.");

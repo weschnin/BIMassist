@@ -36,19 +36,20 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
 
     internal static Result Recalculate(UIApplication application, bool visibleOnly, Action<AvaQuantityRun> present,
         out string message, out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? snapshot = null,
-        IReadOnlySet<long>? computedElementIds = null)
+        Action<IReadOnlySet<long>>? presentComputed = null, Func<bool>? isCurrent = null)
     {
-        var outcome = ExecuteCore(application, visibleOnly, present, out message, true, out var attempt, snapshot, computedElementIds);
+        var outcome = ExecuteCore(application, visibleOnly, present, out message, true, out var attempt, snapshot,
+            presentComputed, isCurrent: isCurrent);
         report = attempt!;
         return outcome;
     }
 
     internal static Result Update(UIApplication application, Action<AvaQuantityRun> present,
         out string message, out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? snapshot = null,
-        IReadOnlySet<long>? computedElementIds = null, Func<bool>? isCurrent = null)
+        Action<IReadOnlySet<long>>? presentComputed = null, Func<bool>? isCurrent = null)
     {
         var outcome = ExecuteCore(application, false, present, out message, true, out var attempt, snapshot,
-            computedElementIds, incremental: true, isCurrent: isCurrent);
+            presentComputed, incremental: true, isCurrent: isCurrent);
         report = attempt!;
         return outcome;
     }
@@ -56,7 +57,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
     // A supplied scope requests a fresh calculation; only ribbon execution reopens the saved run.
     private static Result ExecuteCore(UIApplication application, bool? requestedVisibleOnly, Action<AvaQuantityRun>? present,
         out string message, bool captureReport, out AvaQuantityAttemptReport? report, AvaTakeoffTemplateSnapshot? snapshot = null,
-        IReadOnlySet<long>? computedElementIds = null, bool incremental = false, Func<bool>? isCurrent = null)
+        Action<IReadOnlySet<long>>? presentComputed = null, bool incremental = false, Func<bool>? isCurrent = null)
     {
         message = "";
         report = null;
@@ -67,6 +68,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         string? scopeDescription = null;
         string? selectedTemplatePath = null;
         string? templateDiagnostics = null;
+        IReadOnlySet<long>? computedElementIds = null;
         TakeoffResult? result = null;
         var fullSkips = new List<TakeoffSkip>();
         var reportSkips = new List<TakeoffSkip>();
@@ -80,7 +82,8 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             var document = uiDocument.Document;
             if (!document.IsValidObject || document.IsLinked) throw new InvalidDataException("Mengenermittlung benötigt das aktive Hauptmodell.");
             if (document.IsFamilyDocument) throw new InvalidDataException("Mengenermittlung steht nur in einem Projekt, nicht im Familieneditor, zur Verfügung.");
-            var previous = incremental ? AvaQuantityRunStorage.Load(document) : null;
+            var replacingRun = requestedVisibleOnly.HasValue;
+            var previous = replacingRun ? AvaQuantityRunStorage.Load(document) : null;
             if (captureReport)
             {
                 projectTitle = document.Title;
@@ -134,20 +137,30 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             var parameterChoices = new AvaParameterChoiceStore();
             var activeView = uiDocument.ActiveView;
             var visibleOnly = requestedVisibleOnly ?? AvaQuantityViewSettingsStorage.Load(document)?.VisibleOnly ?? false;
-            var selected = incremental ? uiDocument.Selection.GetElementIds().Distinct().ToArray() : [];
-            if (incremental) visibleOnly = selected.Length == 0;
-            var addressed = !incremental ? null : selected.Length > 0 ? selected
+            // A run has one template/catalog for every row and for export. Rebuild the
+            // entire main model when those rules no longer describe the saved rows.
+            var rebuild = incremental && previous != null
+                && !AvaQuantityRunFactory.CanMergeTemplates(previous.TemplateJson, TemplateJson.Serialize(template));
+            const string rebuildReason = "AVA-Vorlage oder LV/BGK-Katalog geändert; das gesamte Hauptmodell wird neu berechnet, damit keine Mengen aus unterschiedlichen Vorlagen gemischt werden.";
+            var scopedUpdate = incremental && !rebuild;
+            var selected = scopedUpdate ? uiDocument.Selection.GetElementIds().Distinct().ToArray() : [];
+            if (scopedUpdate) visibleOnly = selected.Length == 0;
+            var addressed = !scopedUpdate ? null : selected.Length > 0 ? selected
                 : X31ReviewViewCandidates.FindAddressable(document, activeView).ToArray();
-            var addressedValues = addressed?.Select(id => id.Value).ToHashSet();
+            // Omitting a previously measured row outside the requested view is not
+            // a change to that element's results. Freeze the same physical scope used
+            // by takeoff, including in-scope elements that now yield no quantity.
+            var scopedCandidates = addressed ?? (replacingRun && visibleOnly
+                ? RevitQuantityReader.ModelInstances(document, activeView.Id).Select(element => element.Id).ToArray()
+                : null);
+            var addressedValues = scopedCandidates?.Select(id => id.Value).ToHashSet();
             scopeDescription = visibleOnly
                 ? "Revit-Ansichtssichtbarkeit in „" + activeView.Name + "“ (dauerhaft in Ansicht oder Kategorie sowie temporär ausgeblendete Elemente ausgeschlossen; Zoom-/Pan-Bildausschnitt nicht maßgeblich; Elemente außerhalb des Zuschneidebereichs können dennoch enthalten sein; keine pixelgenaue Sichtbarkeits- oder Verdeckungsprüfung)"
                 : "alle Modellelement-Instanzen im aktuellen Hauptmodell";
-            if (incremental)
+            if (scopedUpdate)
                 scopeDescription = $"Mengen aktualisieren ({addressed!.Length} Revit-ID(s)): " +
                     (selected.Length > 0 ? "ausgewählte Elemente" : $"potenziell sichtbare Bauteile in „{activeView.Name}“ (Ansichts-/Zuschneidebereich; keine Verdeckungsprüfung)");
-            if (incremental && previous != null && previous.TemplateJson != TemplateJson.Serialize(template)
-                && previous.Records.Any(row => !addressedValues!.Contains(AvaQuantityRunFactory.ParseElementId(row))))
-                throw new InvalidDataException("Die AVA-Vorlage oder der Katalog wurde seit dem gespeicherten Lauf geändert. Bitte vollständig neu berechnen; der vorhandene Lauf bleibt unverändert.");
+            else if (rebuild) scopeDescription = rebuildReason + " " + scopeDescription;
             var documentIdentity = string.IsNullOrWhiteSpace(document.PathName)
                 ? "unsaved:" + document.Title : Path.GetFullPath(document.PathName);
             var transactions = new TakeoffTransactions(application, document);
@@ -168,18 +181,19 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                         throw new OperationCanceledException("Parameterauswahl abgebrochen.");
                     if (dialog.RememberSelection) parameterChoices.Remember(key, dialog.SelectedIdentity);
                     return dialog.SelectedIdentity;
-                }, visibleOnly ? activeView.Id : null, incremental ? null : defaults.Initialize, addressed),
+                }, visibleOnly ? activeView.Id : null, incremental ? null : defaults.Initialize, scopedCandidates),
                 skip =>
                 {
                     if (!captureReport) fullSkips.Add(skip);
                     else reportSkips.Add(skip);
                 }, issues.Add, null, captureReport ? reportRows.Add : null);
             if (captureReport) warningContext = WarningContext(template);
+            if (replacingRun) computedElementIds = AvaComputedElementStorage.Load(document);
             var context = templateDiagnostics + "\n\n" + ResultDiagnostics(result) + "\n\nUmfang: " + scopeDescription
                 + "\nVerknüpfte Modelle werden nicht ausgewertet.";
-            var replacesOldRows = incremental && previous != null
+            var replacesOldRows = scopedUpdate && previous != null
                 && previous.Records.Any(row => addressedValues!.Contains(AvaQuantityRunFactory.ParseElementId(row)));
-            if (result.Rows.Count == 0 && !replacesOldRows)
+            if (result.Rows.Count == 0 && (!replacesOldRows || issues.Count > 0))
             {
                 if (issues.Count > 0)
                 {
@@ -199,13 +213,14 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             var snapshots = RevitQuantityReader.ReadGroupingSnapshots(document, result.Rows.Select(row => row.ElementId));
             var runId = Guid.NewGuid();
             var created = DateTimeOffset.UtcNow;
-            var run = (incremental
+            var run = (scopedUpdate
                 ? AvaQuantityRunFactory.CreateUpdate(template, result, document.Title, path, scopeDescription, runId, created, snapshots)
                 : AvaQuantityRunFactory.Create(template, result, document.Title, path, scopeDescription, runId, created, groupingSnapshots: snapshots))
                 with { VisibleOnly = visibleOnly };
-            if (incremental)
+            if (scopedUpdate && previous != null) run = AvaQuantityRunFactory.Upsert(previous, run, addressedValues!);
+
+            void EnsureCurrentRun()
             {
-                if (previous != null) run = AvaQuantityRunFactory.Upsert(previous, run, addressedValues!);
                 var active = application.ActiveUIDocument;
                 if (AvaIdlingSubscription.IsStopping || isCurrent?.Invoke() == false || active == null
                     || !document.IsValidObject || !document.Equals(active.Document)
@@ -216,13 +231,47 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                     && (previous.RunId != current.RunId || AvaQuantityRunCodec.Serialize(previous) != AvaQuantityRunCodec.Serialize(current))))
                     throw new InvalidDataException("Der gespeicherte Mengenlauf wurde während der Aktualisierung geändert. Bitte erneut versuchen.");
             }
+
+            IReadOnlySet<long>? expectedComputed = computedElementIds;
+            var clearedCount = 0;
+            if (replacingRun)
+            {
+                EnsureCurrentRun();
+                var invalidated = AvaQuantityRunFactory.ChangedCheckedElements(previous, run, computedElementIds!, addressedValues);
+                if (invalidated.Count > 0)
+                {
+                    var clear = ConfirmClearChecked(invalidated.Count);
+                    // The modal answer applies to the exact run and checked set used by the prompt.
+                    EnsureCurrentRun();
+                    if (!AvaComputedElementStorage.Load(document).SetEquals(computedElementIds!))
+                        throw new InvalidDataException("Die Prüfmarkierungen wurden während der Berechnung geändert. Bitte erneut versuchen.");
+                    if (clear)
+                    {
+                        expectedComputed = computedElementIds!.Where(id => !invalidated.Contains(id)).ToHashSet();
+                        clearedCount = invalidated.Count;
+                    }
+                }
+            }
             storageStatus = "Speicherung des neuen Mengenlaufs nicht durch Rücklesen bestätigt.";
-            transactions.Commit("BIMassist AVA letzter Mengenermittlungslauf", () => AvaQuantityRunStorage.Save(document, run));
+            transactions.Commit("BIMassist AVA letzter Mengenermittlungslauf", () =>
+            {
+                AvaQuantityRunStorage.Save(document, run);
+                if (clearedCount > 0) AvaComputedElementStorage.Save(document, expectedComputed!);
+            });
             var persistedRun = AvaQuantityRunStorage.Load(document);
-            if (persistedRun?.RunId != run.RunId || (incremental && AvaQuantityRunCodec.Serialize(persistedRun) != AvaQuantityRunCodec.Serialize(run)))
+            if (persistedRun?.RunId != run.RunId || (replacingRun && AvaQuantityRunCodec.Serialize(persistedRun) != AvaQuantityRunCodec.Serialize(run)))
                 throw new InvalidDataException("Der gerade gespeicherte Mengenermittlungslauf konnte nicht zurückgelesen werden.");
+            if (expectedComputed != null)
+            {
+                var persistedComputed = AvaComputedElementStorage.Load(document);
+                if (!persistedComputed.SetEquals(expectedComputed))
+                    throw new InvalidDataException("Die Prüfmarkierungen konnten nach dem Speichern nicht bestätigt werden.");
+                computedElementIds = persistedComputed;
+            }
             storageStatus = $"Neuer Mengenlauf im Revit-Projekt bestätigt (Lauf-ID {persistedRun.RunId}). Dies bestätigt kein Speichern der RVT-Datei.";
+            if (clearedCount > 0) storageStatus += $" Prüfmarkierungen für {clearedCount} Revit-Element(e) zurückgesetzt.";
             if (!captureReport) warningContext = WarningContext(template);
+            if (computedElementIds != null) presentComputed?.Invoke(computedElementIds);
             if (present != null) present(persistedRun);
             else AvaQuantityRunWindowHost.Show(application, document, persistedRun);
 
@@ -245,9 +294,11 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 if (!captureReport) ShowDiagnostic(DialogTitle, warningContext != null ? "Berechnung mit Vorlagenhinweisen" : "Berechnungsstatistik",
                     message, context + "\n" + SkipDiagnostics(result));
             }
-            if (incremental)
+            if (scopedUpdate)
                 message = $"Mengen aktualisiert: {addressed!.Length} Revit-ID(s), {result.Rows.Count} neue Mengenzeile(n) für diesen Umfang, {persistedRun.Records.Count} insgesamt gespeichert."
                     + (issues.Count > 0 ? " " + IssueSummary(issues) : "");
+            else if (rebuild)
+                message = rebuildReason + " " + (string.IsNullOrEmpty(message) ? $"{persistedRun.Records.Count} Mengenzeile(n) gespeichert." : message);
             return Result.Succeeded;
         }
         catch (OperationCanceledException ex)
@@ -290,6 +341,17 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             }
         }
     }
+
+    private static bool ConfirmClearChecked(int count) => new TaskDialog(DialogTitle)
+    {
+        MainInstruction = "Prüfmarkierungen für geänderte Mengen zurücksetzen?",
+        MainContent = $"Für {count} Revit-Element(e) mit Prüfmarkierung haben sich Ergebnisdaten geändert.\n\n"
+            + "Ja: Die Markierung wird für alle Zeilen dieser Elemente zurückgesetzt.\n"
+            + "Nein: Die neuen Mengen werden gespeichert, die Markierungen bleiben erhalten.\n\n"
+            + "Unveränderte und nicht betroffene Elemente behalten ihre Markierung.",
+        CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
+        DefaultButton = TaskDialogResult.No
+    }.Show() == TaskDialogResult.Yes;
 
     private sealed class SharedDefaults(Document document, TakeoffTransactions transactions)
     {

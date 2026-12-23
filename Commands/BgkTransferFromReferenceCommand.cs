@@ -1,9 +1,7 @@
-using System.IO;
-using System.Text;
-
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using BIMassist.Ava.Core;
+using BIMassist.Ava.Revit;
 using BIMassist.Core;
 
 namespace BIMassist.Commands;
@@ -13,8 +11,20 @@ internal static class BgkReferenceImportWorkflow
 {
     internal static Result Run(UIApplication uiapp, Document? targetDocument, BgkReferenceImportWriter writer, ref string message,
         Func<UIApplication, IReadOnlyList<Document>, Document?>? selectReference = null,
-        Func<string?>? selectReport = null, Func<bool>? isCurrent = null, Action<string>? report = null)
+        Func<string?>? selectReport = null, Func<bool>? isCurrent = null, Action<string>? report = null,
+        Action<BgkReferenceTransferReport, Result>? present = null)
     {
+        var attemptedAt = DateTimeOffset.UtcNow;
+        string? targetLabel = null, targetPath = null, referenceLabel = null, referencePath = null;
+        (long TypeId, BgkTransferDecision Decision)[] rows = [];
+        void Present(Result result, string summary, bool verified = false, string? reason = null)
+        {
+            if (present == null || isCurrent?.Invoke() == false) return;
+            try { present(Snapshot(summary, verified, reason), result); }
+            catch (Exception ex) { report?.Invoke("BGK-Ergebnisbericht konnte nicht angezeigt werden: " + ex.Message); }
+        }
+        BgkReferenceTransferReport Snapshot(string summary, bool verified, string? reason = null) =>
+            new(summary, attemptedAt, targetLabel, targetPath, referenceLabel, referencePath, rows, verified, reason);
         try
         {
             var activeDocument = uiapp.ActiveUIDocument?.Document
@@ -23,6 +33,7 @@ internal static class BgkReferenceImportWorkflow
                 throw new InvalidOperationException("Das Projekt wurde seit dem Klick gewechselt oder geschlossen. Bitte erneut auslösen.");
             if (activeDocument.IsFamilyDocument)
                 throw new InvalidOperationException("Die BGK-Übernahme ist nur in einem Revit-Projekt verfügbar.");
+            targetLabel = DocumentLabel(activeDocument); targetPath = activeDocument.PathName;
             var references = References(uiapp, activeDocument);
             if (references.Length == 0)
                 throw new InvalidOperationException("Es ist kein weiteres geöffnetes Projekt als Referenz verfügbar.");
@@ -30,34 +41,42 @@ internal static class BgkReferenceImportWorkflow
             if (reference == null || isCurrent?.Invoke() == false) return Result.Cancelled;
             if (!reference.IsValidObject || reference.IsFamilyDocument || !references.Contains(reference))
                 throw new InvalidOperationException("Das Referenzprojekt wurde geschlossen oder ist nicht mehr verfügbar.");
+            referenceLabel = DocumentLabel(reference); referencePath = reference.PathName;
 
             var (targetTypes, plan) = PreparePlan(activeDocument, reference);
-            var location = "Referenz: " + DocumentLabel(reference) + "\nAktives Projekt: " + DocumentLabel(activeDocument) + "\n\n";
+            var targetKeys = targetTypes.Select(type => (type.Id.Value, type.UniqueId)).ToArray();
+            rows = targetTypes.Zip(plan, (type, decision) => (type.Id.Value, decision)).ToArray();
+            var location = "Referenz: " + referenceLabel + "\nAktives Projekt: " + targetLabel + "\n\n";
             var hasChanges = plan.Any(entry => entry.Status == BgkTransferStatus.Copy);
+            bool verified = false;
             void ShowResult()
             {
                 if (isCurrent?.Invoke() == false) return;
+                var summary = hasChanges ? "Geänderte BGK-Typwerte wurden übernommen und rückgelesen."
+                    : "Keine BGK-Typwerte geändert.";
+                if (present != null)
+                {
+                    Present(Result.Succeeded, summary, verified);
+                    return;
+                }
                 var resultDialog = new TaskDialog(hasChanges ? "BGK-Übernahme abgeschlossen" : "BGK-Abgleich")
                 {
-                    MainInstruction = hasChanges ? "Geänderte BGK-Typwerte wurden übernommen und rückgelesen."
-                        : "Keine BGK-Typwerte geändert.",
+                    MainInstruction = summary,
                     MainContent = location + Summary(plan, preview: false),
                     CommonButtons = TaskDialogCommonButtons.Ok
                 };
                 resultDialog.Show();
                 if (isCurrent?.Invoke() == false) return;
-                var skipped = plan.Where(x => x.Status is not (BgkTransferStatus.Copy or BgkTransferStatus.AlreadyIdentical)).ToArray();
-                if (skipped.Length == 0) return;
-                var reportDialog = new TaskDialog("Nicht übernommene Typen")
+                var reportDialog = new TaskDialog("BGK-Ergebnisbericht")
                 {
-                    MainInstruction = "Nicht übernommene Familien und Typen als Textdatei speichern?",
-                    MainContent = "Der Bericht enthält den Grund pro Typ.",
+                    MainInstruction = "Vollständigen BGK-Ergebnisbericht als Textdatei speichern?",
+                    MainContent = "Der Bericht enthält geprüfte Änderungen, unveränderte Typen und Gründe für nicht übernommene Typen.",
                     CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
                     DefaultButton = TaskDialogResult.No
                 };
                 if (reportDialog.Show() == TaskDialogResult.Yes && isCurrent?.Invoke() != false)
                 {
-                    try { SaveSkippedReport(skipped, selectReport ?? ChooseReportPath, activeDocument.PathName, reference.PathName, isCurrent); }
+                    try { SaveLegacyReport(Snapshot(summary, verified), selectReport ?? ChooseReportPath, isCurrent); }
                     catch (Exception ex)
                     {
                         if (isCurrent?.Invoke() != false) TaskDialog.Show("Bericht konnte nicht gespeichert werden", ex.Message);
@@ -76,27 +95,46 @@ internal static class BgkReferenceImportWorkflow
             {
                 MainInstruction = "BGK-Werte aus dem Referenzprojekt übernehmen?",
                 MainContent = location + Summary(plan, preview: true)
-                    + "\n\nAbgleich: exakter, eindeutiger Familienname + Typname."
+                    + "\n\nAbgleich: exakter, eindeutiger Familienname + Typname platzierter geometrischer Elemente."
                     + "\nÜbernommen werden abweichende, nicht leere Werte für Baugruppencode, Typnummer und Beschreibung."
-                    + "\nDas Referenzprojekt bleibt unverändert.",
+                    + "\nDie Werte gelten für alle Instanzen des jeweiligen Typs. Das Referenzprojekt bleibt unverändert.",
                 CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
                 DefaultButton = TaskDialogResult.No
             };
-            if (confirm.Show() != TaskDialogResult.Yes) return Result.Cancelled;
+            if (confirm.Show() != TaskDialogResult.Yes)
+            {
+                Present(Result.Cancelled, "BGK-Übernahme abgebrochen.", reason: "Die Übernahme wurde nicht bestätigt. Keine Werte wurden geschrieben.");
+                return Result.Cancelled;
+            }
             if (isCurrent?.Invoke() == false || !activeDocument.IsValidObject || !activeDocument.Equals(uiapp.ActiveUIDocument?.Document))
                 throw new InvalidOperationException("Das Projekt wurde während der Bestätigung gewechselt oder geschlossen. Bitte erneut auslösen.");
             if (!reference.IsValidObject)
                 throw new InvalidOperationException("Das Referenzprojekt wurde während der Bestätigung geschlossen. Bitte erneut auslösen.");
+            var (currentTypes, currentPlan) = PreparePlan(activeDocument, reference);
+            if (!targetKeys.SequenceEqual(currentTypes.Select(type => (type.Id.Value, type.UniqueId)))
+                || plan.Count != currentPlan.Count
+                || !plan.Zip(currentPlan).All(pair => pair.First.Target == pair.Second.Target
+                    && pair.First.Status == pair.Second.Status && pair.First.BlockedField == pair.Second.BlockedField
+                    && pair.First.Updates.SequenceEqual(pair.Second.Updates)))
+                throw new InvalidOperationException("Geometrische Typen oder BGK-Werte wurden während der Bestätigung geändert. Bitte erneut abgleichen.");
 
-            writer.Committed = ShowResult;
-            writer.Write(activeDocument, targetTypes, plan);
-            return Result.Succeeded;
+            writer.Committed = () => { verified = true; ShowResult(); };
+            writer.Write(activeDocument, currentTypes, currentPlan);
+            if (verified) return Result.Succeeded;
+            if (!AvaIdlingSubscription.IsStopping)
+                writer.Unconfirmed = error => Present(Result.Failed, "BGK-Übernahme nicht bestätigt.", reason: error);
+            message = "BGK-Transaktion noch nicht bestätigt; Revit prüft den Abschluss weiter.";
+            return Result.Cancelled; // Not a success; Idling still owns the unresolved transaction.
         }
         catch (Exception ex)
         {
             writer.Committed = null;
+            writer.Unconfirmed = null;
             message = ex.Message;
-            if (isCurrent?.Invoke() != false) TaskDialog.Show("BGK-Übernahme fehlgeschlagen", ex.Message);
+            if (present != null)
+                Present(Result.Failed, "BGK-Übernahme nicht bestätigt.", reason: ex.Message + (writer.IsBusy
+                    ? " Die Revit-Transaktion wird weiter geprüft." : ""));
+            else if (isCurrent?.Invoke() != false) TaskDialog.Show("BGK-Übernahme fehlgeschlagen", ex.Message);
             return Result.Failed;
         }
     }
@@ -123,11 +161,18 @@ internal static class BgkReferenceImportWorkflow
         return (types, BgkReferenceTransfer.CreatePlan(targets, source));
     }
 
-    private static ElementType[] CollectTypes(Document document) => new FilteredElementCollector(document)
-        .WhereElementIsElementType().OfType<ElementType>()
-        .Where(type => type is FamilySymbol || (type.Category?.CategoryType == CategoryType.Model
-            && BgkReferenceImportWriter.TextParameter(type, BgkTypeField.Code) != null))
-        .ToArray();
+    private static ElementType[] CollectTypes(Document document)
+    {
+        // Type parameters affect all instances of that type, but only a placed physical
+        // instance can bring a type into the transfer on either side of the match.
+        using var elements = new FilteredElementCollector(document);
+        return elements.WhereElementIsNotElementType()
+            .Where(AvaPhysicalModelCandidates.IsCandidate)
+            .Select(element => element.GetTypeId())
+            .Where(id => id != ElementId.InvalidElementId)
+            .Distinct().OrderBy(id => id.Value)
+            .Select(id => document.GetElement(id)).OfType<ElementType>().ToArray();
+    }
 
     private static BgkTargetField ReadField(ElementType type, BgkTypeField field)
     {
@@ -147,32 +192,24 @@ internal static class BgkReferenceImportWorkflow
         + "\nBGK im Referenztyp leer: " + plan.Count(x => x.Status == BgkTransferStatus.EmptyReferenceValue)
         + "\nBGK-Typparameter fehlt/ist nicht beschreibbar: " + plan.Count(x => x.Status == BgkTransferStatus.TargetUnavailable);
 
+    internal static Microsoft.Win32.SaveFileDialog ReportPicker() => new()
+    {
+        Title = "BGK-Ergebnisbericht speichern", Filter = "Textdatei (*.txt)|*.txt", FilterIndex = 1,
+        DefaultExt = ".txt", FileName = "BGK-Ergebnisbericht.txt", AddExtension = true,
+        CheckPathExists = true, CheckFileExists = false, CreatePrompt = false, CreateTestFile = false, OverwritePrompt = false
+    };
+
     private static string? ChooseReportPath()
     {
-        var save = new Microsoft.Win32.SaveFileDialog
-        {
-            Title = "Nicht übernommene Familien und Typen als neue Datei speichern",
-            Filter = "Tabellarischer Text (*.txt)|*.txt|Alle Dateien (*.*)|*.*", FilterIndex = 1,
-            DefaultExt = ".txt", FileName = "BGK-nicht-uebernommen.txt", AddExtension = true,
-            CheckPathExists = true, CreateTestFile = false, OverwritePrompt = false
-        };
+        var save = ReportPicker();
         return save.ShowDialog() == true ? save.FileName : null;
     }
 
-    private static void SaveSkippedReport(IReadOnlyList<BgkTransferDecision> skipped, Func<string?> selectReport,
-        string? targetProjectPath, string? referenceProjectPath, Func<bool>? isCurrent)
+    private static void SaveLegacyReport(BgkReferenceTransferReport report, Func<string?> selectReport, Func<bool>? isCurrent)
     {
         var path = selectReport();
         if (path == null || isCurrent?.Invoke() == false) return;
-        if (!string.Equals(Path.GetExtension(path), ".txt", StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Für den BGK-Bericht bitte eine TXT-Datei auswählen.");
-        static string Cell(string value) => value.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
-        var report = new StringBuilder("Familie\tTyp\tGrund\r\n");
-        foreach (var entry in skipped)
-            report.Append(Cell(entry.Target.FamilyName)).Append('\t').Append(Cell(entry.Target.TypeName)).Append('\t')
-                .Append(StatusText(entry)).Append("\r\n");
-        var destination = AvaExportDestination.Choose(path,
-            AvaExportDestination.UserSettingsPaths().Concat([targetProjectPath, referenceProjectPath]), target =>
+        if (report.Save(path, target =>
         {
             var confirmation = new TaskDialog("BGK – Bericht ersetzen?")
             {
@@ -181,23 +218,9 @@ internal static class BgkReferenceImportWorkflow
                 CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
                 DefaultButton = TaskDialogResult.No
             };
-            return confirmation.Show() == TaskDialogResult.Yes && isCurrent?.Invoke() != false;
-        });
-        if (destination == null || isCurrent?.Invoke() == false) return;
-        destination.Save(path, temporary => File.WriteAllText(temporary, report.ToString(), new UTF8Encoding(true)));
-        TaskDialog.Show("BGK-Übernahme", "Bericht gespeichert: " + path);
+            return confirmation.Show() == TaskDialogResult.Yes;
+        }, isCurrent)) TaskDialog.Show("BGK-Übernahme", "Bericht gespeichert: " + path);
     }
-
-    private static string StatusText(BgkTransferDecision entry) => entry.Status switch
-    {
-        BgkTransferStatus.NoExactMatch => "Kein exakter Familien-/Typ-Treffer",
-        BgkTransferStatus.AmbiguousReference => "Familien-/Typ-Schlüssel in Referenz mehrdeutig",
-        BgkTransferStatus.AmbiguousTarget => "Familien-/Typ-Schlüssel im aktiven Projekt mehrdeutig",
-        BgkTransferStatus.EmptyReferenceValue => "BGK im Referenztyp leer",
-        BgkTransferStatus.TargetUnavailable => (entry.BlockedField is { } field ? BgkReferenceImportWriter.FieldName(field) : "BGK-Typparameter")
-            + " fehlt, ist schreibgeschützt oder kein Text",
-        _ => "Übernommen"
-    };
 
     internal static string DocumentLabel(Document document) => string.IsNullOrWhiteSpace(document.PathName) ? document.Title : document.PathName;
 }

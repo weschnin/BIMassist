@@ -170,14 +170,14 @@ foreach (var (layoutError, markerError) in new (Exception?, Exception?)[]
         var raises = ExternalEvent.LastQuantityEvent!.RaiseCalls;
         var markerHandler = QuantityHandler.Last!;
         WithoutDocumentReads(() => degradedPane.SetComputed?.Invoke(["42"], true, true));
-        WithoutDocumentReads(() => degradedPane.SetComputed?.Invoke(["42"], false, false));
+        WithoutDocumentReads(() => degradedPane.SetComputed?.Invoke(["42"], false, true));
         degradedPane.ReviewUncomputed?.Invoke(true);
         Check(ExternalEvent.LastQuantityEvent.RaiseCalls == raises + (markerError == null ? 3 : 0)
             && ReferenceEquals(AvaComputedElementStorage.Ids[source], oldMarkers),
             "Do not schedule marker writes or unchecked isolation if the marker store is unreadable.");
-        Check(markerHandler.ComputedRequests.Select(request => (request.Ids.Single(), request.Computed, request.FromCheckbox))
-                .SequenceEqual(markerError == null ? [("42", true, true), ("42", false, false)] : []),
-            "The pane must route checkbox and explicit bulk intent through the quantity event without model reads at click time.");
+        Check(markerHandler.ComputedRequests.Select(request => (request.Ids.Single(), request.Computed))
+                .SequenceEqual(markerError == null ? [("42", true), ("42", false)] : []),
+            "The pane must route checkbox intent through the quantity event without model reads at click time.");
         degraded.Close();
     }
     finally

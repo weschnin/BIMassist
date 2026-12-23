@@ -12,6 +12,7 @@ internal sealed class BgkReferenceImportWriter
     private bool commitAccepted, checkedOutcome;
     internal bool IsBusy => transaction != null;
     internal Action? Committed { get; set; }
+    internal Action<string>? Unconfirmed { get; set; }
     internal Action<string>? Report { get; set; }
     internal string? LastError { get; private set; }
 
@@ -111,13 +112,23 @@ internal sealed class BgkReferenceImportWriter
                 try { callback?.Invoke(); }
                 catch (Exception ex) { Notify("BGK-Übernahme bestätigt; Ergebnisanzeige/Bericht fehlgeschlagen: " + ex.Message); }
             }
-            catch (Exception ex) { LastError = ex.Message; Committed = null; Notify("BGK-Übernahme nicht bestätigt: " + ex.Message); }
+            catch (Exception ex)
+            {
+                LastError = ex.Message; Committed = null;
+                Notify("BGK-Übernahme nicht bestätigt: " + ex.Message);
+                if (!AvaIdlingSubscription.IsStopping)
+                {
+                    try { Unconfirmed?.Invoke(ex.Message); }
+                    catch (Exception reportError) { Notify("BGK-Ergebnisbericht konnte nicht angezeigt werden: " + reportError.Message); }
+                }
+            }
+            Unconfirmed = null;
         }
         // The confirmation/report UI can pump a nested shutdown after readback.
         if (AvaIdlingSubscription.IsStopping) return;
         try { current.Dispose(); }
         catch (Exception ex) { Notify("Transaktionsbereinigung noch nicht bestätigt: " + ex.Message); return; }
-        transaction = null; target = null; expected = []; Committed = null;
+        transaction = null; target = null; expected = []; Committed = null; Unconfirmed = null;
     }
 
     private void Notify(string message) { if (AvaIdlingSubscription.IsStopping) return; try { Report?.Invoke(message); } catch { } }
