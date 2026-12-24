@@ -117,27 +117,68 @@ internal static class ExecuteTests
             Contains("alle Modellelement-Instanzen", updated!.ScopeDescription);
             Equal(2, updated.Records.Count);
         });
-        Test("a cumulative LV source reads the exact prior saved-run total and its LV unit", f =>
+        foreach (bool formula in new[] { false, true })
+        Test($"a cumulative LV {(formula ? "formula" : "direct source")} reads another position's exact saved total and unit", f =>
         {
             var template = f.Template();
+            var x82 = X82.Replace("</Itemlist>", "<Item ID=\"TargetItem\" RNoPart=\"0020\"><QU>m</QU></Item></Itemlist>", StringComparison.Ordinal);
+            template.LvCatalog = CatalogReaders.ReadX82(new MemoryStream(Encoding.UTF8.GetBytes(x82)), "missing-source.x82");
             f.Remember(template);
             Equal(Result.Succeeded, f.Execute());
             var previous = AvaQuantityRunStorage.Load(f.Document)!;
             var lv = template.EffectiveLvEntries.Single(entry => entry.Id == template.Mappings[0].Positions[0].LvItemId);
             var expected = previous.Records.Where(record => record.LvItemId == lv.Id).Sum(record => record.Result);
-            template.Mappings[0].Positions[0].Quantity = new()
-            {
-                Kind = QuantityKind.Parameter,
-                Source = new() { Kind = ParameterKind.CumulativeLvQuantity, LvItemId = lv.Id, LvUnit = lv.Unit,
-                    Name = lv.Ordinal, Spec = UnitCatalog.SpecForUnit(lv.Unit)!, Scope = ParameterScope.Instance },
-                Unit = lv.Unit
-            };
+            var source = new ParameterSource { Kind = ParameterKind.CumulativeLvQuantity, LvItemId = lv.Id, LvUnit = lv.Unit,
+                Name = lv.Ordinal, Spec = UnitCatalog.SpecForUnit(lv.Unit)!, Scope = ParameterScope.Instance };
+            var target = template.Mappings[0].Positions[0];
+            target.LvItemId = "TargetItem";
+            target.Quantity = formula
+                ? new() { Kind = QuantityKind.Formula, Source = null, Expression = $"[{lv.Ordinal}] * 2", Unit = lv.Unit,
+                    Variables = [new() { Name = lv.Ordinal, Source = source, Unit = lv.Unit }] }
+                : new() { Kind = QuantityKind.Parameter, Source = source, Unit = lv.Unit };
             AvaQuantityRun? updated = null;
             Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run,
                 out _, out _, new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, false),
                 visibleOnly: false));
-            Check(updated!.Records.Count > 0 && updated.Records.All(record => record.Result == expected && record.Unit == lv.Unit),
-                "Each cumulative source value must use the exact prior LV total without changing its catalog unit.");
+            Check(updated!.Records.Count > 0 && updated.Records.All(record => record.LvItemId == target.LvItemId
+                && record.Result == (formula ? expected * 2 : expected) && record.Unit == lv.Unit),
+                "Each target row must use the exact prior LV total (scaled in the formula) and retain its catalog unit.");
+        });
+        foreach (var change in new[] { "source", "BoQ", "OZ", "unit", "binding OZ after a fresh run" })
+        Test($"a cumulative source rejects a saved LV row when its {change} identity changes", f =>
+        {
+            var template = f.Template();
+            if (change == "binding OZ after a fresh run")
+                template.LvCatalog = CatalogReaders.ReadX82(new MemoryStream(Encoding.UTF8.GetBytes(X82.Replace("RNoPart=\"0010\"", "RNoPart=\"0020\"", StringComparison.Ordinal))), "reloaded-source.x82");
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            var previous = AvaQuantityRunStorage.Load(f.Document)!;
+            var catalog = template.LvCatalog;
+            var row = catalog.Entries.Single();
+            if (change == "source")
+                template.LvCatalog = CatalogReaders.ReadX82(new MemoryStream(Encoding.UTF8.GetBytes(X82.Replace("Command test", "Other catalog", StringComparison.Ordinal))), "other.x82");
+            else if (change != "binding OZ after a fresh run")
+                catalog.Entries[0] = change switch
+                {
+                    "BoQ" => row with { BoqId = "OtherBoQ" },
+                    "OZ" => row with { NumberParts = ["0020"], Ordinal = "0020" },
+                    _ => row with { Unit = "cm" }
+                };
+            var current = template.LvCatalog.Entries.Single();
+            template.Mappings[0].Positions[0].Quantity = new()
+            {
+                Kind = QuantityKind.Parameter, Unit = current.Unit,
+                Source = new() { Kind = ParameterKind.CumulativeLvQuantity, LvItemId = current.Id,
+                    Name = change == "binding OZ after a fresh run" ? "0010" : current.Ordinal,
+                    LvUnit = current.Unit, Spec = UnitCatalog.SpecForUnit(current.Unit)! }
+            };
+            bool presented = false;
+            Equal(Result.Failed, AvaQuantityTakeoffCommand.Update(f.Data.Application, _ => presented = true,
+                out _, out var report, new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, false),
+                visibleOnly: false));
+            Check(!presented, "A different LV position was accepted.");
+            Contains("stimmt nicht mit", report.Text);
+            Equal(previous.RunId, AvaQuantityRunStorage.Load(f.Document)!.RunId);
         });
         foreach (var change in new[] { "rule", "catalog", "view metadata", "invalid" })
         Test("a selected update handles a " + change + " template change without mixing snapshots", f =>

@@ -75,6 +75,7 @@ internal sealed class PositionEditorWindow : Window
         bool preserveUnit = draft.Quantity != null;
         bool updatingUnits = false;
         string lastAssignedUnit = "";
+        W.Button? cumulativeButton = null;
         var quantityUnitLabel = EditorUi.Text("Einheit der Menge");
         allowCustomUnit.IsChecked = draft.Quantity?.AllowCustomUnit == true;
         lvTree.SelectedItemChanged += (_, _) => {
@@ -109,19 +110,20 @@ internal sealed class PositionEditorWindow : Window
         constantValue = EditorUi.Input((draft.Quantity?.ConstantValue ?? 1m).ToString(CultureInfo.InvariantCulture));
         EditorUi.Field(panel, "Feste Zahl (positiv, für St ganzzahlig)", constantValue);
         quantity = new ParameterSourceEditor(template.ParameterCatalog.Entries, draft.Quantity?.Source?.Kind == ParameterKind.CumulativeLvQuantity ? new() : draft.Quantity?.Source ?? new()); panel.Children.Add(quantity);
-        W.Button? cumulativeButton = null;
-        cumulativeButton = EditorUi.Button("Kumulierte LV-Menge auswählen…", () => EditorUi.Guard(this, () =>
+        string CumulativeSourceLabel(ParameterSource? source) => source?.Kind == ParameterKind.CumulativeLvQuantity
+            ? "Kumulierte LV-Menge: [" + source.Name + "]" : "Kumulierte LV-Menge auswählen…";
+        cumulativeButton = EditorUi.Button(CumulativeSourceLabel(cumulativeSource), () => EditorUi.Guard(this, () =>
         {
-            var picker = new CumulativeLvQuantityPickerWindow(template, cumulativeSource?.LvItemId) { Owner = this };
-            if (picker.ShowDialog() == true && picker.Result is { } result)
+            childEditors.Show(() => new CumulativeLvQuantityPickerWindow(template, cumulativeSource?.LvItemId), picker => picker.Result, result =>
             {
                 cumulativeSource = result;
+                allowCustomUnit.IsChecked = false;
                 preserveUnit = true;
                 quantityUnit.Text = result.LvUnit;
-                cumulativeButton!.Content = "Kumulierte LV-Menge: " + result.Name;
-                quantityKind.SelectedItem = quantityKind.Items.Cast<W.ComboBoxItem>().Single(item => (QuantityKind)item.Tag == QuantityKind.Parameter);
+                cumulativeButton!.Content = CumulativeSourceLabel(result);
                 RefreshQuantity();
-            }
+            }, isCurrent: () => hasQuantity.IsChecked == true && EditorUi.Selected<QuantityKind>(quantityKind) == QuantityKind.Parameter,
+                reportError: ReportError);
         }));
         cumulativeButton.ToolTip = "Wählt eine LV-Katalogposition; ihre kumulierte Menge wird aus dem letzten gespeicherten Mengenermittlungslauf als Eingangsgröße gelesen.";
         panel.Children.Add(cumulativeButton);
@@ -130,29 +132,62 @@ internal sealed class PositionEditorWindow : Window
         panel.Children.Add(EditorUi.Text("Revit NUMBER/INTEGER ist einheitenlos. Für direkte Mengen darfst du mit der aktivierten Option eine Bedeutung wie Stunden manuell festlegen: Der Zahlenwert wird unverändert gelesen, nicht umgerechnet und nur exportiert, wenn die deklarierte Einheit exakt der Einheit der LV-Position entspricht. Bei physikalisch typisierten Parametern prüft Revit die Spezifikation und kompatible Einheiten werden in die unveränderte LV-Einheit umgerechnet."));
         expression.Text = draft.Quantity?.Expression ?? ""; expression.MinHeight = 60; expression.AcceptsReturn = true; expression.TextWrapping = TextWrapping.Wrap;
         EditorUi.Field(formulaPanel, "Formel: +, −, *, /, ^, sqrt(…) und Klammern; z. B. (2*H+B)*Schnittlänge", expression);
-        formulaPanel.Children.Add(EditorUi.Text("Jeder Parameter muss zuerst über 'Parameter hinzufügen…' einer Revit-Quelle und Eingabeeinheit zugeordnet werden. Einfache Namen ohne Leerzeichen dürfen direkt stehen (Volumen); Namen mit Leerzeichen müssen in [Klammern] stehen. 'Name in Formel einfügen' setzt den ausgewählten Namen ein. sqrt(Volumen/Schnittlänge)*Schnittlänge ergibt eine Fläche; Volumen^(1/2)/Schnittlänge dagegen nicht. Parametrisierte Formeln prüfen Dimensionen und rechnen physikalische Eingänge vor der Auswertung auf Basiseinheiten um; Zahlen bei Addition gelten in der Ergebniseinheit. Ein Ausdruck wie 44,0[kg/m]*L mit LENGTH-Eingabe und Einheit m ergibt kg; NUMBER/INTEGER bleibt einheitenlos und kann dafür nicht verwendet werden. Parameterfreie Zahlenformeln sind ausdrücklich deklarierte Konstanten."));
+        formulaPanel.Children.Add(EditorUi.Text("Über 'Parameter hinzufügen…' Revit-Quelle und Eingabeeinheit wählen. 'Kumulierte LV-Menge auswählen…' übernimmt die LV-Einheit und fügt die OZ in eckigen Klammern ein, z. B. [19.20.0300] * 2. Einfache Parameternamen wie Volumen dürfen direkt stehen; Namen mit Leerzeichen stehen in [Klammern]. 'Name in Formel einfügen' setzt den ausgewählten Namen ein. Formeln prüfen Dimensionen und rechnen physikalische Eingänge auf Basiseinheiten um; Zahlen bei Addition gelten in der Ergebniseinheit. Beispiel: 44,0[kg/m]*L ergibt kg, wenn L eine Länge (LENGTH) in m ist. NUMBER/INTEGER bleibt einheitenlos und kann eine Länge nicht ersetzen. Parameterfreie Zahlenformeln sind ausdrücklich deklarierte Konstanten."));
         var variableButtons = new W.WrapPanel(); formulaPanel.Children.Add(variableButtons);
         FormulaVariable? SelectedVariable() => (variables.SelectedItem as VariableRow)?.Variable;
+        void InsertVariable(string name, int start, int length)
+        {
+            string token = "[" + name + "]";
+            expression.Select(start, length);
+            expression.SelectedText = token;
+            expression.Select(start + token.Length, 0);
+            expression.Focus();
+        }
+        bool IsAlreadyReferencedInCompleteFormula(string name)
+        {
+            try { return QuantityFormula.GetParameterNames(expression.Text).Contains(name, StringComparer.Ordinal); }
+            catch (InvalidDataException) { return false; } // The draft can still be waiting for an operand.
+        }
         void EditVariable(bool edit)
         {
             var selected = edit ? SelectedVariable() : null;
             if (edit && selected == null) return;
+            int start = expression.SelectionStart, length = expression.SelectionLength;
             childEditors.Show(() => new FormulaVariableWindow(template, selected), child => child.Result, result =>
             {
                 int index = edit ? bindings.FindIndex(binding => ReferenceEquals(binding, selected)) : -1;
                 if (edit && index < 0) return;
                 if (bindings.Any(v => v.Name == result.Name && !ReferenceEquals(v, selected))) throw new InvalidDataException("Dieser Formelname ist bereits gebunden.");
                 if (edit) bindings[index] = result; else bindings.Add(result);
-                RefreshBindings();
+                RefreshBindings(result);
+                if (!edit && result.Source.Kind == ParameterKind.CumulativeLvQuantity && (length > 0 || !IsAlreadyReferencedInCompleteFormula(result.Name)))
+                    InsertVariable(result.Name, start, length);
             }, reportError: ReportError);
         }
         variableButtons.Children.Add(EditorUi.Button("Parameter hinzufügen…", () => EditorUi.Guard(this, () => EditVariable(false))));
+        variableButtons.Children.Add(EditorUi.Button("Kumulierte LV-Menge auswählen…", () => EditorUi.Guard(this, () =>
+        {
+            int start = expression.SelectionStart, length = expression.SelectionLength;
+            childEditors.Show(() => new CumulativeLvQuantityPickerWindow(template), picker => picker.Result, source =>
+            {
+                var existing = bindings.FirstOrDefault(variable => variable.Name == source.Name);
+                if (existing != null && (existing.Source.Kind != ParameterKind.CumulativeLvQuantity || existing.Source.LvItemId != source.LvItemId))
+                    throw new InvalidDataException($"[{source.Name}] ist bereits mit einer anderen Quelle verknüpft. Wählen Sie unter 'Parameter hinzufügen…' einen eindeutigen Formelnamen.");
+                QuantityFormula.Validate("[" + source.Name + "]", new[] { source.Name });
+                var binding = existing ?? new FormulaVariable { Name = source.Name, Source = source, Unit = source.LvUnit };
+                if (existing == null) bindings.Add(binding);
+                RefreshBindings(binding);
+                if (existing != null || length > 0 || !IsAlreadyReferencedInCompleteFormula(binding.Name))
+                    InsertVariable(binding.Name, start, length);
+            }, isCurrent: () => hasQuantity.IsChecked == true && EditorUi.Selected<QuantityKind>(quantityKind) == QuantityKind.Formula,
+                reportError: ReportError);
+        })));
         variableButtons.Children.Add(EditorUi.Button("Bearbeiten…", () => EditorUi.Guard(this, () => EditVariable(true))));
         variableButtons.Children.Add(EditorUi.Button("Entfernen", () => { if (SelectedVariable() is { } item) { bindings.Remove(item); RefreshBindings(); } }));
-        variableButtons.Children.Add(EditorUi.Button("Name in Formel einfügen", () => { if (SelectedVariable() is { } item) { expression.SelectedText = "[" + item.Name + "]"; expression.CaretIndex = expression.SelectionStart + expression.SelectionLength; expression.Focus(); } }));
+        variableButtons.Children.Add(EditorUi.Button("Name in Formel einfügen", () => { if (SelectedVariable() is { } item) InsertVariable(item.Name, expression.SelectionStart, expression.SelectionLength); }));
         formulaPanel.Children.Add(variables);
         formulaPanel.Children.Add(EditorUi.Text("Optionale Testrechnung – Werte in den deklarierten Eingabeeinheiten eingeben. Diese Werte werden nicht gespeichert und stammen nicht aus Revit."));
-        testValues.Columns.Add(new W.DataGridTextColumn { Header = "Formelname / Revit-Parameter / Eingabeeinheit", Binding = new Binding(nameof(PreviewRow.Label)), IsReadOnly = true, Width = new W.DataGridLength(1, W.DataGridLengthUnitType.Star), MinWidth = 240 });
+        testValues.Columns.Add(new W.DataGridTextColumn { Header = "Formelname / Quelle / Eingabeeinheit", Binding = new Binding(nameof(PreviewRow.Label)), IsReadOnly = true, Width = new W.DataGridLength(1, W.DataGridLengthUnitType.Star), MinWidth = 240 });
         testValues.Columns.Add(new W.DataGridTextColumn { Header = "Testwert", Binding = new Binding("Value") { Mode = System.Windows.Data.BindingMode.TwoWay, UpdateSourceTrigger = System.Windows.Data.UpdateSourceTrigger.PropertyChanged }, Width = 160 });
         formulaPanel.Children.Add(testValues);
         formulaPanel.Children.Add(EditorUi.Button("Mit Testwerten berechnen", () => EditorUi.Guard(this, () => {
@@ -167,10 +202,12 @@ internal sealed class PositionEditorWindow : Window
             var kindSelector = quantityKind;
             var valueEditor = constantValue;
             var sourceEditor = quantity;
-            if (kindSelector == null || valueEditor == null || sourceEditor == null) return;
+            if (kindSelector == null || valueEditor == null || sourceEditor == null || cumulativeButton == null) return;
             var kind = EditorUi.Selected<QuantityKind>(kindSelector);
             kindSelector.IsEnabled = enabled; valueEditor.IsEnabled = enabled && kind == QuantityKind.Constant;
             sourceEditor.IsEnabled = enabled && kind == QuantityKind.Parameter; sourceEditor.Visibility = kind == QuantityKind.Parameter ? Visibility.Visible : Visibility.Collapsed;
+            cumulativeButton.IsEnabled = enabled;
+            cumulativeButton.Visibility = kind == QuantityKind.Parameter ? Visibility.Visible : Visibility.Collapsed;
             bool manualUnitEligible = false;
             if (kind == QuantityKind.Parameter)
             {
@@ -214,7 +251,7 @@ internal sealed class PositionEditorWindow : Window
         quantityKind.SelectionChanged += (_, _) => RefreshQuantity(); quantity.SourceChanged += () =>
         {
             cumulativeSource = null;
-            cumulativeButton.Content = "Kumulierte LV-Menge auswählen…";
+            cumulativeButton.Content = CumulativeSourceLabel(null);
             RefreshQuantity();
         };
         allowCustomUnit.Checked += (_, _) => RefreshQuantity(); allowCustomUnit.Unchecked += (_, _) => RefreshQuantity();
@@ -226,11 +263,12 @@ internal sealed class PositionEditorWindow : Window
         quantityUnit.AddHandler(W.Primitives.TextBoxBase.TextChangedEvent, new W.TextChangedEventHandler((_, _) => { if (!updatingUnits && quantityUnit.Text != lastAssignedUnit) QuantityEdited(); }));
         RefreshQuantity(); tabs.Items.Add(new W.TabItem { Header = "2  Eigene Menge / Formel", Content = EditorUi.Scroll(panel) }); Content = root;
     }
-    private void RefreshBindings()
+    private void RefreshBindings(FormulaVariable? selected = null)
     {
         var prior = previewRows.ToDictionary(r => r.Name, r => r.Value, StringComparer.Ordinal);
         var rows = bindings.Select(v => new VariableRow(v, VariableLabel(v))).ToArray();
         variables.ItemsSource = rows;
+        if (selected != null) variables.SelectedItem = rows.FirstOrDefault(row => ReferenceEquals(row.Variable, selected));
         previewRows = rows.Select(row => new PreviewRow(row.Variable.Name, row.Label,
             prior.GetValueOrDefault(row.Variable.Name, ""), () => preview.Text = "")).ToList();
         testValues.ItemsSource = previewRows; preview.Text = "";
@@ -238,6 +276,8 @@ internal sealed class PositionEditorWindow : Window
     private string VariableLabel(FormulaVariable variable)
     {
         var source = variable.Source;
+        if (source is { Kind: ParameterKind.CumulativeLvQuantity })
+            return $"[{variable.Name}] — kumulierte LV-Menge (OZ {source.Name}) [{variable.Unit}]";
         string? name = source?.Name;
         if (source is { Kind: ParameterKind.SharedGuid, SharedGuid: var guid } && guid != Guid.Empty)
             name = template.ParameterCatalog.Entries.FirstOrDefault(entry => entry.Guid == guid)?.Name ?? name;
@@ -445,22 +485,25 @@ internal sealed class FormulaVariableWindow : Window
         var unit = new W.ComboBox { MinHeight = 30 }; EditorUi.Field(panel, "Eingabeeinheit des Zahlenwerts", unit);
         ParameterSource? cumulativeSource = draft.Source.Kind == ParameterKind.CumulativeLvQuantity ? TemplateJson.Copy(draft.Source) : null;
         var source = new ParameterSourceEditor(template.ParameterCatalog.Entries, cumulativeSource == null ? draft.Source : new()); panel.Children.Add(source);
-        W.Button? cumulativeButton = null;
-        cumulativeButton = EditorUi.Button("Kumulierte LV-Menge auswählen…", () => EditorUi.Guard(this, () =>
+        var pickerOwner = new AvaOwnedEditor(this);
+        var cumulativeLabel = EditorUi.Text("");
+        panel.Children.Add(EditorUi.Button("Kumulierte LV-Menge auswählen…", () => EditorUi.Guard(this, () =>
         {
-            var picker = new CumulativeLvQuantityPickerWindow(template, cumulativeSource?.LvItemId) { Owner = this };
-            if (picker.ShowDialog() == true && picker.Result is { } result)
+            pickerOwner.Show(() => new CumulativeLvQuantityPickerWindow(template, cumulativeSource?.LvItemId), picker => picker.Result, result =>
             {
+                if (string.IsNullOrWhiteSpace(name.Text) || (existing == null && name.Text == cumulativeSource?.Name))
+                    name.Text = result.Name;
                 cumulativeSource = result;
-                name.Text = result.Name;
                 RefreshUnits();
                 unit.SelectedItem = result.LvUnit;
-            }
-        }));
-        panel.Children.Add(cumulativeButton);
-        panel.Children.Add(EditorUi.Button("Parametername übernehmen", () => EditorUi.Guard(this, () => name.Text = source.ReadSource().Name)));
+            });
+        })));
+        panel.Children.Add(cumulativeLabel);
+        panel.Children.Add(EditorUi.Button("Parametername übernehmen", () => EditorUi.Guard(this, () => name.Text = (cumulativeSource ?? source.ReadSource()).Name)));
         void RefreshUnits()
         {
+            cumulativeLabel.Text = cumulativeSource is { } lv ? $"LV-Quelle: [{lv.Name}] ({lv.LvUnit})" : "";
+            cumulativeLabel.Visibility = cumulativeSource != null ? Visibility.Visible : Visibility.Collapsed;
             var prior = unit.SelectedItem as string ?? draft.Unit;
             try
             {

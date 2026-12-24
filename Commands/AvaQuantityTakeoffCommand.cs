@@ -171,14 +171,34 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             var transactions = new TakeoffTransactions(application, document);
             var defaults = new SharedDefaults(document, transactions);
             var cumulativeRun = previous ?? AvaQuantityRunStorage.Load(document);
-            var cumulativeLvQuantities = (cumulativeRun?.Records ?? [])
+            var cumulativeLvQuantities = new Lazy<Dictionary<string, (decimal Value, string Ordinal, string Unit, bool Consistent)>>(() => (cumulativeRun?.Records ?? [])
                 .GroupBy(row => row.LvItemId, StringComparer.Ordinal)
-                .ToDictionary(group => group.Key,
-                    group => (Value: group.Sum(row => row.Result), Unit: group.First().Unit), StringComparer.Ordinal);
+                .ToDictionary(group => group.Key, group =>
+                {
+                    var first = group.First();
+                    return (group.Sum(row => row.Result), first.Ordinal, first.Unit,
+                        group.All(row => row.Ordinal == first.Ordinal && row.Unit == first.Unit));
+                }, StringComparer.Ordinal));
+            var savedLv = new Lazy<(bool SameSource, Dictionary<string, LvEntry> ById)>(() =>
+            {
+                var savedTemplate = TemplateJson.Deserialize(cumulativeRun!.TemplateJson);
+                string digest = template.LvCatalog.Source.Sha256;
+                bool sameSource = digest is { Length: 64 } && digest.All(char.IsAsciiHexDigit)
+                    && string.Equals(digest, savedTemplate.LvCatalog.Source.Sha256, StringComparison.OrdinalIgnoreCase);
+                return (sameSource, savedTemplate.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal));
+            });
+            var currentLv = new Lazy<Dictionary<string, LvEntry>>(() => template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal));
             TakeoffValue ReadCumulativeLvQuantity(ParameterSource source, string requestedUnit)
             {
-                if (source.LvItemId.Length == 0 || !cumulativeLvQuantities.TryGetValue(source.LvItemId, out var aggregate))
-                    throw new InvalidDataException($"Für die kumulierte LV-Position '{source.LvItemId}' liegt im letzten gespeicherten Mengenlauf keine Menge vor.");
+                if (!cumulativeLvQuantities.Value.TryGetValue(source.LvItemId, out var aggregate))
+                    throw new InvalidDataException($"Für die kumulierte LV-Position [{source.Name}] liegt im letzten gespeicherten Mengenlauf keine Menge vor.");
+                if (!savedLv.Value.SameSource || !savedLv.Value.ById.TryGetValue(source.LvItemId, out var saved)
+                    || !currentLv.Value.TryGetValue(source.LvItemId, out var current) || saved.BoqId != current.BoqId
+                    || saved.Ordinal != current.Ordinal || !saved.NumberParts.SequenceEqual(current.NumberParts, StringComparer.Ordinal)
+                    || !aggregate.Consistent || aggregate.Ordinal != current.Ordinal || saved.Unit != current.Unit || aggregate.Unit != current.Unit)
+                    throw new InvalidDataException($"Die LV-Position [{source.Name}] stimmt nicht mit der gespeicherten Position überein (Quell-LV, OZ oder Einheit). Zuerst ihre Menge mit dem aktuellen LV ermitteln und speichern.");
+                if (source.Name != current.Ordinal || source.LvUnit != current.Unit)
+                    throw new InvalidDataException($"Die gebundene LV-Position [{source.Name}] stimmt nicht mit der aktuellen Position [{current.Ordinal}] überein. Bitte die LV-Quelle in der Mengenregel neu auswählen.");
                 return new(Number: UnitCatalog.Convert(aggregate.Value, aggregate.Unit, requestedUnit));
             }
             result = QuantityTakeoff.Calculate(template, RevitQuantityReader.Elements(document, template,

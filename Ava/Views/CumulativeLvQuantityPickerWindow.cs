@@ -11,13 +11,13 @@ internal sealed class CumulativeLvQuantityPickerWindow : Window
 {
     private readonly DataGrid grid = new() { AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
         CanUserDeleteRows = false, SelectionMode = DataGridSelectionMode.Single, MinHeight = 260 };
-    private readonly AvaTemplate template;
+
     internal ParameterSource? Result { get; private set; }
 
     internal CumulativeLvQuantityPickerWindow(AvaTemplate template, string? selectedId = null)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
-        this.template = template;
+
         Title = "LV-Katalog – kumulierte Menge auswählen";
         Width = 980; Height = 620; MinWidth = 760; MinHeight = 420;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -31,12 +31,19 @@ internal sealed class CumulativeLvQuantityPickerWindow : Window
         var rows = template.EffectiveLvEntries.Select(entry => new LvRow(entry)).ToArray();
         grid.ItemsSource = rows;
         grid.SelectedItem = rows.FirstOrDefault(row => row.Id == selectedId);
-        grid.MouseDoubleClick += (_, _) => Accept();
-        root.Children.Add(grid);
+        grid.MouseDoubleClick += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject origin && ItemsControl.ContainerFromElement(grid, origin) is DataGridRow { Item: LvRow row })
+            {
+                e.Handled = true;
+                EditorUi.Guard(this, () => Accept(row));
+            }
+        };
         var buttons = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         DockPanel.SetDock(buttons, Dock.Bottom); root.Children.Add(buttons);
-        buttons.Children.Add(EditorUi.Button("Übernehmen", Accept));
+        buttons.Children.Add(EditorUi.Button("Übernehmen", () => EditorUi.Guard(this, () => Accept(grid.SelectedItem as LvRow))));
         buttons.Children.Add(EditorUi.Button("Abbrechen", Close));
+        root.Children.Add(grid);
         Content = root;
     }
 
@@ -45,13 +52,9 @@ internal sealed class CumulativeLvQuantityPickerWindow : Window
         Header = header, Binding = new Binding(path), Width = star ? new DataGridLength(width, DataGridLengthUnitType.Star) : new DataGridLength(width)
     };
 
-    private void Accept()
+    private void Accept(LvRow? row)
     {
-        if (grid.SelectedItem is not LvRow row)
-        {
-            EditorUi.Error(this, new InvalidDataException("Eine LV-Position auswählen."));
-            return;
-        }
+        if (row == null) throw new InvalidDataException("Eine LV-Position auswählen.");
         var spec = UnitCatalog.SpecForUnit(row.Unit) ?? throw new InvalidDataException($"Für die LV-Einheit '{row.Unit}' ist keine Einheitenspezifikation hinterlegt.");
         Result = new ParameterSource
         {

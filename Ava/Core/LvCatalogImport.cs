@@ -235,6 +235,36 @@ internal sealed class LvCatalogImport
                 if (anchor.Key != supplement.Title.Key) details.Add($"{label}: Titelanker {supplement.Title.CategoryId} → {anchor.CategoryId}.");
             }
         }
+        var cumulativeInputs = next.Mappings.SelectMany(rule => rule.Positions
+            .SelectMany(position => CumulativeSources(position.Quantity))
+            .Select(source => (Rule: rule, Source: source))).ToArray();
+        if (problems.Count == 0 && cumulativeInputs.Length > 0)
+        {
+            var oldEffective = plan.original.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+            var newEffective = next.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+            foreach (var (rule, source) in cumulativeInputs)
+            {
+                string dependency = $"Kumulierte LV-Menge [{source.Name}] in Zuordnung {rule.BgkKey}/{rule.TypeNumber}";
+                if (!oldEffective.TryGetValue(source.LvItemId, out var before) || before.Ordinal != source.Name || before.Unit != source.LvUnit)
+                {
+                    problems.Add($"{dependency}: bisherige Referenz nicht eindeutig. Bitte die LV-Quelle neu auswählen.");
+                    continue;
+                }
+                string id = before.Id;
+                if (!oldSupplementIds.Contains(id))
+                {
+                    if (RequireMatch(id, dependency, sameScale: true) is not { } replacement) continue;
+                    id = replacement.Id;
+                }
+                if (!newEffective.TryGetValue(id, out var after) || before.BoqId != after.BoqId || before.Ordinal != after.Ordinal
+                    || !before.NumberParts.SequenceEqual(after.NumberParts, StringComparer.Ordinal) || before.Unit != after.Unit)
+                {
+                    problems.Add($"{dependency}: OZ oder Einheit der referenzierten Position ist nicht unverändert. Bitte die LV-Quelle neu auswählen.");
+                    continue;
+                }
+                source.LvItemId = after.Id;
+            }
+        }
         if (problems.Count != 0) throw new InvalidDataException("Quell-LV nicht ersetzt:\n" + string.Join("\n", problems.Distinct(StringComparer.Ordinal)));
         int revised = matches.Count(pair => !SameEntry(oldItems[pair.Key], pair.Value));
         int positions = next.Mappings.Sum(rule => rule.Positions.Count);
@@ -249,6 +279,14 @@ internal sealed class LvCatalogImport
             + (details.Count == 0 ? "" : "\nNachgewiesene Referenz-/Einheitenänderungen:\n" + string.Join("\n", details.Distinct(StringComparer.Ordinal)) + "\n")
             + "\nDie Änderung bleibt bis zum Speichern ein Entwurf. Die Quelldatei bleibt unverändert.");
         return plan;
+
+        static IEnumerable<ParameterSource> CumulativeSources(QuantitySource? quantity)
+        {
+            if (quantity is { Kind: QuantityKind.Parameter, Source.Kind: ParameterKind.CumulativeLvQuantity }) yield return quantity.Source;
+            if (quantity is { Kind: QuantityKind.Formula })
+                foreach (var variable in quantity.Variables)
+                    if (variable.Source.Kind == ParameterKind.CumulativeLvQuantity) yield return variable.Source;
+        }
     }
 
     internal static LvCatalogImport AddSupplements(TemplateEditor editor, Catalog<LvEntry> incoming)

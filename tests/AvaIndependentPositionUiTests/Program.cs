@@ -18,6 +18,12 @@ internal static class Program
         {
             CumulativeLvPickerReturnsExactIdentityAndUnit();
             Console.WriteLine("PASS cumulative LV picker shows distinct catalog fields and returns the selected LV identity and unit");
+            DirectCumulativeSourceIsVisibleAsAnLvParameter();
+            Console.WriteLine("PASS direct cumulative quantity source is shown as a bracketed LV parameter and keeps its unit");
+            CumulativeFormulaSelectionInsertsAUsableToken();
+            Console.WriteLine("PASS selecting a cumulative LV source creates its formula token at the insertion point");
+            EditingAnLvBindingKeepsItsFormulaAlias();
+            Console.WriteLine("PASS accepting the same LV source again preserves its custom formula alias");
             CumulativeFormulaSourceCanBeReplacedByRevitParameter();
             Console.WriteLine("PASS replacing a cumulative formula source with a Revit parameter discards the old LV source");
             MappedPositionOpensOnlyItsSavedPath();
@@ -200,20 +206,135 @@ internal static class Program
         finally { if (picker.IsVisible) picker.Close(); }
     }
 
+    private static void DirectCumulativeSourceIsVisibleAsAnLvParameter()
+    {
+        var template = HierarchicalLvFixture();
+        var saved = new MappingPosition
+        {
+            LvItemId = "saved",
+            Quantity = new()
+            {
+                Kind = QuantityKind.Parameter, Unit = "St",
+                Source = new() { Kind = ParameterKind.ByName, Name = "Anzahl", Spec = "NUMBER" }
+            }
+        };
+        var editor = new PositionEditorWindow(template, saved) { ShowInTaskbar = false };
+        try
+        {
+            editor.Show(); Tabs(editor).SelectedIndex = 1; DrainDispatcher(editor);
+            var button = VisualDescendants<Button>(editor).Single(item => item.IsVisible && Equals(item.Content, "Kumulierte LV-Menge auswählen…"));
+            AcceptCumulativePicker(editor, button, "10.20.91");
+            Check(button.Content?.ToString() == "Kumulierte LV-Menge: [10.20.91]"
+                && editor.BuildPosition().Quantity is { Unit: "St", Source.Kind: ParameterKind.CumulativeLvQuantity, Source.LvItemId: "target" },
+                "A cumulative direct source must be visible like a parameter and retain the selected LV unit.");
+        }
+        finally { if (editor.IsVisible) editor.Close(); }
+    }
+
+    private static void CumulativeFormulaSelectionInsertsAUsableToken()
+    {
+        var template = new AvaTemplate { ReviewScope = "Cumulative LV formula" };
+        template.BgkCatalog.Entries.Add(new("01-10", "BGK", "", [new("100", "Type")]));
+        template.LvCatalog.Entries.Add(new("lv-source", "boq", ["19", "20", "0300"], "19.20.0300", "Vorleistung", "", "St"));
+        template.LvCatalog.Entries.Add(new("lv-target", "boq", ["19", "20", "0400"], "19.20.0400", "Hauptleistung", "", "St"));
+        foreach (var (draft, expected, total) in new[]
+        {
+            ("2*", "2*[19.20.0300]", 24m),
+            ("2*[19.20.0300]", "2*[19.20.0300]", 24m),
+            ("2*[19.20.0300] + 3*", "2*[19.20.0300] + 3*[19.20.0300]", 60m)
+        }) VerifyDraft(draft, expected, total);
+
+        void VerifyDraft(string draft, string expected, decimal total)
+        {
+            var editor = new PositionEditorWindow(template, new MappingPosition { LvItemId = "lv-target",
+                Quantity = new() { Kind = QuantityKind.Formula, Source = null, Expression = "1", Unit = "St" } }) { ShowInTaskbar = false };
+            try
+            {
+                editor.Show(); Tabs(editor).SelectedIndex = 1; DrainDispatcher(editor);
+                var expression = Field<TextBox>(editor, "expression");
+                expression.Text = draft; expression.CaretIndex = expression.Text.Length;
+                var tools = Field<StackPanel>(editor, "formulaPanel").Children.OfType<WrapPanel>().Single();
+                var button = tools.Children.OfType<Button>().Single(item => Equals(item.Content, "Kumulierte LV-Menge auswählen…"));
+                AcceptCumulativePicker(editor, button, "19.20.0300");
+
+                var quantity = editor.BuildPosition().Quantity!;
+                Check(quantity.Expression == expected
+                    && quantity.Variables.Single() is { Name: "19.20.0300", Unit: "St", Source.Kind: ParameterKind.CumulativeLvQuantity, Source.LvItemId: "lv-source" },
+                    $"Selected LV quantity must become a bound bracketed formula input in '{draft}'.");
+                Check(editor.EvaluatePreview(new Dictionary<string, decimal> { ["19.20.0300"] = 12m }) == total,
+                    "The inserted LV token must work as a number in a multiplication.");
+
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var cancelled = editor.OwnedWindows.OfType<CumulativeLvQuantityPickerWindow>().Single();
+                Check(cancelled.IsVisible && !((UIElement)editor.Content).IsEnabled, "The picker should open modelessly and own the draft surface.");
+                Click(((DockPanel)cancelled.Content).Children.OfType<WrapPanel>().Single(), "Abbrechen");
+                DrainDispatcher(editor);
+                Check(((UIElement)editor.Content).IsEnabled && editor.BuildPosition().Quantity is { Variables.Count: 1 } unchanged && unchanged.Expression == expected,
+                    "Cancelling the picker must leave the expression and bindings untouched.");
+            }
+            finally { if (editor.IsVisible) editor.Close(); }
+        }
+    }
+
+    private static void EditingAnLvBindingKeepsItsFormulaAlias()
+    {
+        var template = HierarchicalLvFixture();
+        var saved = new MappingPosition { LvItemId = "saved", Quantity = new() { Kind = QuantityKind.Formula, Source = null,
+            Unit = "St", Expression = "[Vorleistung] * 2", Variables = [new() { Name = "Vorleistung", Unit = "St",
+                Source = new() { Kind = ParameterKind.CumulativeLvQuantity, LvItemId = "target", Name = "10.20.91", LvUnit = "St", Spec = "NUMBER" } }] } };
+        var editor = new PositionEditorWindow(template, saved) { ShowInTaskbar = false };
+        try
+        {
+            editor.Show(); Tabs(editor).SelectedIndex = 1; DrainDispatcher(editor);
+            Field<ListBox>(editor, "variables").SelectedIndex = 0;
+            Click(Field<StackPanel>(editor, "formulaPanel").Children.OfType<WrapPanel>().Single(), "Bearbeiten…");
+            var child = editor.OwnedWindows.OfType<FormulaVariableWindow>().Single();
+            AcceptCumulativePicker(child, VisualDescendants<Button>(child).Single(item => Equals(item.Content, "Kumulierte LV-Menge auswählen…")), "10.20.91");
+            Click(((DockPanel)child.Content).Children.OfType<WrapPanel>().Single(), "Übernehmen");
+            DrainDispatcher(editor);
+            var quantity = editor.BuildPosition().Quantity!;
+            Check(quantity.Expression == "[Vorleistung] * 2" && quantity.Variables.Single() is { Name: "Vorleistung", Source.LvItemId: "target" },
+                "Reaccepting an LV source must not silently rename a variable used by the existing formula.");
+            Check(editor.EvaluatePreview(new Dictionary<string, decimal> { ["Vorleistung"] = 3m }) == 6m,
+                "The existing alias must still evaluate after reaccepting its source.");
+        }
+        finally { if (editor.IsVisible) editor.Close(); }
+    }
+
+    private static void AcceptCumulativePicker(Window owner, Button action, string ordinal)
+    {
+        action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var picker = owner.OwnedWindows.OfType<CumulativeLvQuantityPickerWindow>().Single();
+        try
+        {
+            var root = (DockPanel)picker.Content;
+            var grid = root.Children.OfType<DataGrid>().Single();
+            grid.SelectedItem = grid.Items.Cast<object>().Single(row => Equals(row.GetType().GetProperty("Ordinal")?.GetValue(row), ordinal));
+            Click(root.Children.OfType<WrapPanel>().Single(), "Übernehmen");
+            Check(!picker.IsVisible && picker.Result?.Name == ordinal, "Picker did not accept the requested OZ.");
+        }
+        finally { if (picker.IsVisible) picker.Close(); }
+        DrainDispatcher(owner);
+    }
+
     private static void CumulativeFormulaSourceCanBeReplacedByRevitParameter()
     {
         var template = new AvaTemplate();
+        template.LvCatalog.Entries.Add(new("cumulative-item", "boq", ["13", "07", "0200"], "13.07.0200", "Vorleistung", "", "St"));
         var window = new FormulaVariableWindow(template, new FormulaVariable
         {
             Name = "Menge", Unit = "1", Source = new()
             {
-                Kind = ParameterKind.CumulativeLvQuantity, LvItemId = "cumulative-item", Name = "13.07.0200",
-                LvUnit = "1", Spec = "NUMBER"
+                Kind = ParameterKind.ByName, Name = "Alte Revit-Menge", Spec = "NUMBER"
             }
         }) { ShowInTaskbar = false };
         try
         {
             window.Show(); DrainDispatcher(window);
+            AcceptCumulativePicker(window, VisualDescendants<Button>(window).Single(item => Equals(item.Content, "Kumulierte LV-Menge auswählen…")), "13.07.0200");
+            Check(VisualDescendants<TextBox>(window).Any(item => item.Text == "Menge")
+                && VisualDescendants<TextBlock>(window).Any(item => item.Text == "LV-Quelle: [13.07.0200] (St)"),
+                "Selecting an LV position for an existing formula parameter must keep the alias and show the selected source and unit.");
             var source = FormulaSource(window);
             Field<TextBox>(source, "name").Text = "Neue Revit-Menge";
             Field<ComboBox>(source, "spec").SelectedItem = "NUMBER";
@@ -221,7 +342,7 @@ internal static class Program
             unit.SelectedItem = "1";
             var buttons = ((DockPanel)window.Content).Children.OfType<WrapPanel>().Single();
             Click(buttons, "Übernehmen");
-            Check(window.Result is { Source.Kind: ParameterKind.ByName, Source.Name: "Neue Revit-Menge", Source.Spec: "NUMBER", Unit: "1" },
+            Check(window.Result is { Name: "Menge", Source.Kind: ParameterKind.ByName, Source.Name: "Neue Revit-Menge", Source.Spec: "NUMBER", Unit: "1" },
                 "A later Revit-source edit must replace, not silently retain, the previous cumulative LV source.");
         }
         finally { if (window.IsVisible) window.Close(); }

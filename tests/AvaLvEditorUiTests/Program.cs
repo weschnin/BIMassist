@@ -45,6 +45,8 @@ internal static class Program
             Console.WriteLine("PASS added supplement wins competing selection and is visible, in the viewport and focused");
             MasterReplacementPreviewsAndPreservesCompatibleState();
             Console.WriteLine("PASS master-LV preflight preserves mapped quantities, titles, supplements and prices; decline or stale state does not apply");
+            MasterReplacementChecksCumulativeInputs();
+            Console.WriteLine("PASS master-LV reload protects direct and formula input identities while preserving verified remaps");
             ImportSupplementsWithoutReplacingSourceOrConflicts();
             Console.WriteLine("PASS X82 additions picker, default-safe preview, conflicts, no-op, hierarchy, read-back and selected follow-up");
             ReassignUnresolvedSupplementThroughCatalog();
@@ -698,6 +700,38 @@ internal static class Program
         Check(recovery.ReplaceLvCatalog(source.LvCatalog) && legacyEditor.Document.LvCatalog.Source == source.LvCatalog.Source,
             "Same authenticated X82 must repair a legacy template that has the source stamp but no embedded snapshot");
         recovery.Close();
+    }
+
+    private static void MasterReplacementChecksCumulativeInputs()
+    {
+        const string input = "<Item ID=\"input\" RNoPart=\"0020\"><QU>St</QU><Description><OutlineText><OutlTxt><TextOutlTxt><p><span>Vorleistung</span></p></TextOutlTxt></OutlTxt></OutlineText></Description></Item>";
+        var xml = CatalogImportXml().Replace("</Itemlist>", input + "</Itemlist>", StringComparison.Ordinal);
+        foreach (bool formula in new[] { false, true })
+        {
+            var fixture = Fixture();
+            fixture.LvCatalog = ReadImport(xml, "cumulative-original.x82");
+            var source = new ParameterSource { Kind = ParameterKind.CumulativeLvQuantity, Name = "01.0020", Spec = "NUMBER", LvItemId = "input", LvUnit = "St" };
+            fixture.Mappings.Single().Positions.Single().Quantity = formula
+                ? new() { Kind = QuantityKind.Formula, Source = null, Expression = "[Vorleistung] * 2", Unit = "St",
+                    Variables = [new() { Name = "Vorleistung", Unit = "St", Source = source }] }
+                : new() { Kind = QuantityKind.Parameter, Source = source, Unit = "St" };
+            var editor = new TemplateEditor();
+            editor.ImportJson(TemplateJson.Serialize(fixture));
+            string before = TemplateJson.Serialize(editor.Document);
+            var reused = ReadImport(xml.Replace("RNoPart=\"0020\"", "RNoPart=\"0030\"", StringComparison.Ordinal), "cumulative-reused.x82");
+            ExpectInvalidImport(() => LvCatalogImport.ReplaceSource(editor, reused), "Kumulierte LV-Menge");
+            Check(TemplateJson.Serialize(editor.Document) == before, "Rejected replacement must leave the saved inputs and catalog unchanged");
+            var remapped = ReadImport(xml.Replace("ID=\"input\"", "ID=\"verified-input\"", StringComparison.Ordinal), "cumulative-remapped.x82");
+            var plan = LvCatalogImport.ReplaceSource(editor, remapped);
+            Check(plan.HasChanges && plan.Preview.Contains("Kumulierte LV-Menge"), "Preview must identify a verified cumulative-input ID remap");
+            plan.Apply(editor);
+            TemplateEditor.EnsureValid(editor.Document);
+            var quantity = editor.Document.Mappings.Single().Positions.Single().Quantity!;
+            var updated = formula ? quantity.Variables.Single().Source : quantity.Source;
+            Check(updated is { LvItemId: "verified-input", Name: "01.0020", LvUnit: "St" }
+                && (!formula || (quantity.Expression == "[Vorleistung] * 2" && quantity.Variables.Single().Name == "Vorleistung")),
+                "A verified ID remap must preserve the bound OZ, catalog unit and formula alias");
+        }
     }
 
     private static string CatalogImportXml() => """
