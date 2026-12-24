@@ -22,6 +22,8 @@ internal static class Program
             Console.WriteLine("PASS direct cumulative quantity source is shown as a bracketed LV parameter and keeps its unit");
             CumulativeFormulaSelectionInsertsAUsableToken();
             Console.WriteLine("PASS selecting a cumulative LV source creates its formula token at the insertion point");
+            ReplacingAFormulaOmitsOnlyUnreferencedBindingsFromTheResult();
+            Console.WriteLine("PASS editing an existing formula previews and saves only referenced bindings without losing the open draft");
             EditingAnLvBindingKeepsItsFormulaAlias();
             Console.WriteLine("PASS accepting the same LV source again preserves its custom formula alias");
             CumulativeFormulaSourceCanBeReplacedByRevitParameter();
@@ -271,6 +273,68 @@ internal static class Program
                 DrainDispatcher(editor);
                 Check(((UIElement)editor.Content).IsEnabled && editor.BuildPosition().Quantity is { Variables.Count: 1 } unchanged && unchanged.Expression == expected,
                     "Cancelling the picker must leave the expression and bindings untouched.");
+            }
+            finally { if (editor.IsVisible) editor.Close(); }
+        }
+    }
+
+    private static void ReplacingAFormulaOmitsOnlyUnreferencedBindingsFromTheResult()
+    {
+        foreach (bool cumulative in new[] { false, true })
+        {
+            var template = new AvaTemplate { ReviewScope = "Formula source replacement" };
+            template.BgkCatalog.Entries.Add(new("01-10", "BGK", "", [new("100", "Type")]));
+            template.LvCatalog.Entries.Add(new("volume", "boq", ["02", "10", "0120"], "02.10.0120", "Vorleistung", "", "m3"));
+            template.LvCatalog.Entries.Add(new("target", "boq", ["19", "20", "0160"], "19.20.0160", "Zielposition", "", "m3"));
+            var saved = new MappingPosition { LvItemId = "target", Quantity = new() { Kind = QuantityKind.Formula, Source = null,
+                Expression = "[Volumen]*A", Unit = "m3", Variables = [
+                    new() { Name = "Volumen", Unit = "m3", Source = new() { Kind = ParameterKind.ByName, Name = "Vol", Spec = "VOLUME" } },
+                    new() { Name = "A", Unit = "1", Source = new() { Kind = ParameterKind.ByName, Name = "AVA_Anzahl", Spec = "NUMBER" } }
+                ] } };
+            var errors = new List<Exception>();
+            var editor = new PositionEditorWindow(template, saved) { ShowInTaskbar = false, ErrorReporter = errors.Add };
+            try
+            {
+                editor.Show(); Tabs(editor).SelectedIndex = 1; DrainDispatcher(editor);
+                var panel = Field<StackPanel>(editor, "formulaPanel");
+                var actions = panel.Children.OfType<WrapPanel>().Single();
+                var expression = Field<TextBox>(editor, "expression");
+                if (cumulative)
+                {
+                    expression.SelectAll();
+                    AcceptCumulativePicker(editor, actions.Children.OfType<Button>().Single(b => Equals(b.Content, "Kumulierte LV-Menge auswählen…")), "02.10.0120");
+                    Check(expression.Text == "[02.10.0120]", "Picking a cumulative source did not replace the selected expression");
+                    expression.Text += "*1,1";
+                }
+                else
+                {
+                    editor.UpsertVariable(new() { Name = "02.10.0120", Unit = "m3", Source = new()
+                        { Kind = ParameterKind.ByName, Name = "Vol", Spec = "VOLUME" } });
+                    expression.Text = "[02.10.0120]*1,1";
+                }
+                var footer = ((DockPanel)editor.Content).Children.OfType<WrapPanel>().Single();
+                Check(editor.EvaluatePreview(new Dictionary<string, decimal> { ["02.10.0120"] = 10m }) == 11m,
+                    "An obsolete binding blocked the screenshot formula preview");
+                expression.Text += "+[Fehlt]";
+                Click(footer, "Position übernehmen");
+                Check(editor.Result == null && editor.IsVisible && errors.Count == 1 && errors[0].Message.Contains("Fehlt", StringComparison.Ordinal),
+                    "An actually missing binding must still block acceptance: " + errors.FirstOrDefault()?.Message);
+                errors.Clear();
+                expression.Text = "[02.10.0120]*1,1";
+                var rows = Field<DataGrid>(editor, "testValues").Items.Cast<object>();
+                foreach (var row in rows)
+                {
+                    string? name = (string?)row.GetType().GetProperty("Name")!.GetValue(row);
+                    row.GetType().GetProperty("Value")!.SetValue(row, name == "02.10.0120" ? "10" : "kein Testwert");
+                }
+                Click(panel, "Mit Testwerten berechnen");
+                Check(Field<TextBlock>(editor, "preview").Text.StartsWith("Testrechnung: 11", StringComparison.Ordinal)
+                    && Field<ListBox>(editor, "variables").Items.Count == 3, "Preview must skip unused test values without discarding draft bindings");
+                Click(footer, "Position übernehmen");
+                Check(!editor.IsVisible && errors.Count == 0 && editor.Result?.Quantity is { Expression: "[02.10.0120]*1,1", Unit: "m3" } quantity
+                    && quantity.Variables.Single() is { Name: "02.10.0120", Unit: "m3" } binding
+                    && binding.Source.Kind == (cumulative ? ParameterKind.CumulativeLvQuantity : ParameterKind.ByName)
+                    && saved.Quantity.Variables.Count == 2, "Only the referenced source should be saved, without mutating the original position");
             }
             finally { if (editor.IsVisible) editor.Close(); }
         }

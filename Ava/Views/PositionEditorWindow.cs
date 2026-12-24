@@ -186,15 +186,20 @@ internal sealed class PositionEditorWindow : Window
         variableButtons.Children.Add(EditorUi.Button("Entfernen", () => { if (SelectedVariable() is { } item) { bindings.Remove(item); RefreshBindings(); } }));
         variableButtons.Children.Add(EditorUi.Button("Name in Formel einfügen", () => { if (SelectedVariable() is { } item) InsertVariable(item.Name, expression.SelectionStart, expression.SelectionLength); }));
         formulaPanel.Children.Add(variables);
-        formulaPanel.Children.Add(EditorUi.Text("Optionale Testrechnung – Werte in den deklarierten Eingabeeinheiten eingeben. Diese Werte werden nicht gespeichert und stammen nicht aus Revit."));
+        formulaPanel.Children.Add(EditorUi.Text("Nur in der Formel verwendete Bindungen werden getestet und übernommen. Optionale Testwerte in den deklarierten Eingabeeinheiten eingeben; sie stammen nicht aus Revit und werden nicht gespeichert."));
         testValues.Columns.Add(new W.DataGridTextColumn { Header = "Formelname / Quelle / Eingabeeinheit", Binding = new Binding(nameof(PreviewRow.Label)), IsReadOnly = true, Width = new W.DataGridLength(1, W.DataGridLengthUnitType.Star), MinWidth = 240 });
         testValues.Columns.Add(new W.DataGridTextColumn { Header = "Testwert", Binding = new Binding("Value") { Mode = System.Windows.Data.BindingMode.TwoWay, UpdateSourceTrigger = System.Windows.Data.UpdateSourceTrigger.PropertyChanged }, Width = 160 });
         formulaPanel.Children.Add(testValues);
-        formulaPanel.Children.Add(EditorUi.Button("Mit Testwerten berechnen", () => EditorUi.Guard(this, () => {
-            preview.Text = ""; testValues.CommitEdit(); testValues.CommitEdit();
-            var inputs = previewRows.ToDictionary(r => r.Name, r => ParseNumber(r.Value), StringComparer.Ordinal);
-            var value = EvaluatePreview(inputs); preview.Text = $"Testrechnung: {value.ToString(CultureInfo.GetCultureInfo("de-DE"))} {quantityUnit.Text} je Element – kein Modellwert";
-        })));
+        formulaPanel.Children.Add(EditorUi.Button("Mit Testwerten berechnen", () => {
+            try
+            {
+                preview.Text = ""; testValues.CommitEdit(); testValues.CommitEdit();
+                var inputs = previewRows.ToDictionary(r => r.Name, StringComparer.Ordinal);
+                var value = EvaluatePreviewWith(name => ParseNumber(inputs[name].Value));
+                preview.Text = $"Testrechnung: {value.ToString(CultureInfo.GetCultureInfo("de-DE"))} {quantityUnit.Text} je Element – kein Modellwert";
+            }
+            catch (Exception ex) when (EditorUi.IsInputError(ex)) { ReportError(ex); }
+        }));
         formulaPanel.Children.Add(preview); panel.Children.Add(formulaPanel); RefreshBindings();
         void RefreshQuantity()
         {
@@ -428,9 +433,7 @@ internal sealed class PositionEditorWindow : Window
         if (childEditors.IsBusy) return;
         try
         {
-            var candidate = BuildPosition();
-            EnsurePositionValid(candidate);
-            Result = candidate;
+            Result = BuildValidatedPosition();
             Close();
         }
         catch (Exception ex) when (EditorUi.IsInputError(ex))
@@ -439,6 +442,18 @@ internal sealed class PositionEditorWindow : Window
         }
     }
     private void ReportError(Exception ex) { if (ErrorReporter != null) ErrorReporter(ex); else EditorUi.Error(this, ex); }
+    private MappingPosition BuildValidatedPosition()
+    {
+        var position = BuildPosition();
+        if (position.Quantity is { Kind: QuantityKind.Formula } formula)
+        {
+            var used = QuantityFormula.GetParameterNames(formula.Expression).ToHashSet(StringComparer.Ordinal);
+            // Only the result is narrowed; keep the bindings in the open draft while the formula is being edited.
+            formula.Variables.RemoveAll(variable => !used.Contains(variable.Name));
+        }
+        EnsurePositionValid(position);
+        return position;
+    }
     private void EnsurePositionValid(MappingPosition position)
     {
         var bgk = template.BgkCatalog.Entries.FirstOrDefault(b => b.Types.Count > 0) ?? throw new InvalidDataException("BGK mit Typen fehlt.");
@@ -446,13 +461,15 @@ internal sealed class PositionEditorWindow : Window
         TemplateEditor.EnsureValid(copy);
     }
     internal decimal EvaluatePreview(IReadOnlyDictionary<string, decimal> values)
+        => EvaluatePreviewWith(name => values.TryGetValue(name, out var input) ? input
+            : throw new InvalidDataException($"Testwert für '{name}' fehlt."));
+
+    private decimal EvaluatePreviewWith(Func<string, decimal> readValue)
     {
-        var position = BuildPosition(); EnsurePositionValid(position);
+        var position = BuildValidatedPosition();
         if (position.Quantity is not { Kind: QuantityKind.Formula } formula) throw new InvalidDataException("Für eine Testrechnung zuerst Formel wählen.");
         var value = QuantityFormula.EvaluateWithUnits(formula.Expression,
-                formula.Variables.ToDictionary(v => v.Name, v =>
-                    (Value: values.TryGetValue(v.Name, out var input) ? input
-                        : throw new InvalidDataException($"Testwert für '{v.Name}' fehlt."), v.Unit, v.Source.Spec),
+                formula.Variables.ToDictionary(v => v.Name, v => (Value: readValue(v.Name), v.Unit, v.Source.Spec),
                     StringComparer.Ordinal), formula.Unit,
                 formula.Variables.Where(variable => variable.Source.Kind == ParameterKind.CumulativeLvQuantity)
                     .Select(variable => variable.Name).ToHashSet(StringComparer.Ordinal));
