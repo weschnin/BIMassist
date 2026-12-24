@@ -18,12 +18,12 @@ class MigrationCoverage(unittest.TestCase):
         self.assertEqual(0, boundaries["remaining_winforms_forms"])
         self.assertEqual(0, boundaries["remaining_visual_basic_input_boxes"])
         self.assertEqual(9, boundaries["migrated_wpf_prompt_call_sites"])
-        self.assertEqual(30, boundaries["current_wpf_named_window_classes"])
+        self.assertEqual(32, boundaries["current_wpf_named_window_classes"])
         self.assertEqual(1, boundaries["current_embedded_ava_panes"])
 
     def test_inventory_covers_every_existing_root(self):
-        self.assertEqual(36, len(COVERAGE))
-        self.assertEqual(36, len({r["surface"] for r in COVERAGE}))
+        self.assertEqual(38, len(COVERAGE))
+        self.assertEqual(38, len({r["surface"] for r in COVERAGE}))
         declared = set()
         ava_panes = set()
         for path in (ROOT / "Ava/Views").glob("*.cs"):

@@ -17,7 +17,11 @@ internal static class Program
         try
         {
             CumulativeLvPickerReturnsExactIdentityAndUnit();
-            Console.WriteLine("PASS cumulative LV picker shows distinct catalog fields and returns the selected LV identity and unit");
+            Console.WriteLine("PASS cumulative LV picker starts at the first title level, displays the position fields and accepts the selected identity and unit");
+            SavedCumulativeLvPickerRevealsOnlyItsExactPath();
+            Console.WriteLine("PASS cumulative LV picker reveals only the exact saved path and accepts only a position double-click");
+            CumulativeLvPickerUsesSourceTitlesAndEffectiveProjectEntries();
+            Console.WriteLine("PASS cumulative LV picker uses source title text, placed project positions and overridden prices");
             DirectCumulativeSourceIsVisibleAsAnLvParameter();
             Console.WriteLine("PASS direct cumulative quantity source is shown as a bracketed LV parameter and keeps its unit");
             CumulativeFormulaSelectionInsertsAUsableToken();
@@ -190,20 +194,170 @@ internal static class Program
     private static void CumulativeLvPickerReturnsExactIdentityAndUnit()
     {
         var template = new AvaTemplate();
-        template.LvCatalog.Entries.Add(new("exact-lv-id", "boq", ["13", "07", "0200"], "13.07.0200",
-            "Bodenbelag", "Langtext", "m²") { UnitPrice = 0m });
+        template.LvCatalog.Entries.AddRange([
+            new("exact-lv-id", "boq", ["13", "07", "0200"], "13.07.0200", "Bodenbelag", "Langtext", "m²") { UnitPrice = 0m },
+            new("no-price", "boq", ["13", "07", "0300"], "13.07.0300", "Sockel", "", "m"),
+            new("other-title", "boq", ["14", "0500"], "14.0500", "Decke", "", "m²")]);
         var picker = new CumulativeLvQuantityPickerWindow(template) { ShowInTaskbar = false };
         try
         {
             picker.Show(); DrainDispatcher(picker);
-            var grid = VisualDescendants<DataGrid>(picker).Single();
-            Check(grid.Columns.Select(column => column.Header?.ToString()).SequenceEqual(["OZ", "Kurztext", "Einheit", "EP"]),
-                "LV selection needs distinct OZ, Kurztext, Einheit and EP columns.");
-            Check(grid.Items.Count == 1, "Picker must show the exact effective LV catalog entry.");
-            grid.SelectedItem = grid.Items[0];
-            VisualDescendants<Button>(picker).Single(button => Equals(button.Content, "Übernehmen")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var tree = CumulativeTree(picker);
+            var root = tree.Items.OfType<TreeViewItem>().Single();
+            var titles = root.Items.OfType<TreeViewItem>().ToArray();
+            var leaf = CumulativeRow(tree, "exact-lv-id");
+            var accept = CumulativeAcceptButton(picker);
+            Check(root.IsExpanded && titles.Length == 2 && titles.All(row => row.IsVisible && !row.IsExpanded)
+                && TreeRows(root).All(row => !row.IsExpanded) && !leaf.IsVisible,
+                "Only the BoQ and its first level should be visible before expansion.");
+            Check(tree.SelectedItem == null && !accept.IsEnabled, "Opening the picker must not select a default position.");
+            titles[0].IsSelected = true;
+            Check(!accept.IsEnabled, "Selecting a title must not enable acceptance.");
+            accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(picker.IsVisible && picker.Result == null, "The accept handler must reject a title.");
+
+            titles[0].IsExpanded = true;
+            DrainDispatcher(picker);
+            var subtitle = titles[0].Items.OfType<TreeViewItem>().Single();
+            Check(subtitle.IsVisible && !subtitle.IsExpanded && !leaf.IsVisible, "Expansion must reveal only the next level.");
+            subtitle.IsExpanded = true;
+            DrainDispatcher(picker);
+            Check(leaf.IsVisible && RenderedRowText(leaf).Contains("13.07.0200 Bodenbelag (m²)", StringComparison.Ordinal)
+                && RenderedRowText(leaf).Contains("EP: 0,00", StringComparison.Ordinal), "The realized leaf must retain the OZ, short text, unit and explicit zero EP.");
+            var withoutPrice = RenderedRowText(CumulativeRow(tree, "no-price"));
+            Check(withoutPrice.Contains("13.07.0300 Sockel (m)", StringComparison.Ordinal) && !withoutPrice.Contains("EP:", StringComparison.Ordinal),
+                "A missing EP must stay absent, not display as zero.");
+            leaf.IsSelected = true;
+            Check(accept.IsEnabled, "The selected position should enable acceptance.");
+            accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(picker.Result is { Kind: ParameterKind.CumulativeLvQuantity, LvItemId: "exact-lv-id", Name: "13.07.0200", LvUnit: "m²", Spec: "AREA" },
                 "Accept must preserve the exact LV ID and selected unit.");
+        }
+        finally { if (picker.IsVisible) picker.Close(); }
+    }
+
+    private static void SavedCumulativeLvPickerRevealsOnlyItsExactPath()
+    {
+        var template = HierarchicalLvFixture();
+        template.LvCatalog.Entries.Add(new("similar-id", "independent-boq", ["10", "20", "90"], "10.20.90", "Saved", "", "St"));
+        var picker = new CumulativeLvQuantityPickerWindow(template, "saved") { ShowInTaskbar = false, Height = 420, Width = 760 };
+        try
+        {
+            picker.Show(); DrainDispatcher(picker);
+            var tree = CumulativeTree(picker);
+            var selected = CumulativeRow(tree, "saved");
+            var root = (TreeViewItem)tree.Items[0];
+            var title = (TreeViewItem)root.Items[0];
+            var subtitle = (TreeViewItem)title.Items[0];
+            Check(ReferenceEquals(tree.SelectedItem, selected) && selected.IsVisible && CumulativeAcceptButton(picker).IsEnabled,
+                "The exact saved ID must be selected and enabled, even with an identical OZ and short text in another BoQ.");
+            Check(TreeRows(tree).Where(row => row.IsExpanded).SequenceEqual([root, title, subtitle]),
+                "Only ancestors of the saved leaf should be expanded.");
+            var header = (FrameworkElement)selected.Header;
+            var viewport = VisualDescendants<ScrollContentPresenter>(tree).First();
+            double top = header.TranslatePoint(new Point(), viewport).Y;
+            Check(top >= -1 && top + header.ActualHeight <= viewport.ActualHeight + 1,
+                "The selected leaf must be scrolled into the visible viewport at minimum window height.");
+
+            // Return to the top so these non-position click targets are really in view.
+            VisualDescendants<ScrollViewer>(tree).First().ScrollToTop();
+            DrainDispatcher(picker);
+            var expander = VisualDescendants<ToggleButton>(root).First();
+            Check(expander.IsVisible, "The BoQ expander must be realized for the regression.");
+            foreach (var target in new UIElement[] { viewport, (UIElement)root.Header, expander })
+            {
+                selected.IsSelected = true;
+                DoubleClick(target);
+                Check(picker.IsVisible && picker.Result == null, "A blank, title or expander double-click must not accept the previous selection.");
+            }
+            root.IsExpanded = true; title.IsExpanded = true; subtitle.IsExpanded = true;
+            var clicked = CumulativeRow(tree, "target");
+            var clickedHeader = (FrameworkElement)clicked.Header;
+            DrainDispatcher(picker);
+            clickedHeader.BringIntoView();
+            DrainDispatcher(picker);
+            DoubleClick(clickedHeader);
+            Check(!picker.IsVisible && picker.Result is { LvItemId: "target", Name: "10.20.91", LvUnit: "St" },
+                "Double-click must accept the position under the mouse, not the previously selected one.");
+        }
+        finally { if (picker.IsVisible) picker.Close(); }
+
+        foreach (var id in new[] { "SAVED", "10.20.90", "missing" })
+        {
+            var unresolved = new CumulativeLvQuantityPickerWindow(template, id) { ShowInTaskbar = false };
+            try
+            {
+                unresolved.Show(); DrainDispatcher(unresolved);
+                var tree = CumulativeTree(unresolved);
+                var accept = CumulativeAcceptButton(unresolved);
+                Check(tree.SelectedItem == null && !accept.IsEnabled && tree.Items.OfType<TreeViewItem>().All(row => row.IsExpanded)
+                    && tree.Items.OfType<TreeViewItem>().SelectMany(TreeRows).All(row => !row.IsExpanded),
+                    $"An unmatched saved ID '{id}' must open the default tree without a substitute selection.");
+                accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(unresolved.IsVisible && unresolved.Result == null, "Accept without a leaf must not close or return a result.");
+            }
+            finally { if (unresolved.IsVisible) unresolved.Close(); }
+        }
+    }
+
+    private static TreeView CumulativeTree(CumulativeLvQuantityPickerWindow picker) =>
+        VisualDescendants<TreeView>(picker).SingleOrDefault() ?? throw new Exception("The cumulative LV picker must present the catalog as a hierarchy, not a flat list.");
+
+    private static TreeViewItem CumulativeRow(TreeView tree, string id) => TreeRows(tree)
+        .Single(row => row.Tag is CatalogTreeNode node && node.Key == "item:" + id);
+
+    private static Button CumulativeAcceptButton(CumulativeLvQuantityPickerWindow picker) =>
+        VisualDescendants<Button>(picker).Single(button => Equals(button.Content, "Übernehmen"));
+
+    private static string RenderedRowText(TreeViewItem row) => string.Join(" ", VisualDescendants<TextBlock>(row).Where(text => text.IsVisible).Select(text => text.Text));
+
+    private static void CumulativeLvPickerUsesSourceTitlesAndEffectiveProjectEntries()
+    {
+        const string x82 = """
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA82/3.3">
+              <BoQ ID="boq">
+                <BoQInfo><Name>Innenausbau</Name>
+                  <BoQBkdn><Type>BoQLevel</Type><Length>2</Length><Num>Yes</Num></BoQBkdn>
+                  <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn>
+                </BoQInfo>
+                <BoQBody><BoQCtgy ID="flooring" RNoPart="13"><LblTx><p>Bodenarbeiten</p></LblTx>
+                  <BoQBody><Itemlist><Item ID="master" RNoPart="0200"><QU>m²</QU><UP>5.00</UP>
+                    <Description><OutlineText><p>Bodenbelag</p></OutlineText></Description>
+                  </Item></Itemlist></BoQBody>
+                </BoQCtgy></BoQBody>
+              </BoQ>
+            </GAEB>
+            """;
+        using var source = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(x82));
+        var catalog = CatalogReaders.ReadX82(source, "Innenausbau.x82");
+        var template = new AvaTemplate
+        {
+            LvCatalog = catalog,
+            LvPriceOverrides = [new(catalog.Source.Sha256, "boq", "master", 17.625m)],
+            LvSupplements = [
+                new("project", new("boq", "flooring", ["13"]), "master", "0300", "Sockel", "m", "") { UnitPrice = 3.50m },
+                new("unresolved", new("boq", "missing", ["14"]), "", "0100", "Entwurf", "St", "") { IsUnresolved = true }]
+        };
+        Check(template.EffectiveLvEntries.Select(entry => entry.Id).SequenceEqual(["master", "project"]), "Invalid source/overlay test fixture.");
+        var picker = new CumulativeLvQuantityPickerWindow(template, "project") { ShowInTaskbar = false };
+        try
+        {
+            picker.Show(); DrainDispatcher(picker);
+            var tree = CumulativeTree(picker);
+            var boq = tree.Items.OfType<TreeViewItem>().Single();
+            var title = boq.Items.OfType<TreeViewItem>().Single();
+            var positions = title.Items.OfType<TreeViewItem>().ToArray();
+            Check(((TextBlock)boq.Header).Text == "LV Innenausbau" && ((TextBlock)title.Header).Text == "13 Bodenarbeiten",
+                "The picker must show the imported BoQ and real title text, not labels reconstructed from the OZ.");
+            Check(positions.Select(row => ((CatalogTreeNode)row.Tag).SourceId).SequenceEqual(["master", "project"]),
+                "Placed project entries must follow their source anchor and unresolved drafts must not be selectable.");
+            Check(RenderedRowText(positions[0]).Contains("13.0200 Bodenbelag (m²)  |  EP: 17,625", StringComparison.Ordinal)
+                && RenderedRowText(positions[1]).Contains("13.0300 Sockel (m)  |  EP: 3,50", StringComparison.Ordinal)
+                && catalog.Entries.Single().UnitPrice == 5m, "Render effective units and prices without changing the source entry.");
+            Check(tree.SelectedItem == positions[1], "Reopening a placed project entry must select its exact ID.");
+            CumulativeAcceptButton(picker).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(picker.Result is { LvItemId: "project", Name: "13.0300", LvUnit: "m", Spec: "LENGTH" },
+                "The project position must return its own exact identity and unit.");
         }
         finally { if (picker.IsVisible) picker.Close(); }
     }
@@ -225,7 +379,7 @@ internal static class Program
         {
             editor.Show(); Tabs(editor).SelectedIndex = 1; DrainDispatcher(editor);
             var button = VisualDescendants<Button>(editor).Single(item => item.IsVisible && Equals(item.Content, "Kumulierte LV-Menge auswählen…"));
-            AcceptCumulativePicker(editor, button, "10.20.91");
+            AcceptCumulativePicker(editor, button, "target", "10.20.91");
             Check(button.Content?.ToString() == "Kumulierte LV-Menge: [10.20.91]"
                 && editor.BuildPosition().Quantity is { Unit: "St", Source.Kind: ParameterKind.CumulativeLvQuantity, Source.LvItemId: "target" },
                 "A cumulative direct source must be visible like a parameter and retain the selected LV unit.");
@@ -257,7 +411,7 @@ internal static class Program
                 expression.Text = draft; expression.CaretIndex = expression.Text.Length;
                 var tools = Field<StackPanel>(editor, "formulaPanel").Children.OfType<WrapPanel>().Single();
                 var button = tools.Children.OfType<Button>().Single(item => Equals(item.Content, "Kumulierte LV-Menge auswählen…"));
-                AcceptCumulativePicker(editor, button, "19.20.0300");
+                AcceptCumulativePicker(editor, button, "lv-source", "19.20.0300");
 
                 var quantity = editor.BuildPosition().Quantity!;
                 Check(quantity.Expression == expected
@@ -302,7 +456,7 @@ internal static class Program
                 if (cumulative)
                 {
                     expression.SelectAll();
-                    AcceptCumulativePicker(editor, actions.Children.OfType<Button>().Single(b => Equals(b.Content, "Kumulierte LV-Menge auswählen…")), "02.10.0120");
+                    AcceptCumulativePicker(editor, actions.Children.OfType<Button>().Single(b => Equals(b.Content, "Kumulierte LV-Menge auswählen…")), "volume", "02.10.0120");
                     Check(expression.Text == "[02.10.0120]", "Picking a cumulative source did not replace the selected expression");
                     expression.Text += "*1,1";
                 }
@@ -353,7 +507,7 @@ internal static class Program
             Field<ListBox>(editor, "variables").SelectedIndex = 0;
             Click(Field<StackPanel>(editor, "formulaPanel").Children.OfType<WrapPanel>().Single(), "Bearbeiten…");
             var child = editor.OwnedWindows.OfType<FormulaVariableWindow>().Single();
-            AcceptCumulativePicker(child, VisualDescendants<Button>(child).Single(item => Equals(item.Content, "Kumulierte LV-Menge auswählen…")), "10.20.91");
+            AcceptCumulativePicker(child, VisualDescendants<Button>(child).Single(item => Equals(item.Content, "Kumulierte LV-Menge auswählen…")), "target", "10.20.91", alreadySelected: true);
             Click(((DockPanel)child.Content).Children.OfType<WrapPanel>().Single(), "Übernehmen");
             DrainDispatcher(editor);
             var quantity = editor.BuildPosition().Quantity!;
@@ -365,17 +519,28 @@ internal static class Program
         finally { if (editor.IsVisible) editor.Close(); }
     }
 
-    private static void AcceptCumulativePicker(Window owner, Button action, string ordinal)
+    private static void AcceptCumulativePicker(Window owner, Button action, string id, string ordinal, bool alreadySelected = false)
     {
         action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var picker = owner.OwnedWindows.OfType<CumulativeLvQuantityPickerWindow>().Single();
         try
         {
-            var root = (DockPanel)picker.Content;
-            var grid = root.Children.OfType<DataGrid>().Single();
-            grid.SelectedItem = grid.Items.Cast<object>().Single(row => Equals(row.GetType().GetProperty("Ordinal")?.GetValue(row), ordinal));
-            Click(root.Children.OfType<WrapPanel>().Single(), "Übernehmen");
-            Check(!picker.IsVisible && picker.Result?.Name == ordinal, "Picker did not accept the requested OZ.");
+            DrainDispatcher(picker);
+            var tree = CumulativeTree(picker);
+            var row = CumulativeRow(tree, id);
+            Check(picker.Owner == owner && !((UIElement)owner.Content).IsEnabled, "The picker must remain modeless and lock only its owner's editing surface.");
+            if (alreadySelected)
+                Check(tree.SelectedItem == row && row.IsVisible, "Reopening a saved formula source must preselect its exact LV position.");
+            else
+            {
+                for (var parent = ItemsControl.ItemsControlFromItemContainer(row) as TreeViewItem;
+                     parent != null; parent = ItemsControl.ItemsControlFromItemContainer(parent) as TreeViewItem)
+                    parent.IsExpanded = true;
+                row.IsSelected = true;
+                DrainDispatcher(picker);
+            }
+            CumulativeAcceptButton(picker).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(!picker.IsVisible && picker.Result?.LvItemId == id && picker.Result.Name == ordinal, "Picker did not accept the requested LV ID and OZ.");
         }
         finally { if (picker.IsVisible) picker.Close(); }
         DrainDispatcher(owner);
@@ -395,7 +560,7 @@ internal static class Program
         try
         {
             window.Show(); DrainDispatcher(window);
-            AcceptCumulativePicker(window, VisualDescendants<Button>(window).Single(item => Equals(item.Content, "Kumulierte LV-Menge auswählen…")), "13.07.0200");
+            AcceptCumulativePicker(window, VisualDescendants<Button>(window).Single(item => Equals(item.Content, "Kumulierte LV-Menge auswählen…")), "cumulative-item", "13.07.0200");
             Check(VisualDescendants<TextBox>(window).Any(item => item.Text == "Menge")
                 && VisualDescendants<TextBlock>(window).Any(item => item.Text == "LV-Quelle: [13.07.0200] (St)"),
                 "Selecting an LV position for an existing formula parameter must keep the alias and show the selected source and unit.");

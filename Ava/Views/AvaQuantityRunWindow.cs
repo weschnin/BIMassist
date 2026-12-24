@@ -52,6 +52,13 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private readonly TextBlock grossAmount;
     private readonly TextBox vatPercent;
     private readonly QuantityGrid grid;
+    private readonly Canvas columnSearchStrip = new() { Height = 32, ClipToBounds = true };
+    private readonly RectangleGeometry columnSearchClip = new();
+    private readonly Dictionary<DataGridColumn, (Grid Slot, TextBox Input)> columnSearchInputs = [];
+    private DispatcherOperation? columnSearchRefresh;
+    private bool scrollToSearchMatch;
+    private ScrollViewer? gridScrollViewer;
+    private DataGridColumnHeadersPresenter? headersPresenter;
     private readonly DataGridTextColumn descriptionColumn;
     private readonly ContextMenu cellMenu = new();
     private readonly ContextMenu columnMenu = new();
@@ -116,6 +123,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         VerticalContentAlignment = VerticalAlignment.Stretch;
 
         var layout = new Grid { Margin = new Thickness(12) };
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -308,6 +316,12 @@ internal sealed class AvaQuantityRunWindow : UserControl
         var missingPriceTrigger = new DataTrigger { Binding = new Binding(nameof(RunRow.MissingPrice)), Value = true };
         missingPriceTrigger.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension("Brush.Error")));
         pricedRowStyle.Triggers.Add(missingPriceTrigger);
+        var searchMatchTrigger = new DataTrigger { Binding = new Binding(nameof(RunRow.IsSearchMatch)), Value = true };
+        searchMatchTrigger.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension("Brush.AccentSubtle")));
+        // The extra stripe distinguishes searching from WPF selection, even on a selected match.
+        searchMatchTrigger.Setters.Add(new Setter(Control.BorderBrushProperty, new DynamicResourceExtension("Brush.Warning")));
+        searchMatchTrigger.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0, 0, 0, 2)));
+        pricedRowStyle.Triggers.Add(searchMatchTrigger);
         grid.RowStyle = pricedRowStyle;
         cellMenu.SetResourceReference(StyleProperty, "Ui.ContextMenu");
         columnMenu.SetResourceReference(StyleProperty, "Ui.ContextMenu");
@@ -329,8 +343,13 @@ internal sealed class AvaQuantityRunWindow : UserControl
         grid.ItemsSource = rowsView;
         grid.Sorting += SortColumn;
         grid.PreviewMouseDown += EditQuantityRow;
-        Grid.SetRow(grid, 2);
+        columnSearchStrip.Clip = columnSearchClip;
+        foreach (var column in grid.Columns) AddColumnSearchInput(column);
+        Grid.SetRow(columnSearchStrip, 2);
+        layout.Children.Add(columnSearchStrip);
+        Grid.SetRow(grid, 3);
         layout.Children.Add(grid);
+        grid.LayoutUpdated += AlignColumnSearchInputs;
 
         status = new TextBlock { Name = "QuantityStatus", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
         var footer = new StackPanel();
@@ -370,7 +389,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         statusLine.Children.Add(missingSelectionDetails);
         statusLine.Children.Add(status);
         footer.Children.Add(statusLine);
-        Grid.SetRow(footer, 3);
+        Grid.SetRow(footer, 4);
         layout.Children.Add(footer);
         Content = layout;
         SetRun(run);
@@ -384,6 +403,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
                 EventHandler handler = (_, _) =>
                 {
                     if (!suppressSettings && property == DataGridColumn.WidthProperty) manuallySizedColumns.Add(column);
+                    if (property == DataGridColumn.VisibilityProperty) QueueColumnSearch();
                     SettingsChanged();
                 };
                 descriptor.AddValueChanged(column, handler);
@@ -396,6 +416,111 @@ internal sealed class AvaQuantityRunWindow : UserControl
         visibleOnly.Checked += (_, _) => SettingsChanged();
         visibleOnly.Unchecked += (_, _) => SettingsChanged();
         suppressSettings = false;
+    }
+
+    private void AddColumnSearchInput(DataGridColumn column)
+    {
+        var label = $"{column.Header} durchsuchen";
+        var help = label + " – markiert Treffer in den angezeigten Zeilen, ohne zu filtern oder auszuwählen."
+            + (column is ComputedColumn ? " Suchwerte: Ja oder Nein." : "");
+        var slot = new Grid { Height = 28, ClipToBounds = true };
+        var input = new TextBox { Margin = new Thickness(1, 0, 1, 0), MinWidth = 0, MinHeight = 0,
+            Padding = new Thickness(4, 0, 4, 0), VerticalContentAlignment = VerticalAlignment.Center, ToolTip = help };
+        input.SetResourceReference(StyleProperty, "Ui.TextBox");
+        AutomationProperties.SetName(input, label);
+        AutomationProperties.SetHelpText(input, help);
+        var hint = ThemedText(new TextBlock { Text = "Suchen", IsHitTestVisible = false,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis }, "Brush.TextSecondary");
+        input.TextChanged += (_, _) =>
+        {
+            hint.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            QueueColumnSearch(bringFirstIntoView: true);
+        };
+        input.GotKeyboardFocus += (_, _) => BringSearchInputIntoView(slot);
+        slot.Children.Add(input);
+        slot.Children.Add(hint);
+        columnSearchInputs.Add(column, (slot, input));
+        columnSearchStrip.Children.Add(slot);
+    }
+
+    private void AlignColumnSearchInputs(object? sender, EventArgs e)
+    {
+        if (!grid.IsLoaded) return;
+        if (gridScrollViewer == null || !gridScrollViewer.IsDescendantOf(grid))
+        {
+            gridScrollViewer = VisualChild<ScrollViewer>(grid);
+            headersPresenter = null;
+        }
+        if (gridScrollViewer == null) return;
+        if (headersPresenter == null || !headersPresenter.IsDescendantOf(gridScrollViewer))
+            headersPresenter = VisualChild<DataGridColumnHeadersPresenter>(gridScrollViewer);
+        if (headersPresenter == null) return;
+
+        // Follow the native header viewport and content offset without changing the grid's
+        // template, header hit targets, scrollbar, or column virtualization.
+        var origin = headersPresenter.TranslatePoint(new System.Windows.Point(), columnSearchStrip).X;
+        columnSearchClip.Rect = new Rect(origin, 0, headersPresenter.ActualWidth, columnSearchStrip.ActualHeight);
+        var left = origin - gridScrollViewer.ContentHorizontalOffset;
+        foreach (var column in ColumnsInPresentationOrder())
+        {
+            var (slot, input) = columnSearchInputs[column];
+            slot.Visibility = column.Visibility;
+            if (column.Visibility != Visibility.Visible) continue;
+            input.TabIndex = column.DisplayIndex;
+            Canvas.SetLeft(slot, left);
+            slot.Width = column.ActualWidth;
+            left += column.ActualWidth;
+        }
+    }
+
+    private static T? VisualChild<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if (child is T result) return result;
+            if (VisualChild<T>(child) is { } descendant) return descendant;
+        }
+        return null;
+    }
+
+    private void BringSearchInputIntoView(Grid slot)
+    {
+        if (gridScrollViewer is not { } scroll) return;
+        var viewport = columnSearchClip.Rect;
+        var left = Canvas.GetLeft(slot);
+        if (!double.IsFinite(left) || viewport.IsEmpty) return;
+        // Keyboard traversal may focus a clipped input. Reveal it horizontally only.
+        var delta = left < viewport.Left || slot.ActualWidth > viewport.Width ? left - viewport.Left
+            : Math.Max(0, left + slot.ActualWidth - viewport.Right);
+        if (delta != 0) scroll.ScrollToHorizontalOffset(scroll.ContentHorizontalOffset + delta);
+    }
+
+    private void QueueColumnSearch(bool bringFirstIntoView = false)
+    {
+        if (presentationClosed) return;
+        scrollToSearchMatch |= bringFirstIntoView;
+        columnSearchRefresh ??= Dispatcher.InvokeAsync(RefreshColumnSearch, DispatcherPriority.Background);
+    }
+
+    private void RefreshColumnSearch()
+    {
+        columnSearchRefresh = null;
+        var bringFirstIntoView = scrollToSearchMatch;
+        scrollToSearchMatch = false;
+        var criteria = columnSearchInputs.Where(entry => entry.Key.Visibility == Visibility.Visible)
+            .Select(entry => (Key: ColumnKey(entry.Key.SortMemberPath), Query: entry.Value.Input.Text.Trim()))
+            .Where(item => item.Query.Length > 0).ToArray();
+        var culture = grid.Language.GetSpecificCulture();
+        foreach (var row in rows)
+            row.SetSearchMatch(criteria.Length > 0 && criteria.All(item => culture.CompareInfo.IndexOf(
+                row.DisplayedSearchText(item.Key, culture), item.Query, CompareOptions.IgnoreCase) >= 0));
+
+        // Items enumerates the current filtered group leaves in their actual visual order.
+        // Only a query edit jumps; repainting or manually scrolling must never jump again.
+        if (bringFirstIntoView && criteria.Length > 0 && grid.Items.OfType<RunRow>().FirstOrDefault(row => row.IsSearchMatch) is { } first)
+            grid.ScrollIntoView(first);
     }
 
     private void EditQuantityRow(object sender, MouseButtonEventArgs e)
@@ -427,6 +552,9 @@ internal sealed class AvaQuantityRunWindow : UserControl
             SettingsChanged();
         }
         presentationClosed = true;
+        grid.LayoutUpdated -= AlignColumnSearchInputs;
+        columnSearchRefresh?.Abort();
+        columnSearchRefresh = null;
         IsEnabled = false;
         cellMenu.Opened -= BuildCellMenu;
         cellMenu.IsOpen = columnMenu.IsOpen = false;
@@ -931,6 +1059,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
             if (!string.IsNullOrWhiteSpace(choice?.GroupingProperty))
                 rowsView.GroupDescriptions.Add(new PropertyGroupDescription(choice.GroupingProperty));
         }
+        QueueColumnSearch();
         if (removedFilter)
         {
             UpdateFilterMarkers();
@@ -1081,6 +1210,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
             row.SetComputed(value);
         }
         if (!changed) return;
+        QueueColumnSearch();
         var filtered = columnFilters.Keys.Any(column => column.SortMemberPath == nameof(RunRow.IsComputed));
         if (filtered || rowsView.SortDescriptions.Any(sort => sort.PropertyName == nameof(RunRow.IsComputed)))
         {
@@ -1284,6 +1414,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         internal AvaQuantityRecord Record => record;
         private GroupingChoice? selectedGrouping;
         private bool computed = isComputed;
+        private bool searchMatch;
         private readonly decimal? linePrice = GetLinePrice(record.Result, unitPrice);
         public event PropertyChangedEventHandler? PropertyChanged;
         public void SetGrouping(GroupingChoice? choice)
@@ -1297,6 +1428,22 @@ internal sealed class AvaQuantityRunWindow : UserControl
             computed = value;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsComputed)));
         }
+        public bool IsSearchMatch => searchMatch;
+        public void SetSearchMatch(bool value)
+        {
+            if (searchMatch == value) return;
+            searchMatch = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSearchMatch)));
+        }
+
+        public string DisplayedSearchText(string key, CultureInfo culture) => key switch
+        {
+            nameof(UnitPrice) => UnitPriceText,
+            nameof(LinePrice) => LinePriceText,
+            nameof(Result) => FormatNumber(Result, key, culture),
+            nameof(IsComputed) => IsComputed ? "Ja" : "Nein",
+            _ => Cell(key) as string ?? ""
+        };
 
         public string Ordinal => record.Ordinal;
         public bool MissingPrice => !unitPrice.HasValue;
@@ -1369,6 +1516,7 @@ internal sealed class AvaQuantityAttemptReportWindow : Window
 
     internal AvaQuantityAttemptReportWindow(string summaryText, string reportText, Action save)
     {
+        BIMassist.UI.Services.ThemeService.Apply(this);
         Title = "Mengenermittlung – Ergebnisbericht";
         Width = 1040;
         Height = 720;

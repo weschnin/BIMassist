@@ -470,12 +470,204 @@ internal static class QuantityRunWindowTests
         Console.WriteLine("PASS: Revit-selection marking, exact missing IDs for mixed/unmatched selections, and filter/group/scroll behavior (real WPF).");
     }
 
+    internal static void ColumnSearchOnlyHighlights()
+    {
+        var records = new[] { Record("0012") with { Kurztext = "Treffer B", TypeName = "B" },
+            Record("00999") with { Kurztext = "Treffer A", TypeName = "A" },
+            Record("00998") with { Kurztext = "Anderer Wert", TypeName = "A" },
+            Record("00997") with { Kurztext = "Treffer ausgeschlossen", TypeName = "A" },
+            Record("1") with { Kurztext = "Manuell", TypeName = "B" } }
+            .Concat(Enumerable.Range(10, 160).Select(id => Record(id.ToString()) with { TypeName = "A" }));
+        var settings = new List<AvaQuantityViewSettings>();
+        var requests = new List<(IReadOnlyList<string> Ids, bool Isolate)>();
+        AvaQuantityTable? exported = null;
+        var pane = new AvaQuantityRunWindow(Run(records.ToArray()), [], (ids, isolate) => requests.Add((ids, isolate)),
+            () => { }, () => { }, _ => { }, _ => { }, postSettings: settings.Add, postExcel: table => exported = table);
+        try
+        {
+            var owner = ShowPane(pane, atMinimumHeight: true);
+            owner.Width = pane.MinWidth + 18;
+            var grid = Grid(pane);
+            var idColumn = grid.Columns.Single(column => Equals(column.Header, "Revit-ElementID"));
+            void Settle()
+            {
+                pane.UpdateLayout();
+                pane.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
+            Settle();
+            var idSearch = SearchBox(pane, "Revit-ElementID");
+            var textSearch = SearchBox(pane, "Kurztext");
+            Choose(pane, "Familie und Typ");
+            var filter = OpenCellMenu(grid, "RevitElementId");
+            Toggle(filter, "00997");
+            Invoke(filter, "Anwenden");
+            var header = ColumnHeader(grid, idColumn.SortMemberPath);
+            var click = typeof(DataGridColumnHeader).GetMethod("OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            click.Invoke(header, null);
+            click.Invoke(header, null);
+            Settle();
+            var before = GridIds(grid);
+            Check(before.Take(2).SequenceEqual(["00999", "00998"]) && before[^2..].SequenceEqual(["0012", "1"]) && !before.Contains("00997"),
+                "Fixture must have separate sorted groups and an independent active cell filter.");
+            var first = grid.Items[0];
+            var andMiss = grid.Items[1];
+            var lastMatch = grid.Items[^2];
+            var manual = grid.Items[^1];
+            var settingsCount = settings.Count;
+            grid.SelectedItem = manual;
+            grid.ScrollIntoView(lastMatch, idColumn);
+            Settle();
+            Check(!IsInGridViewport(grid, idColumn, first) && IsInGridViewport(grid, idColumn, lastMatch),
+                "Fixture must start near the later group, with the first match outside the viewport.");
+
+            idSearch.Text = "00"; // Only the literal displayed ID has the leading zeroes.
+            textSearch.Text = "treffer";
+            Settle();
+            bool Highlighted(object item) => VisualDescendants<DataGridRow>(grid)
+                .Any(row => ReferenceEquals(row.Item, item) && Equals(row.BorderBrush, pane.FindResource("Brush.Warning")));
+            Check(IsInGridViewport(grid, idColumn, first) && !IsInGridViewport(grid, idColumn, lastMatch),
+                "Search must bring only the first matching row in the grouped and sorted viewport into view.");
+            Check(Highlighted(first) && !Highlighted(andMiss), "Nonempty column searches must be combined with AND.");
+            Check(GridIds(grid).SequenceEqual(before) && ReferenceEquals(grid.SelectedItem, manual) && grid.SelectedItems.Count == 1
+                && settings.Count == settingsCount && requests.Count == 0 && Button(pane, "Filter zurücksetzen").IsEnabled,
+                "Search must not change row order, selected rows, filters, settings, or Revit action scope.");
+            InvokeMenu(Button(pane, "Tabellenzeilen ▾"), "Ausgewählte Zeilen in Revit selektieren");
+            InvokeMenu(Button(pane, "X31 Menge ▾"), "Excel exportieren");
+            Check(requests.Count == 1 && requests[0].Ids.SequenceEqual(["1"]) && !requests[0].Isolate,
+                "Explicit Revit actions must still use only manual selection.");
+            Check(exported != null && exported.Rows.Select(row => row[0]).SequenceEqual(before),
+                "Excel must retain the full independently filtered and sorted view.");
+            grid.ScrollIntoView(lastMatch, idColumn);
+            Settle();
+            Check(IsInGridViewport(grid, idColumn, lastMatch) && Highlighted(lastMatch) && !Highlighted(manual),
+                "Later matches must become highlighted on manual scrolling without yanking the viewport back.");
+            idSearch.Clear();
+            textSearch.Clear();
+            Settle();
+            Check(!Highlighted(lastMatch) && ReferenceEquals(grid.SelectedItem, manual) && GridIds(grid).SequenceEqual(before),
+                "Clearing search must remove the visual marks only.");
+        }
+        finally { ClosePane(pane); }
+        Console.WriteLine("PASS: highlight-only column search follows grouped/sorted viewport, AND, filters, selection and export.");
+    }
+
+    internal static void ColumnSearchTracksNativeHeaders()
+    {
+        var records = Enumerable.Range(1, 150).Select(id => Record(id.ToString(), id == 1 ? 3.123456m : id)
+            with { Kurztext = id == 1 ? "Genaue Menge" : "Andere Menge", BgkTypeDescription = "Beschreibung " + new string('W', 94) });
+        var pane = new AvaQuantityRunWindow(Run(records.ToArray()), [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { },
+            settings: new AvaQuantityViewSettings { Grouping = "" });
+        pane.Language = System.Windows.Markup.XmlLanguage.GetLanguage("de-DE");
+        try
+        {
+            var owner = ShowPane(pane, atMinimumHeight: true);
+            owner.Width = pane.MinWidth + 18;
+            var grid = Grid(pane);
+            void Settle()
+            {
+                pane.UpdateLayout();
+                pane.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
+            Settle();
+            var scroll = VisualDescendants<ScrollViewer>(grid).First();
+            var result = grid.Columns.Single(column => Equals(column.Header, "Ergebnis"));
+            var resultSearch = SearchBox(pane, "Ergebnis");
+            var unit = grid.Columns.Single(column => Equals(column.Header, "Einheit"));
+            var unitSearch = SearchBox(pane, "Einheit");
+            var originalHeader = ColumnHeader(grid, result.SortMemberPath);
+            var originalSlot = (FrameworkElement)VisualTreeHelper.GetParent(resultSearch);
+            var strip = (FrameworkElement)VisualTreeHelper.GetParent(originalSlot);
+            var laidOut = VisualDescendants<TextBox>(strip).ToArray();
+            Check(laidOut.Length == grid.Columns.Count && laidOut.All(input => ReferenceEquals(input.Style, pane.FindResource("Ui.TextBox"))),
+                "Each column must use a real themed TextBox in the search strip.");
+            AssertAligned(originalHeader, resultSearch);
+            var dataViewport = VisualDescendants<ScrollContentPresenter>(scroll).First();
+            Check(strip.ActualHeight <= 34 && dataViewport.ActualHeight >= 4 * grid.RowHeight && scroll.ScrollableHeight > 0,
+                $"At minimum dimensions the search strip must be compact and leave data space (strip={strip.ActualHeight}, viewport={dataViewport.ActualHeight}).");
+
+            result.DisplayIndex = 0;
+            Settle();
+            var resultHeader = ColumnHeader(grid, result.SortMemberPath);
+            AssertAligned(resultHeader, resultSearch);
+            var thumb = (Thumb)resultHeader.Template.FindName("PART_RightHeaderGripper", resultHeader);
+            var gripperCentre = thumb.TranslatePoint(new Point(thumb.ActualWidth / 2, thumb.ActualHeight / 2), pane);
+            var hit = pane.InputHitTest(gripperCentre) as DependencyObject;
+            while (hit is Visual && hit != thumb) hit = VisualTreeHelper.GetParent(hit);
+            Check(ReferenceEquals(thumb, hit), "The search strip must not cover the native header resize target.");
+            var oldWidth = resultSearch.ActualWidth;
+
+            thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+            thumb.RaiseEvent(new DragDeltaEventArgs(43, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+            thumb.RaiseEvent(new DragCompletedEventArgs(43, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+            Settle();
+            AssertAligned(resultHeader, resultSearch);
+            Check(Math.Abs(resultSearch.ActualWidth - oldWidth - 43) < 1, "A real gripper drag must resize the corresponding search field.");
+
+            var first = grid.Items[0];
+            var displayedResult = ((TextBlock)result.GetCellContent(first)).Text;
+
+            Check(displayedResult == "3,123", "Fixture must display a localized, rounded result.");
+            bool FirstHighlighted() => VisualDescendants<DataGridRow>(grid).Any(row => ReferenceEquals(row.Item, first)
+                && Equals(row.BorderBrush, pane.FindResource("Brush.Warning")));
+            resultSearch.Text = "3,123456";
+            Settle();
+            Check(!FirstHighlighted(), "Undisplayed precision must not be searchable.");
+            resultSearch.Text = displayedResult;
+            Settle();
+            Check(FirstHighlighted(), "Search must match the exact rounded display with its decimal separator.");
+
+            var resultMenu = grid.ContextMenu!.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Ergebnis"));
+
+            resultMenu.IsChecked = false;
+            resultMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Settle();
+            Check(!resultSearch.IsVisible && !FirstHighlighted(), "Hiding a column must hide its input and suspend its criterion.");
+            AssertAligned(ColumnHeader(grid, unit.SortMemberPath), unitSearch);
+            resultMenu.IsChecked = true;
+            resultMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Settle();
+            Check(resultSearch.IsVisible && resultSearch.Text == displayedResult && FirstHighlighted(),
+                "Showing the column again must retain its search text and restore matching marks.");
+
+            var description = grid.Columns.Single(column => Equals(column.Header, "Beschreibung"));
+            // Use the native horizontal scrollbar path: ScrollIntoView(item, column) tries
+            // to reveal the whole column, which is not possible for this oversized header.
+            scroll.ScrollToRightEnd();
+            Settle();
+            var descriptionHeader = VisualDescendants<DataGridColumnHeader>(grid).Single(header => header.Column == description);
+            AssertAligned(descriptionHeader, SearchBox(pane, "Beschreibung"));
+            var headers = VisualDescendants<DataGridColumnHeadersPresenter>(grid).Single();
+            var dx = headers.TranslatePoint(new Point(), strip).X;
+            var clip = strip.Clip.Bounds;
+            Check(scroll.ContentHorizontalOffset > 0 && Math.Abs(clip.Left - dx) <= 1
+                && Math.Abs(clip.Width - headers.ActualWidth) <= 1, "Far search fields must scroll with the headers and clip to their viewport.");
+
+            void AssertAligned(DataGridColumnHeader header, TextBox input)
+            {
+                Settle();
+                var headerOrigin = header.TranslatePoint(new Point(), pane);
+                var inputOrigin = input.TranslatePoint(new Point(), pane);
+                Check(input.IsVisible && Math.Abs(inputOrigin.X - headerOrigin.X - 1) <= 1
+                    && Math.Abs(input.ActualWidth - header.ActualWidth + 2) <= 1
+                    && inputOrigin.Y + input.ActualHeight <= headerOrigin.Y,
+                    $"{header.Content} search must occupy its real column above the header (input x/width {inputOrigin.X}/{input.ActualWidth}, header {headerOrigin.X}/{header.ActualWidth}).");
+            }
+        }
+        finally { ClosePane(pane); }
+        Console.WriteLine("PASS: native styled, clipped column inputs track header scroll, drag resize, reorder and visibility at minimum size; localized display text is searchable.");
+    }
+
+    private static TextBox SearchBox(AvaQuantityRunWindow pane, string header) => VisualDescendants<TextBox>(pane)
+        .SingleOrDefault(input => System.Windows.Automation.AutomationProperties.GetName(input) == $"{header} durchsuchen")
+        ?? throw new Exception($"Missing separate column search input for {header}.");
+
     private static bool IsInGridViewport(DataGrid grid, DataGridColumn column, object item)
     {
         var content = column.GetCellContent(item);
         if (content is not { IsVisible: true }) return false;
-        var y = content.TranslatePoint(new Point(0, content.ActualHeight / 2), grid).Y;
-        return y >= 0 && y <= grid.ActualHeight;
+        var viewport = VisualDescendants<ScrollContentPresenter>(grid).First();
+        var y = content.TranslatePoint(new Point(0, content.ActualHeight / 2), viewport).Y;
+        return y >= 0 && y <= viewport.ActualHeight;
     }
 
     private static AvaQuantityRunWindow WithSettings(AvaQuantityRun run, AvaQuantityViewSettings settings,

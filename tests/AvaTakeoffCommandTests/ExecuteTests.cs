@@ -144,6 +144,63 @@ internal static class ExecuteTests
                 && record.Result == (formula ? expected * 2 : expected) && record.Unit == lv.Unit),
                 "Each target row must use the exact prior LV total (scaled in the formula) and retain its catalog unit.");
         });
+        foreach (var state in new[] { "two saved inputs", "second unmapped", "second newly mapped", "no saved run" })
+        Test($"sum of two cumulative LV positions uses only saved rows: {state}", f =>
+        {
+            var template = f.Template();
+            const string second = "SecondItem", target = "TargetItem";
+            var x82 = X82.Replace("</Itemlist>",
+                $"<Item ID=\"{second}\" RNoPart=\"0020\"><Qty>999</Qty><QU>m</QU></Item>"
+                + $"<Item ID=\"{target}\" RNoPart=\"0030\"><QU>m</QU></Item></Itemlist>", StringComparison.Ordinal)
+                .Replace("<QU>m</QU>", "<QU>m3</QU>", StringComparison.Ordinal);
+            template.LvCatalog = CatalogReaders.ReadX82(new MemoryStream(Encoding.UTF8.GetBytes(x82)), "two-inputs.x82");
+            var positions = template.Mappings.Single().Positions;
+            positions.Single().Quantity!.Unit = "m3";
+            var secondPosition = new MappingPosition { LvItemId = second,
+                Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 3, Unit = "m3" } };
+            if (state == "two saved inputs") positions.Add(secondPosition);
+            f.Remember(template);
+            if (state != "no saved run")
+            {
+                Equal(Result.Succeeded, f.Execute());
+                var previous = AvaQuantityRunStorage.Load(f.Document)!;
+                Equal(state == "two saved inputs" ? 2 : 1, previous.Records.Count);
+            }
+            if (state is "second newly mapped" or "no saved run") positions.Add(secondPosition);
+            positions.Add(new() { LvItemId = target, Quantity = new() { Kind = QuantityKind.Formula, Source = null, Unit = "m3",
+                Expression = "[0010] + [0020]", Variables = template.EffectiveLvEntries.Where(entry => entry.Id != target)
+                    .Select(entry => new FormulaVariable { Name = entry.Ordinal, Unit = entry.Unit, Source = new()
+                    {
+                        Kind = ParameterKind.CumulativeLvQuantity, LvItemId = entry.Id, Name = entry.Ordinal,
+                        LvUnit = entry.Unit, Spec = UnitCatalog.SpecForUnit(entry.Unit)!
+                    } }).ToList() } });
+            var snapshot = new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, false);
+            AvaQuantityRun? updated = null;
+            Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, run => updated = run,
+                out _, out var report, snapshot));
+            if (state == "two saved inputs")
+            {
+                Check(updated!.Records.Single(row => row.LvItemId == target) is { Result: 5m, Unit: "m3" },
+                    "The sum must use the exact two saved volumes and retain the LV unit.");
+                return;
+            }
+            Check(updated!.Records.All(row => row.LvItemId != target), "Neither a catalog Qty nor a row from the current attempt may replace a saved input.");
+            if (state == "no saved run")
+            {
+                Contains("Kumulierte LV-Menge [0010]: In diesem Projekt ist noch kein Mengenlauf gespeichert.", report.Text);
+                return;
+            }
+            Equal(state == "second newly mapped", updated.Records.Any(row => row.LvItemId == second));
+            Contains("Kumulierte LV-Menge [0020]", report.Text);
+            Contains(state == "second unmapped" ? "in der aktuellen AVA-Vorlage keiner Mengenermittlung zugeordnet"
+                : "BGK-/Typzuordnung, Bedingungen und Berechnungsumfang", report.Text);
+            if (state == "second newly mapped")
+            {
+                Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, run => updated = run,
+                    out _, out _, snapshot));
+                Equal(5m, updated!.Records.Single(row => row.LvItemId == target).Result);
+            }
+        });
         foreach (var change in new[] { "source", "BoQ", "OZ", "unit", "binding OZ after a fresh run" })
         Test($"a cumulative source rejects a saved LV row when its {change} identity changes", f =>
         {

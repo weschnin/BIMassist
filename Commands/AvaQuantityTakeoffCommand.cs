@@ -188,10 +188,20 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 return (sameSource, savedTemplate.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal));
             });
             var currentLv = new Lazy<Dictionary<string, LvEntry>>(() => template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal));
+            var configuredQuantityIds = new Lazy<HashSet<string>>(() => template.Mappings.SelectMany(rule => rule.Positions)
+                .Where(position => position.Quantity != null).Select(position => position.LvItemId).ToHashSet(StringComparer.Ordinal));
             TakeoffValue ReadCumulativeLvQuantity(ParameterSource source, string requestedUnit)
             {
                 if (!cumulativeLvQuantities.Value.TryGetValue(source.LvItemId, out var aggregate))
-                    throw new InvalidDataException($"Für die kumulierte LV-Position [{source.Name}] liegt im letzten gespeicherten Mengenlauf keine Menge vor.");
+                {
+                    string missing = cumulativeRun == null ? "In diesem Projekt ist noch kein Mengenlauf gespeichert."
+                        : "Im letzten gespeicherten Mengenlauf fehlt eine Mengenzeile für diese Position.";
+                    string remedy = configuredQuantityIds.Value.Contains(source.LvItemId)
+                        ? "BGK-/Typzuordnung, Bedingungen und Berechnungsumfang der Quellposition prüfen."
+                        : "Die Position ist in der aktuellen AVA-Vorlage keiner Mengenermittlung zugeordnet. Zuerst eine Zuordnung mit Mengenregel anlegen.";
+                    throw new InvalidDataException($"Kumulierte LV-Menge [{source.Name}]: {missing} {remedy} "
+                        + "Die Quellposition berechnen und im Ergebnis prüfen. Sobald ihre Menge im gespeicherten Lauf vorliegt, die abhängige Position erneut berechnen.");
+                }
                 if (!savedLv.Value.SameSource || !savedLv.Value.ById.TryGetValue(source.LvItemId, out var saved)
                     || !currentLv.Value.TryGetValue(source.LvItemId, out var current) || saved.BoqId != current.BoqId
                     || saved.Ordinal != current.Ordinal || !saved.NumberParts.SequenceEqual(current.NumberParts, StringComparer.Ordinal)
