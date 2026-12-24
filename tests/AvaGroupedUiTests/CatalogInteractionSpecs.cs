@@ -23,6 +23,7 @@ internal static class CatalogInteractionSpecs
         CatalogTypesAreSortedAfterAdding();
         LvActionsUsePlainNames();
         TemplateButtonStylesReserveRedForDestructiveActions();
+        DeleteKeyRemovesTheSelectedMapping();
         ValidationShowsReadableWarningsAtMinimumSize();
         MappingMoveButtonsUseAccessibleArrows();
         MappingConditionLabelsShowSavedScope();
@@ -35,6 +36,30 @@ internal static class CatalogInteractionSpecs
         RefreshKeepsInactiveCatalogViewport();
         RepeatedBgkEditReturnsKeyboardAndViewport();
         ChangedRowHeightKeepsSelectedRowVisible();
+    }
+
+    private static void DeleteKeyRemovesTheSelectedMapping()
+    {
+        var fixture = Fixture();
+        fixture.LvCatalog.Entries.Add(new("delete-lv", "boq", ["01", "001"], "01.001", "Leistung", "", "St"));
+        var mapping = new MappingRule { BgkKey = "03", TypeNumber = "110",
+            Positions = [new() { LvItemId = "delete-lv", Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 1, Unit = "St" } }] };
+        fixture.Mappings.Add(mapping);
+        var w = Window(fixture);
+        try
+        {
+            w.RemovalPrompt = _ => true;
+            w.Show(); Tabs(w).SelectedIndex = 2; Pump(w);
+            var tree = Field<TreeView>(w, "mappings");
+            var row = Find(tree, "rule:" + mapping.Id);
+            row.IsSelected = true; tree.Focus(); row.Focus(); Pump(w);
+            var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w), Environment.TickCount, Key.Delete)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent, Source = row };
+            row.RaiseEvent(key); Pump(w);
+            Check(key.Handled && Field<TemplateEditor>(w, "editor").Document.Mappings.Count == 0,
+                "Delete on the selected Zuordnung must invoke the same confirmed removal as its button.");
+        }
+        finally { w.Close(); }
     }
 
     private static void QuantityRowOpensExactPositionEditor()
@@ -313,7 +338,7 @@ internal static class CatalogInteractionSpecs
     {
         var remainingDangerActions = new HashSet<string>
         {
-            "BGK / Typ entfernen…", "BGK-Daten löschen", "Titel löschen…", "Position löschen…", "Ausgewählte entfernen"
+            "BGK / Typ entfernen…", "BGK-Daten löschen", "Titel löschen…", "Position löschen…", "Zuordnung löschen"
         };
         var w = Window(Fixture());
         try

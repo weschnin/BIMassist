@@ -1016,12 +1016,12 @@ internal static class Program
                 && Field<TemplateEditor>(window, "editor").Document.Mappings.Single().BgkKey == "44-20",
                 "Confirming last-position deletion did not remove exactly its rule, conditions and quantity mapping");
             var unusedType = FindMappingTreeItem(tree, "bgk:44-30/typ:110"); unusedType.IsSelected = true;
-            ClickInTab(mappingTab, "Ausgewählte entfernen");
+            ClickInTab(mappingTab, "Zuordnung löschen");
             var unusedBgk = FindMappingTreeItem(tree, "bgk:44-30");
             Check(unusedBgk.Items.Count == 1 && editor.Document.Mappings.Single().BgkKey == "44-20",
                 "Removing an empty type must leave it available for future mappings");
             unusedBgk.IsSelected = true;
-            ClickInTab(mappingTab, "Ausgewählte entfernen");
+            ClickInTab(mappingTab, "Zuordnung löschen");
             Check(HasNode("bgk:44-30") && HasNode("bgk:44-20")
                 && System.Text.Json.JsonSerializer.Serialize(editor.Document.BgkCatalog) == originalCatalog,
                 "Removing an empty BGK must leave the catalog and both branches available");

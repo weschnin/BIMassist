@@ -55,11 +55,12 @@ public static class QuantityTakeoff
     private const int MaxSkipDetails = 100;
     public static TakeoffResult Calculate(AvaTemplate template, IEnumerable<TakeoffElement> elements,
         Action<TakeoffSkip>? observeFullSkip = null, Action<TakeoffIssue>? observeIssue = null) =>
-        Calculate(template, elements, observeFullSkip, observeIssue, null, null);
+        Calculate(template, elements, observeFullSkip, observeIssue, null, null, null);
 
     internal static TakeoffResult Calculate(AvaTemplate template, IEnumerable<TakeoffElement> elements,
         Action<TakeoffSkip>? observeFullSkip, Action<TakeoffIssue>? observeIssue,
-        Action<TakeoffSkip>? observeUnmetRule, Action<TakeoffLine>? observeRow)
+        Action<TakeoffSkip>? observeUnmetRule, Action<TakeoffLine>? observeRow,
+        Func<ParameterSource, string, TakeoffValue>? readCumulativeLvQuantity)
     {
         TemplateEditor.EnsureValid(template);
         if (template.Mappings.Count == 0) throw new InvalidDataException("At least one mapping is required for takeoff.");
@@ -96,11 +97,17 @@ public static class QuantityTakeoff
             var failedReads = new Dictionary<ReadKey, InvalidDataException>();
             TakeoffValue Read(ParameterSource source, string unit)
             {
-                var key = new ReadKey(source.Kind, source.Scope, source.SharedGuid, source.Name, source.Spec, source.BuiltInId, unit);
+                var key = new ReadKey(source.Kind, source.Scope, source.SharedGuid, source.Name, source.Spec, source.BuiltInId, source.LvItemId, unit);
                 if (failedReads.TryGetValue(key, out var failure)) throw failure;
                 if (!snapshot.TryGetValue(key, out var value))
                 {
-                    try { value = element.Read(source, unit); }
+                    try
+                    {
+                        value = source.Kind == ParameterKind.CumulativeLvQuantity
+                            ? readCumulativeLvQuantity?.Invoke(source, unit)
+                                ?? throw new InvalidDataException("Kumulierte LV-Mengenquelle ist in diesem Lauf nicht verfügbar.")
+                            : element.Read(source, unit);
+                    }
                     catch (Exception ex) when (ex is InvalidDataException or OverflowException)
                     {
                         failure = new InvalidDataException($"Parameter {source}; requested unit '{unit}': {ex.Message}", ex);
@@ -265,10 +272,12 @@ public static class QuantityTakeoff
                 values.Add(variable.Name, (input, variable.Unit, variable.Source.Spec));
                 inputs.Add($"{variable.Name}={input.ToString(CultureInfo.InvariantCulture)} {variable.Unit} [Quelle: {variable.Source}]");
             }
-            value = QuantityFormula.EvaluateWithUnits(quantity.Expression, values, quantity.Unit);
+            var cumulativeInputs = quantity.Variables.Where(variable => variable.Source.Kind == ParameterKind.CumulativeLvQuantity)
+                .Select(variable => variable.Name).ToHashSet(StringComparer.Ordinal);
+            value = QuantityFormula.EvaluateWithUnits(quantity.Expression, values, quantity.Unit, cumulativeInputs);
             expression = quantity.Expression + " (" + string.Join("; ", inputs) + ")";
             formulaExpression = quantity.Expression;
-            calculationApproach = QuantityFormula.CreateReb91Approach(quantity.Expression, values, quantity.Unit, lvUnit);
+            calculationApproach = QuantityFormula.CreateReb91Approach(quantity.Expression, values, quantity.Unit, lvUnit, cumulativeInputs);
             formulaWithParameters = quantity.Expression;
             formulaWithValues = quantity.Expression + " ⇒ " + calculationApproach
                 + (values.Count == 0 ? "" : " [" + string.Join("; ", values.Select(pair =>
@@ -306,7 +315,7 @@ public static class QuantityTakeoff
     }
 
     private readonly record struct ReadKey(ParameterKind Kind, ParameterScope Scope, Guid SharedGuid,
-        string Name, string Spec, string BuiltInId, string Unit);
+        string Name, string Spec, string BuiltInId, string LvItemId, string Unit);
 
     private static string IdentificationState(TakeoffValue value) => value.TextState.Length > 0 ? value.TextState
         : value.Text == null ? "Wert nicht geliefert (Parameterzustand unbekannt)"

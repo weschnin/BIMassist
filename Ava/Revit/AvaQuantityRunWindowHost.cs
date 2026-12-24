@@ -83,7 +83,7 @@ internal sealed class AvaQuantityRunWindowHost : IDisposable
                 postUncomputedIsolation: markersAvailable
                     ? (Action<bool>)(isolate => PostMarkerAction(h => h.SetUncomputedRequest(isolate))) : null,
                 postResetIsolation: () => Post(h => h.SetResetIsolationRequest()),
-                postUpdate: () => Post(h => h.SetUpdateRequest(owner.CaptureTakeoffTemplate()), true),
+                postUpdate: visibleOnly => Post(h => h.SetUpdateRequest(owner.CaptureTakeoffTemplate(), visibleOnly), true),
                 postExcluded: isolate => Post(h => h.SetExcludedRequest(isolate)));
             fileViewers = viewers = new AvaFileViewerSession(owner, Pane.ShowStatus,
                 templateSnapshot: () => Pane.CurrentRun?.TemplateJson ?? owner.CaptureTakeoffTemplate().Json);

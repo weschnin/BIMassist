@@ -667,10 +667,10 @@ internal static class RevitSelectionBoundaryTests
             }
             public static Result Update(UIApplication app, Action<AvaQuantityRun> updated, out string message,
                 out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? template,
-                Action<IReadOnlySet<long>> presentComputed, Func<bool> isCurrent)
+                Action<IReadOnlySet<long>> presentComputed, Func<bool> isCurrent, bool visibleOnly = false)
             {
                 Incremental = true;
-                return Recalculate(app, false, updated, out message, out report, template, presentComputed, isCurrent);
+                return Recalculate(app, visibleOnly, updated, out message, out report, template, presentComputed, isCurrent);
             }
         }
         """;

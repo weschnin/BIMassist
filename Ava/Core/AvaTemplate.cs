@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace BIMassist.Ava.Core;
 
-public enum ParameterKind { SharedGuid, LocalFamily, BuiltIn, ByName }
+public enum ParameterKind { SharedGuid, LocalFamily, BuiltIn, ByName, CumulativeLvQuantity }
 public enum ParameterScope { Instance, Type }
 public enum ConditionOperator { Equal, NotEqual, Greater, GreaterOrEqual, Less, LessOrEqual }
 public enum ConditionJoin { And, Or }
@@ -18,6 +18,8 @@ public sealed class ParameterSource
     [JsonRequired] public string Spec { get; set; } = "TEXT";
     [JsonRequired] public ParameterScope Scope { get; set; } = ParameterScope.Type;
     [JsonRequired] public string BuiltInId { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public string LvItemId { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public string LvUnit { get; set; } = "";
     internal string ScopedName => $"{Name} ({Scope switch
     {
         ParameterScope.Instance => "Instanz",
@@ -29,6 +31,7 @@ public sealed class ParameterSource
         ParameterKind.SharedGuid => SharedGuid.ToString(), ParameterKind.BuiltIn => BuiltInId,
         ParameterKind.LocalFamily => "Parametername (Familie/Systemfamilie/gemeinsam)",
         ParameterKind.ByName => "Parametername (Familie/Systemfamilie/gemeinsam)",
+        ParameterKind.CumulativeLvQuantity => "kumulierte LV-Menge [" + LvItemId + "]",
         _ => "unbekannte Quelle"
     });
 }

@@ -93,7 +93,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         Action? openX31Viewer = null, Action? openX82Viewer = null,
         Action? postReadSelection = null, Action<IReadOnlyList<string>, bool, bool>? postSetComputed = null,
         IReadOnlySet<long>? initiallyComputedElementIds = null, Action<bool>? postUncomputedIsolation = null,
-        Action? postResetIsolation = null, Action? postUpdate = null, Action<bool>? postExcluded = null)
+        Action? postResetIsolation = null, Action<bool>? postUpdate = null, Action<bool>? postExcluded = null)
     {
         BIMassist.UI.Services.ThemeService.Apply(this);
         Resources[typeof(Button)] = FindResource("OutlineButton");
@@ -151,7 +151,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         };
 
         visibleOnly = new CheckBox { Content = "Nur sichtbare Elemente", VerticalAlignment = VerticalAlignment.Center,
-            ToolTip = "Bei der Neuberechnung nur sichtbare Elemente der aktiven Ansicht berücksichtigen.",
+            ToolTip = "Bei „Neu berechnen“ oder „Mengen aktualisieren“ ohne Revit-Auswahl auf den Umfang der aktiven Ansicht beschränken; keine Verdeckungsprüfung.",
             Margin = new Thickness(0, 0, 8, 0), IsThreeState = false, IsChecked = run?.VisibleOnly ?? false };
         var runOptions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 4) };
         runOptions.Children.Add(new TextBlock { Text = "Gruppierung:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
@@ -187,8 +187,8 @@ internal sealed class AvaQuantityRunWindow : UserControl
 
         var recalculateButton = ActionMenuButton("Mengenermittlung",
             ("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true)),
-            ("Mengen aktualisieren", postUpdate));
-        recalculateButton.ToolTip = "Neu berechnen oder nur ausgewählte bzw. sichtbare Bauteile aktualisieren.";
+            ("Mengen aktualisieren", postUpdate == null ? null : () => postUpdate(visibleOnly.IsChecked == true)));
+        recalculateButton.ToolTip = "„Neu berechnen“ nutzt die Option „Nur sichtbare Elemente“. „Mengen aktualisieren“ bearbeitet bei vorhandener Revit-Auswahl nur ausgewählte Elemente; ohne Revit-Auswahl gilt der gewählte Ansichts-/Modellumfang. Bei geänderter Vorlage oder Katalog wird ein selektiertes Teilupdate abgebrochen, damit keine Ergebnisse aus verschiedenen Vorlagen vermischt werden.";
         var selectionButton = ActionMenuButton("Tabellenzeilen",
             ("Ausgewählte Zeilen in Revit isolieren", () => ApplySelection(true)),
             ("Ausgewählte Zeilen in Revit selektieren", () => ApplySelection(false)));
@@ -1256,6 +1256,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private static Button ActionMenuButton(string text, params (string Caption, Action? Invoke)[] actions)
     {
         var menu = new ContextMenu { Placement = PlacementMode.Bottom };
+        ScrollViewer.SetVerticalScrollBarVisibility(menu, ScrollBarVisibility.Hidden);
         Button button = null!;
         button = Button(text + " ▾", () => { menu.PlacementTarget = button; menu.IsOpen = true; });
         foreach (var (caption, invoke) in actions)

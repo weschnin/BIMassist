@@ -28,6 +28,17 @@ public static class TemplateValidator
         {
             if (!Enum.IsDefined(source.Kind) || !Enum.IsDefined(source.Scope)) Error("PARAMETER_SOURCE", path, "Unbekannte Quelle oder Geltung.");
             if (string.IsNullOrWhiteSpace(source.Name) || string.IsNullOrWhiteSpace(source.Spec)) Error("PARAMETER_SOURCE", path, "Name und Spezifikation sind erforderlich.");
+            if (source.Kind == ParameterKind.CumulativeLvQuantity)
+            {
+                var lv = template.EffectiveLvEntries.FirstOrDefault(entry => entry.Id == source.LvItemId);
+                if (string.IsNullOrWhiteSpace(source.LvItemId) || lv == null)
+                    Error("LV_QUANTITY_SOURCE", path, "Die referenzierte LV-Position für die kumulierte Menge fehlt.");
+                else if (UnitCatalog.SpecForUnit(lv.Unit) != source.Spec || lv.Unit != source.LvUnit)
+                    Error("LV_QUANTITY_SOURCE", path, "Die Spezifikation der kumulierten LV-Position passt nicht zur gespeicherten Einheit.");
+                if (source.SharedGuid != Guid.Empty || source.BuiltInId.Length > 0)
+                    Error("LV_QUANTITY_SOURCE", path, "Eine kumulierte LV-Menge darf keine GUID- oder BuiltIn-Quelle enthalten.");
+                return;
+            }
             if (source.Kind == ParameterKind.SharedGuid)
             {
                 var definition = template.ParameterCatalog.Entries.FirstOrDefault(p => p.Guid == source.SharedGuid);
@@ -213,10 +224,14 @@ public static class TemplateValidator
                         {
                             var variablePath = path + " / Formelvariable " + variable.Name;
                             Source(variable.Source, variablePath);
-                            if (!UnitCatalog.AllowsFormulaInput(variable.Source.Spec, variable.Unit))
+                            bool validInputUnit = variable.Source.Kind == ParameterKind.CumulativeLvQuantity
+                                ? UnitCatalog.Allows(variable.Source.Spec, variable.Unit)
+                                : UnitCatalog.AllowsFormulaInput(variable.Source.Spec, variable.Unit);
+                            if (!validInputUnit)
                                 Error("FORMULA", variablePath, "Numerische Parameterspezifikation und explizite passende Eingabeeinheit erforderlich. NUMBER/INTEGER-Formelparameter sind einheitenlos und dürfen nicht als St oder psch deklariert werden.");
                         }
-                        if (quantity.Variables.All(v => UnitCatalog.AllowsFormulaInput(v.Source.Spec, v.Unit))
+                        if (quantity.Variables.All(v => v.Source.Kind == ParameterKind.CumulativeLvQuantity
+                                ? UnitCatalog.Allows(v.Source.Spec, v.Unit) : UnitCatalog.AllowsFormulaInput(v.Source.Spec, v.Unit))
                             && quantity.Variables.Select(v => v.Name).Distinct(StringComparer.Ordinal).Count() == quantity.Variables.Count
                             && UnitCatalog.BaseUnit(quantity.Unit) != null)
                         {
@@ -224,7 +239,9 @@ public static class TemplateValidator
                             {
                                 QuantityFormula.EvaluateWithUnits(quantity.Expression,
                                     quantity.Variables.ToDictionary(v => v.Name,
-                                        v => (Value: 1m, v.Unit, v.Source.Spec), StringComparer.Ordinal), quantity.Unit);
+                                        v => (Value: 1m, v.Unit, v.Source.Spec), StringComparer.Ordinal), quantity.Unit,
+                                    quantity.Variables.Where(variable => variable.Source.Kind == ParameterKind.CumulativeLvQuantity)
+                                        .Select(variable => variable.Name).ToHashSet(StringComparer.Ordinal));
                             }
                             catch (System.IO.InvalidDataException ex)
                             {

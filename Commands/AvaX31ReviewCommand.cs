@@ -268,9 +268,9 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
             recalculateTemplate = template;
         }
 
-        internal void SetUpdateRequest(AvaTakeoffTemplateSnapshot template)
+        internal void SetUpdateRequest(AvaTakeoffTemplateSnapshot template, bool visibleOnly = false)
         {
-            SetRecalculateRequest(false, template);
+            SetRecalculateRequest(visibleOnly, template);
             incrementalRequest = true;
         }
 
@@ -435,7 +435,7 @@ public sealed class AvaX31ReviewCommand : IExternalCommand
                     }
                     AvaQuantityAttemptReport report;
                     if (incremental)
-                        AvaQuantityTakeoffCommand.Update(app, Present, out _, out report, template, PresentComputed, IsCurrent);
+                        AvaQuantityTakeoffCommand.Update(app, Present, out _, out report, template, PresentComputed, IsCurrent, visibleOnly);
                     else
                         AvaQuantityTakeoffCommand.Recalculate(app, visibleOnly, Present, out _, out report, template, PresentComputed, IsCurrent);
                     if (IsCurrent()) targetPane.SetAttemptReport(report.Summary, report.Text, report.Save);

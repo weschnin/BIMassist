@@ -94,6 +94,7 @@ internal static class EditorUi
     public static W.Button ActionMenuButton(string text, params (string Caption, Action? Invoke)[] actions)
     {
         var menu = new W.ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        W.ScrollViewer.SetVerticalScrollBarVisibility(menu, W.ScrollBarVisibility.Hidden);
         W.Button button = null!;
         button = Button(text + " ▾", () => { menu.PlacementTarget = button; menu.IsOpen = true; });
         foreach (var (caption, invoke) in actions)

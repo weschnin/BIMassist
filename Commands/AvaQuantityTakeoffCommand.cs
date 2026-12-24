@@ -46,9 +46,9 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
 
     internal static Result Update(UIApplication application, Action<AvaQuantityRun> present,
         out string message, out AvaQuantityAttemptReport report, AvaTakeoffTemplateSnapshot? snapshot = null,
-        Action<IReadOnlySet<long>>? presentComputed = null, Func<bool>? isCurrent = null)
+        Action<IReadOnlySet<long>>? presentComputed = null, Func<bool>? isCurrent = null, bool visibleOnly = false)
     {
-        var outcome = ExecuteCore(application, false, present, out message, true, out var attempt, snapshot,
+        var outcome = ExecuteCore(application, visibleOnly, present, out message, true, out var attempt, snapshot,
             presentComputed, incremental: true, isCurrent: isCurrent);
         report = attempt!;
         return outcome;
@@ -139,19 +139,22 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
             var visibleOnly = requestedVisibleOnly ?? AvaQuantityViewSettingsStorage.Load(document)?.VisibleOnly ?? false;
             // A run has one template/catalog for every row and for export. Rebuild the
             // entire main model when those rules no longer describe the saved rows.
+            var selected = incremental ? uiDocument.Selection.GetElementIds().Distinct().ToArray() : [];
             var rebuild = incremental && previous != null
                 && !AvaQuantityRunFactory.CanMergeTemplates(previous.TemplateJson, TemplateJson.Serialize(template));
+            if (rebuild && selected.Length > 0)
+                throw new InvalidDataException("Die AVA-Vorlage oder der LV/BGK-Katalog wurde seit dem letzten Lauf geändert. Eine Aktualisierung nur der ausgewählten Elemente würde Ergebnisse aus unterschiedlichen Vorlagen mischen; deshalb wurde nichts aktualisiert. Heben Sie die Revit-Auswahl auf und wählen Sie „Neu berechnen“, um den gewählten Ansichts- oder Modellumfang konsistent neu zu berechnen.");
             const string rebuildReason = "AVA-Vorlage oder LV/BGK-Katalog geändert; das gesamte Hauptmodell wird neu berechnet, damit keine Mengen aus unterschiedlichen Vorlagen gemischt werden.";
             var scopedUpdate = incremental && !rebuild;
-            var selected = scopedUpdate ? uiDocument.Selection.GetElementIds().Distinct().ToArray() : [];
-            if (scopedUpdate) visibleOnly = selected.Length == 0;
             var addressed = !scopedUpdate ? null : selected.Length > 0 ? selected
-                : X31ReviewViewCandidates.FindAddressable(document, activeView).ToArray();
+                : visibleOnly ? X31ReviewViewCandidates.FindAddressable(document, activeView).ToArray()
+                : RevitQuantityReader.ModelInstances(document).Select(element => element.Id).ToArray();
             // Omitting a previously measured row outside the requested view is not
             // a change to that element's results. Freeze the same physical scope used
             // by takeoff, including in-scope elements that now yield no quantity.
-            var scopedCandidates = addressed ?? (replacingRun && visibleOnly
-                ? RevitQuantityReader.ModelInstances(document, activeView.Id).Select(element => element.Id).ToArray()
+            var scopedCandidates = addressed ?? (replacingRun
+                ? (visibleOnly ? RevitQuantityReader.ModelInstances(document, activeView.Id) : RevitQuantityReader.ModelInstances(document))
+                    .Select(element => element.Id).ToArray()
                 : null);
             var addressedValues = scopedCandidates?.Select(id => id.Value).ToHashSet();
             scopeDescription = visibleOnly
@@ -159,12 +162,25 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 : "alle Modellelement-Instanzen im aktuellen Hauptmodell";
             if (scopedUpdate)
                 scopeDescription = $"Mengen aktualisieren ({addressed!.Length} Revit-ID(s)): " +
-                    (selected.Length > 0 ? "ausgewählte Elemente" : $"potenziell sichtbare Bauteile in „{activeView.Name}“ (Ansichts-/Zuschneidebereich; keine Verdeckungsprüfung)");
+                    (selected.Length > 0 ? "ausgewählte Elemente"
+                        : visibleOnly ? $"potenziell sichtbare Bauteile in „{activeView.Name}“ (Ansichts-/Zuschneidebereich; keine Verdeckungsprüfung)"
+                        : "alle Modellelement-Instanzen im aktuellen Hauptmodell");
             else if (rebuild) scopeDescription = rebuildReason + " " + scopeDescription;
             var documentIdentity = string.IsNullOrWhiteSpace(document.PathName)
                 ? "unsaved:" + document.Title : Path.GetFullPath(document.PathName);
             var transactions = new TakeoffTransactions(application, document);
             var defaults = new SharedDefaults(document, transactions);
+            var cumulativeRun = previous ?? AvaQuantityRunStorage.Load(document);
+            var cumulativeLvQuantities = (cumulativeRun?.Records ?? [])
+                .GroupBy(row => row.LvItemId, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key,
+                    group => (Value: group.Sum(row => row.Result), Unit: group.First().Unit), StringComparer.Ordinal);
+            TakeoffValue ReadCumulativeLvQuantity(ParameterSource source, string requestedUnit)
+            {
+                if (source.LvItemId.Length == 0 || !cumulativeLvQuantities.TryGetValue(source.LvItemId, out var aggregate))
+                    throw new InvalidDataException($"Für die kumulierte LV-Position '{source.LvItemId}' liegt im letzten gespeicherten Mengenlauf keine Menge vor.");
+                return new(Number: UnitCatalog.Convert(aggregate.Value, aggregate.Unit, requestedUnit));
+            }
             result = QuantityTakeoff.Calculate(template, RevitQuantityReader.Elements(document, template,
                 (element, source, candidates) =>
                 {
@@ -186,7 +202,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 {
                     if (!captureReport) fullSkips.Add(skip);
                     else reportSkips.Add(skip);
-                }, issues.Add, null, captureReport ? reportRows.Add : null);
+                }, issues.Add, null, captureReport ? reportRows.Add : null, ReadCumulativeLvQuantity);
             if (captureReport) warningContext = WarningContext(template);
             if (replacingRun) computedElementIds = AvaComputedElementStorage.Load(document);
             var context = templateDiagnostics + "\n\n" + ResultDiagnostics(result) + "\n\nUmfang: " + scopeDescription

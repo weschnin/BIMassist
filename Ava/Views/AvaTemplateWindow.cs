@@ -159,6 +159,7 @@ public sealed class AvaTemplateWindow : Window
         this.workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         this.manualUnitChoices = manualUnitChoices ?? throw new ArgumentNullException(nameof(manualUnitChoices));
         childEditors = new(this);
+        PreviewKeyDown += (_, e) => HandleDeleteKey(e);
         bool CanRestoreTree() => !closed && !closing && !IsStopping && !childEditors.IsBusy;
         bgkNavigation = new(this, bgkCatalogTree, CanRestoreTree);
         lvNavigation = new(this, lvCatalogTree, CanRestoreTree);
@@ -377,7 +378,32 @@ public sealed class AvaTemplateWindow : Window
     {
         var button = EditorUi.Button(caption, action);
         if (destructive) button.SetResourceReference(StyleProperty, "DangerButton");
+        if (destructive)
+            button.PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key != Key.Delete || !button.IsEnabled) return;
+                e.Handled = true;
+                action();
+            };
         return button;
+    }
+
+    private void HandleDeleteKey(KeyEventArgs e)
+    {
+        if (e.Key != Key.Delete || childEditors.IsBusy || closed || closing || IsStopping) return;
+        if (bgkCatalogTree.IsKeyboardFocusWithin && FindName("BgkCatalogRemoveButton") is W.Button bgk && bgk.IsEnabled)
+        {
+            e.Handled = true; bgkNavigation.Run(RemoveSelectedBgk); return;
+        }
+        if (lvCatalogTree.IsKeyboardFocusWithin)
+        {
+            if (FindName("LvTitleRemove") is W.Button title && title.IsEnabled)
+            { e.Handled = true; lvNavigation.Run(RemoveLvProjectTitle); return; }
+            if (FindName("LvSupplementRemove") is W.Button position && position.IsEnabled)
+            { e.Handled = true; lvNavigation.Run(RemoveLvSupplement); return; }
+        }
+        if (mappings.IsKeyboardFocusWithin && FindName("MappingRemoveButton") is W.Button mapping && mapping.IsEnabled)
+        { e.Handled = true; mappingNavigation.Run(() => EditorUi.Guard(this, RemoveSelectedMapping)); }
     }
 
     private static W.Button TreeButton(AvaTreeNavigation navigation, string caption, Action action, bool destructive = false)
@@ -431,7 +457,9 @@ public sealed class AvaTemplateWindow : Window
         {
             buttons.Children.Add(TreeButton(bgkNavigation, "BGK hinzufügen…", AddBgkEntry));
             buttons.Children.Add(TreeButton(bgkNavigation, "BGK bearbeiten…", EditSelectedBgk));
-            buttons.Children.Add(TreeButton(bgkNavigation, "BGK / Typ entfernen…", RemoveSelectedBgk, destructive: true));
+            var bgkRemove = TreeButton(bgkNavigation, "BGK / Typ entfernen…", RemoveSelectedBgk, destructive: true);
+            bgkRemove.Name = "BgkCatalogRemoveButton"; RegisterName(bgkRemove.Name, bgkRemove);
+            buttons.Children.Add(bgkRemove);
             bgkMappingButton = TreeButton(bgkNavigation, "Zuordnung erstellen/bearbeiten…", EditMappingFromCatalog);
             bgkMappingButton.Name = "BgkCatalogMappingButton";
             RegisterName(bgkMappingButton.Name, bgkMappingButton);
@@ -461,7 +489,7 @@ public sealed class AvaTemplateWindow : Window
                 () => PostSelectedBgk(type => new BgkRevitRequest.Assign(type)));
             AddModelAction(assignmentActions, "ClearBgkFromSelection", "BGK-Daten löschen", "Leert nach Bestätigung die BGK-Typwerte der ausgewählten Projektelemente oder nur des aktuellen Typs der geöffneten Familie. Der Katalog bleibt unverändert.",
                 () => PostBgk(new BgkRevitRequest.Clear()), destructive: true);
-            AddModelAction(assignmentActions, "ImportBgkFromReference", "BGK aus Referenzprojekt übernehmen", "Gleicht Revit-Typwerte ab; der Katalog bleibt unverändert.",
+            AddModelAction(assignmentActions, "ImportBgkFromReference", "BGK aus Referenzprojekt übernehmen", "Wählt ein anderes geöffnetes Revit-Projekt und übernimmt nach Bestätigung abweichende, nicht leere Baugruppencode-, Typnummer- und Beschreibungswerte für exakt passende Familientypen. Das Referenzprojekt und der BGK-Katalog bleiben unverändert.",
                 () => PostBgk(new BgkRevitRequest.ChooseReference()));
             AddModelMenu(elementActions, "ReviewInvalidBgk", "Elemente ohne gültige BGK",
                 "Isoliert oder wählt sichtbare Modellelemente ohne gültige BGK-/Typdaten aus. Die dauerhafte Sichtbarkeit bleibt unverändert.",
@@ -871,7 +899,9 @@ public sealed class AvaTemplateWindow : Window
         buttons.Children.Add(TreeButton(mappingNavigation, "Ausgewählte bearbeiten…", () => EditMapping(true)));
         buttons.Children.Add(TreeButton(mappingNavigation, "Leistungsposition hinzufügen…", () => EditPosition(false)));
         buttons.Children.Add(TreeButton(mappingNavigation, "Zuordnung duplizieren", () => EditorUi.Guard(this, DuplicateSelectedMapping)));
-        buttons.Children.Add(TreeButton(mappingNavigation, "Ausgewählte entfernen", () => EditorUi.Guard(this, RemoveSelectedMapping), destructive: true));
+        var mappingRemove = TreeButton(mappingNavigation, "Zuordnung löschen", () => EditorUi.Guard(this, RemoveSelectedMapping), destructive: true);
+        mappingRemove.Name = "MappingRemoveButton"; RegisterName(mappingRemove.Name, mappingRemove);
+        buttons.Children.Add(mappingRemove);
         void AddMove(string name, string glyph, string actionName, int offset)
         {
             var button = TreeButton(mappingNavigation, glyph, () => MoveSelectedMapping(offset));

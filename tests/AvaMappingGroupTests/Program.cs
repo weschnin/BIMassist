@@ -300,6 +300,7 @@ internal static class Program
                     foreach (var path in ObjectPaths(baseline)) {
                         var obj = At(baseline, path).AsObject();
                         foreach (var key in obj.Select(p => p.Key).ToArray()) {
+                            if (obj.ContainsKey("Kind") && (key == "LvItemId" || key == "LvUnit")) continue;
                             var missing = baseline.DeepClone(); At(missing, path).AsObject().Remove(key); MustReject(missing.ToJsonString(), schema + " missing " + string.Join('/', path) + "/" + key);
                             bool legalNull = (key == "Quantity" && path.Length == 2) || (key == "ConstantValue" && schema == 2 && obj["Kind"]?.GetValue<string>() == "Parameter") || (key == "Source" && schema == 2 && obj["Kind"]?.GetValue<string>() == "Constant");
                             if (!legalNull) { var nil = baseline.DeepClone(); At(nil, path)[key] = null; MustReject(nil.ToJsonString(), schema + " null " + string.Join('/', path) + "/" + key); }
@@ -395,6 +396,7 @@ internal static class Program
                         foreach (var path in ObjectPaths(baseline)) {
                             var obj = At(baseline, path).AsObject();
                             foreach (var key in obj.Select(p => p.Key).ToArray()) {
+                                if (obj.ContainsKey("Kind") && (key == "LvItemId" || key == "LvUnit")) continue;
                                 var missing = baseline.DeepClone(); At(missing, path).AsObject().Remove(key); MustReject(missing.ToJsonString());
                                 bool legalNull = (key == "Quantity" && path.Length == 4) || (key == "ConstantValue" && obj["Kind"]?.GetValue<string>() is "Parameter" or "Formula") || (key == "Source" && obj["Kind"]?.GetValue<string>() is "Constant" or "Formula");
                                 if (!legalNull) { var nil = baseline.DeepClone(); At(nil, path)[key] = null; MustReject(nil.ToJsonString()); }

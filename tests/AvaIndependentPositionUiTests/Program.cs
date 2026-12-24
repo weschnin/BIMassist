@@ -16,6 +16,10 @@ internal static class Program
     {
         try
         {
+            CumulativeLvPickerReturnsExactIdentityAndUnit();
+            Console.WriteLine("PASS cumulative LV picker shows distinct catalog fields and returns the selected LV identity and unit");
+            CumulativeFormulaSourceCanBeReplacedByRevitParameter();
+            Console.WriteLine("PASS replacing a cumulative formula source with a Revit parameter discards the old LV source");
             MappedPositionOpensOnlyItsSavedPath();
             Console.WriteLine("PASS mapped position button and row double-click reveal only the saved LV path and scroll to the selected row");
             CollapseAllLeavesFirstLvLevelVisible();
@@ -173,6 +177,57 @@ internal static class Program
             new("other-title", "boq", ["20", "10", "01"], "20.10.01", "Other title", "", "St"),
             new("other-lv", "independent-boq", ["10", "01"], "10.01", "Other LV", "", "St")]);
         return template;
+    }
+
+    private static void CumulativeLvPickerReturnsExactIdentityAndUnit()
+    {
+        var template = new AvaTemplate();
+        template.LvCatalog.Entries.Add(new("exact-lv-id", "boq", ["13", "07", "0200"], "13.07.0200",
+            "Bodenbelag", "Langtext", "m²") { UnitPrice = 0m });
+        var picker = new CumulativeLvQuantityPickerWindow(template) { ShowInTaskbar = false };
+        try
+        {
+            picker.Show(); DrainDispatcher(picker);
+            var grid = VisualDescendants<DataGrid>(picker).Single();
+            Check(grid.Columns.Select(column => column.Header?.ToString()).SequenceEqual(["OZ", "Kurztext", "Einheit", "EP"]),
+                "LV selection needs distinct OZ, Kurztext, Einheit and EP columns.");
+            Check(grid.Items.Count == 1, "Picker must show the exact effective LV catalog entry.");
+            grid.SelectedItem = grid.Items[0];
+            VisualDescendants<Button>(picker).Single(button => Equals(button.Content, "Übernehmen")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(picker.Result is { Kind: ParameterKind.CumulativeLvQuantity, LvItemId: "exact-lv-id", Name: "13.07.0200", LvUnit: "m²", Spec: "AREA" },
+                "Accept must preserve the exact LV ID and selected unit.");
+        }
+        finally { if (picker.IsVisible) picker.Close(); }
+    }
+
+    private static void CumulativeFormulaSourceCanBeReplacedByRevitParameter()
+    {
+        var template = new AvaTemplate();
+        var window = new FormulaVariableWindow(template, new FormulaVariable
+        {
+            Name = "Menge", Unit = "1", Source = new()
+            {
+                Kind = ParameterKind.CumulativeLvQuantity, LvItemId = "cumulative-item", Name = "13.07.0200",
+                LvUnit = "1", Spec = "NUMBER"
+            }
+        }) { ShowInTaskbar = false };
+        try
+        {
+            window.Show(); DrainDispatcher(window);
+            var source = FormulaSource(window);
+            Field<TextBox>(source, "name").Text = "Neue Revit-Menge";
+            Field<ComboBox>(source, "spec").SelectedItem = "NUMBER";
+            var unit = VisualDescendants<ComboBox>(window).Single(combo => combo.Items.Cast<object>().Any(value => Equals(value, "1")));
+            unit.SelectedItem = "1";
+            var buttons = ((DockPanel)window.Content).Children.OfType<WrapPanel>().Single();
+            Click(buttons, "Übernehmen");
+            Check(window.Result is { Source.Kind: ParameterKind.ByName, Source.Name: "Neue Revit-Menge", Source.Spec: "NUMBER", Unit: "1" },
+                "A later Revit-source edit must replace, not silently retain, the previous cumulative LV source.");
+        }
+        finally { if (window.IsVisible) window.Close(); }
+
+        static ParameterSourceEditor FormulaSource(FormulaVariableWindow child) =>
+            VisualDescendants<ParameterSourceEditor>(child).Single();
     }
 
     private static void MappedPositionOpensOnlyItsSavedPath()

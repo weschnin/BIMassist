@@ -120,15 +120,17 @@ public static class QuantityFormula
     /// <summary>Inputs are normalized to physical base units before arithmetic. A numeric
     /// literal added to a physical value is interpreted in the declared result unit.</summary>
     public static decimal EvaluateWithUnits(string expression,
-        IReadOnlyDictionary<string, (decimal Value, string Unit, string Spec)> inputs, string resultUnit)
-        => EvaluateTyped(expression, inputs, resultUnit).Number;
+        IReadOnlyDictionary<string, (decimal Value, string Unit, string Spec)> inputs, string resultUnit,
+        IReadOnlySet<string>? allowDeclaredQuantityUnits = null)
+        => EvaluateTyped(expression, inputs, resultUnit, allowDeclaredQuantityUnits: allowDeclaredQuantityUnits).Number;
 
     /// <summary>Substitutes the same typed arithmetic used by takeoff. REB 23.003 (2009)
     /// section 2.1.4 uses ** for powers/roots, no sqrt function, and no exponent one.</summary>
     public static string CreateReb91Approach(string expression,
-        IReadOnlyDictionary<string, (decimal Value, string Unit, string Spec)> inputs, string resultUnit, string lvUnit)
+        IReadOnlyDictionary<string, (decimal Value, string Unit, string Spec)> inputs, string resultUnit, string lvUnit,
+        IReadOnlySet<string>? allowDeclaredQuantityUnits = null)
     {
-        var output = EvaluateTyped(expression, inputs, resultUnit, true);
+        var output = EvaluateTyped(expression, inputs, resultUnit, true, allowDeclaredQuantityUnits);
         return ConvertExpression(output.Expression, resultUnit, lvUnit);
     }
 
@@ -165,7 +167,8 @@ public static class QuantityFormula
     }
 
     private static DimensionalValue EvaluateTyped(string expression,
-        IReadOnlyDictionary<string, (decimal Value, string Unit, string Spec)> inputs, string resultUnit, bool exactLiterals = false)
+        IReadOnlyDictionary<string, (decimal Value, string Unit, string Spec)> inputs, string resultUnit,
+        bool exactLiterals = false, IReadOnlySet<string>? allowDeclaredQuantityUnits = null)
     {
         if (inputs == null) throw new InvalidDataException("Formula inputs are required.");
         var instructions = new Parser(expression, exactLiterals).Parse();
@@ -184,7 +187,9 @@ public static class QuantityFormula
                 {
                     if (!inputs.TryGetValue(instruction.Name!, out var input))
                         throw new InvalidDataException($"Missing value for parameter '{instruction.Name}'.");
-                    if (!UnitCatalog.AllowsFormulaInput(input.Spec, input.Unit))
+                    bool validInput = allowDeclaredQuantityUnits?.Contains(instruction.Name!) == true
+                        ? UnitCatalog.Allows(input.Spec, input.Unit) : UnitCatalog.AllowsFormulaInput(input.Spec, input.Unit);
+                    if (!validInput)
                         throw new InvalidDataException($"Unbekannte Eingabeeinheit '{input.Unit}' für Formelparameter '{instruction.Name}'.");
                     var inputBase = UnitCatalog.BaseUnit(input.Unit)!;
                     var normalized = UnitCatalog.Convert(input.Value, input.Unit, inputBase);

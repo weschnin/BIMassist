@@ -36,6 +36,7 @@ internal static class Program
                     var obj = At(baseline, path).AsObject();
                     foreach (string key in obj.Select(p => p.Key))
                     {
+                        if (obj.ContainsKey("Kind") && (key == "LvItemId" || key == "LvUnit")) continue;
                         var missing = baseline.DeepClone(); At(missing, path).AsObject().Remove(key);
                         Reject(missing.ToJsonString(), $"schema {schema} missing {string.Join('/', path)}/{key}");
                         bool nullable = key == "Quantity" || key == "ConstantValue" ||

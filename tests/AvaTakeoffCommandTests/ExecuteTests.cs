@@ -54,14 +54,90 @@ internal static class ExecuteTests
             var snapshot = new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, false);
             AvaQuantityRun? updated = null;
             Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run,
-                out _, out _, snapshot));
+                out _, out _, snapshot, visibleOnly: false));
             Equal(other.Id.Value.ToString(), updated!.Records.Single().RevitElementId);
             Equal(before.Records.Single(r => r.RevitElementId == other.Id.Value.ToString()).RecordId, updated.Records.Single().RecordId);
             selection.Clear();
             Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run,
-                out _, out _, snapshot));
+                out _, out _, snapshot, visibleOnly: false));
             Equal(0, updated.Records.Count);
             Equal(updated.RunId, AvaQuantityRunStorage.Load(f.Document)!.RunId);
+        });
+        Test("a three-element Revit selection updates only those three rows in a 1028-element run", f =>
+        {
+            var template = f.Template();
+            for (var index = 0; index < 1027; index++)
+                f.Document.Elements.Add(new FamilyInstance { Id = new(429497 + index), TypeId = f.Type.Id, UniqueId = "bulk-" + index });
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            var previous = AvaQuantityRunStorage.Load(f.Document)!;
+            Equal(1028, previous.Records.Count);
+            var selected = f.Data.Application.ActiveUIDocument!.Selection.Ids;
+            var selectedIds = new HashSet<long> { f.Instance.Id.Value, 429497, 429498 };
+            foreach (var id in selectedIds) selected.Add(new(id));
+            AvaComputedElementStorage.Stored = previous.Records.Select(row => long.Parse(row.RevitElementId)).ToHashSet();
+            TaskDialog.Answers.Enqueue(TaskDialogResult.Yes);
+            f.Type.BuiltIns[BuiltInParameter.ASSEMBLY_CODE] = new("BGK", SpecTypeId.String.Text, "", StorageType.String);
+            AvaQuantityRun? updated = null;
+            var snapshot = new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, false);
+            Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run,
+                out _, out var report, snapshot));
+            Equal(1025, updated!.Records.Count);
+            Check(updated.Records.All(row => !selectedIds.Contains(long.Parse(row.RevitElementId))),
+                "Only selected rows should be replaced when their identification no longer matches.");
+            Contains("3 Revit-ID(s)", report.Text);
+            Contains("Für 3 Revit-Element(e)", TaskDialog.Confirmations.Single().MainContent);
+            Check(selectedIds.All(id => !AvaComputedElementStorage.Stored.Contains(id))
+                && AvaComputedElementStorage.Stored.Count == 1025,
+                "Only checked markers belonging to the three addressed elements may be reset.");
+            Equal(previous.Records.Single(row => row.RevitElementId == "429499"),
+                updated.Records.Single(row => row.RevitElementId == "429499"));
+        });
+        Test("incremental update without a Revit selection honors the requested visible-only scope", f =>
+        {
+            f.Instance.VisibleInViews.Add(700);
+            var other = new FamilyInstance { Id = new(429497), TypeId = f.Type.Id, UniqueId = "hidden-other" };
+            f.Document.Elements.Add(other);
+            var template = f.Template();
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            var before = AvaQuantityRunStorage.Load(f.Document)!;
+            Equal(2, before.Records.Count);
+            f.Data.Application.ActiveUIDocument!.Selection.Ids.Clear();
+            AvaQuantityRun? updated = null;
+            Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run,
+                out _, out _, new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, false),
+                visibleOnly: true));
+            Equal(2, updated!.Records.Count);
+            Equal(f.Instance.Id.Value.ToString(), updated.Records.Single(row => row.RevitElementId == f.Instance.Id.Value.ToString()).RevitElementId);
+            Equal(other.Id.Value.ToString(), updated.Records.Single(row => row.RevitElementId == other.Id.Value.ToString()).RevitElementId);
+            Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run,
+                out _, out _, new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, false),
+                visibleOnly: false));
+            Contains("alle Modellelement-Instanzen", updated!.ScopeDescription);
+            Equal(2, updated.Records.Count);
+        });
+        Test("a cumulative LV source reads the exact prior saved-run total and its LV unit", f =>
+        {
+            var template = f.Template();
+            f.Remember(template);
+            Equal(Result.Succeeded, f.Execute());
+            var previous = AvaQuantityRunStorage.Load(f.Document)!;
+            var lv = template.EffectiveLvEntries.Single(entry => entry.Id == template.Mappings[0].Positions[0].LvItemId);
+            var expected = previous.Records.Where(record => record.LvItemId == lv.Id).Sum(record => record.Result);
+            template.Mappings[0].Positions[0].Quantity = new()
+            {
+                Kind = QuantityKind.Parameter,
+                Source = new() { Kind = ParameterKind.CumulativeLvQuantity, LvItemId = lv.Id, LvUnit = lv.Unit,
+                    Name = lv.Ordinal, Spec = UnitCatalog.SpecForUnit(lv.Unit)!, Scope = ParameterScope.Instance },
+                Unit = lv.Unit
+            };
+            AvaQuantityRun? updated = null;
+            Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run,
+                out _, out _, new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, false),
+                visibleOnly: false));
+            Check(updated!.Records.Count > 0 && updated.Records.All(record => record.Result == expected && record.Unit == lv.Unit),
+                "Each cumulative source value must use the exact prior LV total without changing its catalog unit.");
         });
         foreach (var change in new[] { "rule", "catalog", "view metadata", "invalid" })
         Test("a selected update handles a " + change + " template change without mixing snapshots", f =>
@@ -82,14 +158,18 @@ internal static class ExecuteTests
             }
             AvaQuantityRun? updated = null;
             var snapshot = new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, true);
-            var outcome = AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run, out var status, out var report, snapshot);
-            if (change == "invalid")
+            var outcome = AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run, out _, out var report, snapshot);
+            if (change is "invalid" or "rule" or "catalog")
             {
                 Equal(Result.Failed, outcome);
                 Equal(null, updated);
                 Equal(previous, AvaQuantityRunStorage.Load(f.Document));
-                Equal(1, Transaction.StartCount);
-                Contains("NEVER-MATCH", report.Text);
+                if (change == "invalid")
+                {
+                    Equal(1, Transaction.StartCount);
+                    Contains("NEVER-MATCH", report.Text);
+                }
+                else Contains("ausgewählten Elemente", report.Text);
                 return;
             }
             Equal(Result.Succeeded, outcome);
@@ -102,10 +182,6 @@ internal static class ExecuteTests
                 Contains("ausgewählte Elemente", report.Text);
                 return;
             }
-            Check(updated.Records.All(row => change == "rule" ? row.Result == 7m : row.Kurztext == "Neuer Kurztext"),
-                "Selected and unrelated elements must both be remeasured with the replacement template");
-            Contains("Vorlage oder LV/BGK-Katalog geändert", status);
-            Contains("gesamte Hauptmodell", report.Text);
         });
         foreach (var mode in new[] { "update yes", "update no", "update remove", "update rollback", "update pending", "update write failure",
                      "recalculate yes", "recalculate no", "recalculate active view", "recalculate unchanged" })

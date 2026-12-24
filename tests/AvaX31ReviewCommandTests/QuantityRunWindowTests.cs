@@ -330,6 +330,28 @@ internal static class QuantityRunWindowTests
         Console.WriteLine("PASS: native header resize on every quantity column, with manual widths retained on recalculation and reopen (real WPF).");
     }
 
+    internal static void ActionDropdownsFitTheirEntries()
+    {
+        var pane = new AvaQuantityRunWindow(Run(Record()), [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { });
+        try
+        {
+            var menus = Descendants<Button>(pane).Select(button => button.ContextMenu).Where(menu => menu != null).Cast<ContextMenu>().ToArray();
+            Check(menus.Length >= 4, "The quantity actions must expose their context menus.");
+            var update = Descendants<Button>(pane).Single(button => Equals(button.Content, "Mengenermittlung ▾"));
+            var updateHelp = update.ToolTip as string ?? "";
+            Check(updateHelp.Contains("bei vorhandener Revit-Auswahl nur ausgewählte Elemente", StringComparison.Ordinal)
+                && updateHelp.Contains("ohne Revit-Auswahl", StringComparison.Ordinal)
+                && updateHelp.Contains("Ansichts-/Modellumfang", StringComparison.Ordinal),
+                "The quantity-action tooltip must distinguish selected, view-scoped and whole-model updates.");
+            var invalid = menus.Where(menu => !double.IsPositiveInfinity(menu.MaxHeight)
+                || ScrollViewer.GetVerticalScrollBarVisibility(menu) != ScrollBarVisibility.Hidden)
+                .Select(menu => $"height={menu.MaxHeight}, scrollbar={ScrollViewer.GetVerticalScrollBarVisibility(menu)}").ToArray();
+            Check(invalid.Length == 0, "Action dropdowns must size to their entries and keep the vertical scrollbar hidden: "
+                + string.Join("; ", invalid));
+        }
+        finally { ClosePane(pane); }
+    }
+
     internal static void MarksCurrentRevitSelection()
     {
         var records = new[] { Record("12") with { FamilyName = "Show", TypeName = "A" },
@@ -655,7 +677,7 @@ internal static class QuantityRunWindowTests
         var excluded = new List<bool>();
         var uncomputed = new List<bool>();
         var freshPane = new AvaQuantityRunWindow(null, [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => recalculations++,
-            postUpdate: () => updates++, postExcluded: excluded.Add, postUncomputedIsolation: uncomputed.Add);
+            postUpdate: _ => updates++, postExcluded: excluded.Add, postUncomputedIsolation: uncomputed.Add);
         try
         {
             freshPane.Measure(new Size(freshPane.MinWidth, 700));

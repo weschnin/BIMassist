@@ -27,6 +27,36 @@ internal static class Program
             var empty = AvaQuantityRunFactory.Upsert(original, fresh with { Records = [] }, new HashSet<long> { 42, 43, 44 });
             Equal(0, AvaQuantityRunCodec.Deserialize(AvaQuantityRunCodec.Serialize(empty)).Records.Count);
         });
+        Test("cumulative LV quantity can be used as a direct quantity source", () =>
+        {
+            var template = Template();
+            template.Mappings[0].Positions[0].Quantity = new()
+            {
+                Kind = QuantityKind.Parameter,
+                Source = new() { Kind = ParameterKind.CumulativeLvQuantity, LvItemId = "lv1", LvUnit = "St", Name = "01", Spec = "NUMBER", Scope = ParameterScope.Instance },
+                Unit = "St"
+            };
+            TemplateEditor.EnsureValid(template);
+            var reads = 0;
+            var result = QuantityTakeoff.Calculate(template, [Element("42", template)], null, null, null, null,
+                (source, unit) => { Equal("lv1", source.LvItemId); Equal("St", unit); reads++; return new(Number: 12.5m); });
+            Equal(1, reads);
+            Equal(12.5m, result.Rows.Single().Value);
+        });
+        Test("cumulative LV quantity can be used as a formula input", () =>
+        {
+            var template = Template();
+            template.Mappings[0].Positions[0].Quantity = new()
+            {
+                Kind = QuantityKind.Formula, Source = null, Expression = "[Vorleistung] * 2", Unit = "St",
+                Variables = [new() { Name = "Vorleistung", Unit = "St", Source = new()
+                    { Kind = ParameterKind.CumulativeLvQuantity, LvItemId = "lv1", LvUnit = "St", Name = "01", Spec = "NUMBER", Scope = ParameterScope.Instance } }]
+            };
+            TemplateEditor.EnsureValid(template);
+            var result = QuantityTakeoff.Calculate(template, [Element("42", template)], null, null, null, null,
+                (source, unit) => { Equal("lv1", source.LvItemId); Equal("St", unit); return new(Number: 12.5m); });
+            Equal(25m, result.Rows.Single().Value);
+        });
         Test("portable LV supplements feed exact mapping, takeoff and run snapshots without changing the imported catalog", () =>
         {
             var template = Template();
