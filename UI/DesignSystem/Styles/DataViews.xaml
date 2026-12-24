@@ -1,4 +1,5 @@
-<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:services="clr-namespace:BIMassist.UI.Services">
   <!-- DataGrid rows/cells and GridView/ListView keep their native templates.
        Header/TreeViewItem chrome below preserves the parts consumed by WPF itself;
        sorting, resizing, editing, hierarchy selection and keyboard routing stay native. -->
@@ -86,6 +87,9 @@
                    Style="{StaticResource Ui.DataGridHeaderGripper}"/>
           </Grid>
           <ControlTemplate.Triggers>
+            <Trigger Property="services:DataGridColumnResize.RightEdgeOnly" Value="True">
+              <Setter TargetName="PART_LeftHeaderGripper" Property="Width" Value="0"/>
+            </Trigger>
             <Trigger Property="SortDirection" Value="Ascending">
               <Setter TargetName="SortArrow" Property="Visibility" Value="Visible"/>
               <Setter TargetName="SortArrow" Property="Data" Value="M 1,6 L 5,2 L 9,6"/>

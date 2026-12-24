@@ -272,6 +272,18 @@ public sealed class AvaTemplateWindow : Window
         AddWindowButton("ShowChecklist", "Abgeleitete Prüfliste", checklist);
         SetQuantityContent(null);
         tabs.Items.Add(quantityTab);
+
+        // Style only the visible labels, leaving string headers and content typography intact.
+        var tabLabel = new FrameworkElementFactory(typeof(W.TextBlock));
+        tabLabel.SetBinding(W.TextBlock.TextProperty, new Binding());
+        tabLabel.SetResourceReference(W.TextBlock.FontSizeProperty, "FontSize.Heading");
+        tabLabel.SetValue(W.TextBlock.FontWeightProperty, FontWeights.Bold);
+        var tabAncestor = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(W.TabItem), 1);
+        tabLabel.SetBinding(W.TextBlock.FontFamilyProperty, new Binding(nameof(W.TabItem.FontFamily)) { RelativeSource = tabAncestor });
+        tabLabel.SetBinding(W.TextBlock.ForegroundProperty, new Binding(nameof(W.TabItem.Foreground)) { RelativeSource = tabAncestor });
+        var tabHeaderTemplate = new DataTemplate { VisualTree = tabLabel };
+        foreach (var tab in new[] { bgkTab, lvTab, mappingTab, quantityTab }) tab.HeaderTemplate = tabHeaderTemplate;
+
         diagnostics.MouseDoubleClick += (_, e) =>
         {
             if (diagnostics.SelectedItem is Diagnostic diagnostic) { EditDiagnosticMapping(diagnostic); e.Handled = true; }

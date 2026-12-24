@@ -298,7 +298,7 @@ public static class TemplateValidator
         return result;
     }
 
-    internal static string DescribeConditions(IReadOnlyList<RuleCondition> conditions)
+    private static string DescribeConditions(IReadOnlyList<RuleCondition> conditions)
     {
         if (conditions.Count == 0) return "keine Bedingungen (Regel gilt immer)";
         string Operator(ConditionOperator op) => op switch

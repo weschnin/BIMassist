@@ -21,6 +21,8 @@ internal static class Program
             if (!condition) throw new Exception(message);
         }
         var cases = new Action[] { QuantityRunWindowTests.MandatoryCatalogColumns, QuantityRunWindowTests.DescriptionFitsAllRecords,
+            QuantityRunWindowTests.RightEdgeOwnsResizeAtSharedBoundary, QuantityRunWindowTests.RightmostEdgeResizesWithFillerAndWithHorizontalScroll,
+            QuantityRunWindowTests.FilteredAndClearedHeadersKeepRightEdgeOnly, QuantityRunWindowTests.ThemedGridWithoutOptInKeepsBothResizeTargets,
             QuantityRunWindowTests.NativeHeaderGrippersPersistManualWidths, QuantityRunWindowTests.ActionDropdownsFitTheirEntries,
             QuantityRunWindowTests.MarksCurrentRevitSelection, QuantityRunWindowTests.ColumnSearchOnlyHighlights,
             QuantityRunWindowTests.ColumnSearchTracksNativeHeaders, QuantityRunWindowTests.NarrowColumnsWrapAndGrowRows,

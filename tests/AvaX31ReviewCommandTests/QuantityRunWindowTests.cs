@@ -276,6 +276,180 @@ internal static class QuantityRunWindowTests
         finally { ClosePane(window); }
     }
 
+    private static void SettleHeaderLayout(DataGrid grid)
+    {
+        grid.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        grid.UpdateLayout();
+    }
+
+    private static (Thumb? Thumb, DataGridColumnHeader? Header) HeaderHitAt(DataGrid grid, Point position)
+    {
+        Thumb? thumb = null;
+        for (var hit = grid.InputHitTest(position) as DependencyObject; hit is Visual; hit = VisualTreeHelper.GetParent(hit))
+        {
+            if (hit is Thumb gripper) thumb = gripper;
+            if (hit is DataGridColumnHeader header) return (thumb, header);
+        }
+        return (null, null);
+    }
+
+    private static Point HeaderEdge(DataGrid grid, DataGridColumn column, bool right)
+    {
+        var header = VisualDescendants<DataGridColumnHeader>(grid).Single(item => item.Column == column);
+        return header.TranslatePoint(new Point(right ? header.ActualWidth : 0, header.ActualHeight / 2), grid);
+    }
+
+    private static void DragHeaderThumb(Thumb thumb, double delta)
+    {
+        thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+        thumb.RaiseEvent(new DragDeltaEventArgs(delta, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+        thumb.RaiseEvent(new DragCompletedEventArgs(delta, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+    }
+
+    private static void ProbeResize(DataGrid grid, string scenario, Point position, DataGridColumn? expectedColumn,
+        DataGridColumn? expectedHeader, double delta = 24)
+    {
+        var widths = grid.Columns.ToDictionary(column => column, column => column.ActualWidth);
+        var (thumb, header) = HeaderHitAt(grid, position);
+        if (thumb != null) DragHeaderThumb(thumb, delta);
+        SettleHeaderLayout(grid);
+        var changes = grid.Columns.Where(column => Math.Abs(column.ActualWidth - widths[column]) > 0.1)
+            .Select(column => $"{column.Header} {widths[column]:0.##}->{column.ActualWidth:0.##}").ToArray();
+        var diagnostic = $"{scenario}: header={header?.Column?.Header ?? "filler/none"}, "
+            + $"gripper={thumb?.Name ?? "none"}, width changes=[{string.Join(", ", changes)}]";
+        Console.WriteLine(diagnostic);
+        Check(expectedHeader == null || header?.Column == expectedHeader, diagnostic);
+        Check(expectedColumn == null ? thumb == null : thumb?.Name == "PART_RightHeaderGripper" && header?.Column == expectedColumn,
+            diagnostic);
+        Check(grid.Columns.All(column => Math.Abs(column.ActualWidth - widths[column] - (column == expectedColumn ? delta : 0)) < 0.1),
+            diagnostic);
+    }
+
+    internal static void RightEdgeOwnsResizeAtSharedBoundary()
+    {
+        var pane = WithSettings(Run(Record()), new(), _ => { });
+        try
+        {
+            ShowPane(pane);
+            var grid = Grid(pane);
+            SettleHeaderLayout(grid);
+            var columns = grid.Columns.Where(column => column.Visibility == Visibility.Visible).OrderBy(column => column.DisplayIndex).ToArray();
+            var left = columns[0];
+            var right = columns[1];
+            var boundary = HeaderEdge(grid, left, right: true);
+            ProbeResize(grid, "2 DIP inside the first right edge", boundary + new Vector(-2, 0), left, left);
+            boundary = HeaderEdge(grid, right, right: false);
+            ProbeResize(grid, "2 DIP inside the following left edge", boundary + new Vector(2, 0), null, right);
+            // If device rounding makes the exact seam hit a thumb, it may only be the preceding right thumb.
+            var (exactThumb, _) = HeaderHitAt(grid, boundary);
+            ProbeResize(grid, "exact shared boundary", boundary, exactThumb == null ? null : left, null);
+        }
+        finally { ClosePane(pane); }
+    }
+
+    internal static void RightmostEdgeResizesWithFillerAndWithHorizontalScroll()
+    {
+        var pane = WithSettings(Run(Record()), new(), _ => { });
+        try
+        {
+            ShowPane(pane);
+            var grid = Grid(pane);
+            var result = grid.Columns.Single(column => column.SortMemberPath == "Result");
+            var unit = grid.Columns.Single(column => column.SortMemberPath == "Unit");
+            var kept = grid.Columns.Where(column => column.SortMemberPath is "Result" or "Unit" or "Bgk" or "BgkTypeNumber" or "BgkTypeDescription").ToArray();
+            foreach (var column in grid.Columns.Except(kept)) column.Visibility = Visibility.Collapsed;
+            result.DisplayIndex = grid.Columns.Count - 1;
+            foreach (var column in kept) column.Width = new DataGridLength(115);
+            SettleHeaderLayout(grid);
+            var presenter = VisualDescendants<DataGridColumnHeadersPresenter>(grid).Single();
+            var scroll = VisualDescendants<ScrollViewer>(grid).First();
+            Point ViewportRight() => presenter.TranslatePoint(new Point(presenter.ActualWidth, 0), grid);
+            var edge = HeaderEdge(grid, result, right: true);
+            Check(scroll.ScrollableWidth == 0 && ViewportRight().X > edge.X + 20, "The reordered rightmost header must have empty space after it.");
+            ProbeResize(grid, "reordered rightmost edge beside filler", edge + new Vector(-2, 0), result, result);
+            edge = HeaderEdge(grid, result, right: true);
+            ProbeResize(grid, "filler after the rightmost edge", edge + new Vector(2, 0), null, null);
+            var (rightThumb, _) = HeaderHitAt(grid, edge + new Vector(-2, 0));
+            var beforeAutofit = result.ActualWidth;
+            var otherWidths = kept.Where(column => column != result).ToDictionary(column => column, column => column.ActualWidth);
+            var doubleClick = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Control.MouseDoubleClickEvent };
+            rightThumb!.RaiseEvent(doubleClick);
+            SettleHeaderLayout(grid);
+            Check(doubleClick.Handled && result.Width.IsAuto && result.ActualWidth < beforeAutofit
+                && otherWidths.All(pair => pair.Key.ActualWidth == pair.Value),
+                "Double-clicking the hit rightmost thumb must autofit only its own column.");
+
+            // Hide a column next to the reordered column, then make the visible columns overflow.
+            unit.DisplayIndex = result.DisplayIndex - 1;
+            unit.Visibility = Visibility.Collapsed;
+            var visible = kept.Where(column => column.Visibility == Visibility.Visible).OrderBy(column => column.DisplayIndex).ToArray();
+            Check(visible[^1] == result && unit.DisplayIndex == result.DisplayIndex - 1, "The rightmost column must follow a hidden column.");
+            foreach (var column in visible) column.Width = new DataGridLength(520);
+            SettleHeaderLayout(grid);
+            scroll.ScrollToRightEnd();
+            SettleHeaderLayout(grid);
+            edge = HeaderEdge(grid, result, right: true);
+            Check(scroll.ContentHorizontalOffset > 0 && Math.Abs(ViewportRight().X - edge.X) <= 2,
+                $"The rightmost edge must be at the horizontally scrolled viewport boundary (edge={edge.X}, viewport={ViewportRight().X}).");
+            ProbeResize(grid, "scrolled rightmost at the viewport edge", edge + new Vector(-2, 0), result, result, -24);
+
+            var previous = visible[^2];
+            ProbeResize(grid, "scrolled edge before a hidden column", HeaderEdge(grid, previous, right: true) + new Vector(-2, 0), previous, previous);
+            ProbeResize(grid, "scrolled left edge after a hidden column", HeaderEdge(grid, result, right: false) + new Vector(2, 0), null, result);
+        }
+        finally { ClosePane(pane); }
+    }
+
+    internal static void FilteredAndClearedHeadersKeepRightEdgeOnly()
+    {
+        var pane = WithSettings(Run(Record("1") with { FamilyName = "Show" }, Record("2") with { FamilyName = "Hide" }), new(), _ => { });
+        try
+        {
+            ShowPane(pane);
+            var grid = Grid(pane);
+            var family = grid.Columns.Single(column => column.SortMemberPath == "FamilyName");
+            family.DisplayIndex = 1;
+            var menu = OpenCellMenu(grid, "FamilyName");
+            Toggle(menu, "Hide");
+            Invoke(menu, "Anwenden");
+            SettleHeaderLayout(grid);
+            var clear = Button(pane, "Filter zurücksetzen");
+            Check(clear.IsEnabled && grid.Items.Count == 1, "The column filter must be active.");
+            ProbeResize(grid, "left edge of filtered header", HeaderEdge(grid, family, right: false) + new Vector(2, 0), null, family);
+            clear.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            SettleHeaderLayout(grid);
+            Check(!clear.IsEnabled && grid.Items.Count == 2, "The column filter must be cleared.");
+            ProbeResize(grid, "left edge after clearing filter", HeaderEdge(grid, family, right: false) + new Vector(2, 0), null, family);
+        }
+        finally { ClosePane(pane); }
+    }
+
+    internal static void ThemedGridWithoutOptInKeepsBothResizeTargets()
+    {
+        var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, ItemsSource = new[] { "row" } };
+        var left = new DataGridTextColumn { Header = "Left", Width = new DataGridLength(100) };
+        var right = new DataGridTextColumn { Header = "Right", Width = new DataGridLength(100) };
+        grid.Columns.Add(left);
+        grid.Columns.Add(right);
+        var owner = new Window { Content = grid, Width = 400, Height = 250, ShowActivated = false, ShowInTaskbar = false };
+        BIMassist.UI.Services.ThemeService.Apply(owner);
+        try
+        {
+            owner.Show();
+            SettleHeaderLayout(grid);
+            ProbeResize(grid, "default themed grid's right edge", HeaderEdge(grid, left, right: true) + new Vector(-2, 0), left, left);
+            var (thumb, header) = HeaderHitAt(grid, HeaderEdge(grid, right, right: false) + new Vector(2, 0));
+            Check(thumb?.Name == "PART_LeftHeaderGripper" && header?.Column == right,
+                "The default themed grid must retain its native left-edge thumb.");
+            DragHeaderThumb(thumb!, 24);
+            SettleHeaderLayout(grid);
+            Check(left.ActualWidth == 148 && right.ActualWidth == 100,
+                "In other grids the left-edge thumb must still resize the previous column.");
+        }
+        finally { owner.Close(); }
+    }
+
     internal static void NativeHeaderGrippersPersistManualWidths()
     {
         var saved = new AvaQuantityViewSettings
@@ -296,17 +470,9 @@ internal static class QuantityRunWindowTests
                 grid.ScrollIntoView(grid.Items[0], column);
                 pane.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                 pane.UpdateLayout();
-                var header = VisualDescendants<DataGridColumnHeader>(grid).SingleOrDefault(header => header.Column == column)
-                    ?? throw new Exception($"The scrolled-to {column.Header} header must be realized.");
-                var thumb = (Thumb)header.Template.FindName("PART_RightHeaderGripper", header);
-                var prior = column.ActualWidth;
-                Check(thumb.IsVisible, $"{column.Header} must expose its native resize gripper.");
-                thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
-                thumb.RaiseEvent(new DragDeltaEventArgs(26, 0) { RoutedEvent = Thumb.DragDeltaEvent });
-                thumb.RaiseEvent(new DragCompletedEventArgs(26, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
-                pane.UpdateLayout();
-                Check(Math.Abs(column.ActualWidth - prior - 26) < 1
-                    && changed.Count > 0 && changed[^1].Columns[index] is { ManuallySized: true } resized
+                ProbeResize(grid, $"manual width for {column.Header}", HeaderEdge(grid, column, right: true) + new Vector(-2, 0),
+                    column, column, 26);
+                Check(changed.Count > 0 && changed[^1].Columns[index] is { ManuallySized: true } resized
                     && Math.Abs(resized.Width - column.ActualWidth) < 1,
                     $"Dragging {column.Header} must resize it and post its manual width.");
                 Check(changed[^1].Columns.Count(setting => setting.ManuallySized) == Math.Max(2, index + 1),

@@ -17,7 +17,7 @@ internal sealed class CumulativeLvQuantityPickerWindow : Window
         Width = 980; Height = 620; MinWidth = 760; MinHeight = 420;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new W.DockPanel { Margin = new Thickness(14) };
-        var hint = EditorUi.Text("Wählen Sie eine LV-Position aus dem Katalog. Ihre kumulierte Menge wird aus dem letzten gespeicherten Mengenermittlungslauf gelesen und als Eingangsgröße übernommen.");
+        var hint = EditorUi.Text("Die kumulierte Menge der gewählten LV-Position stammt aus dem letzten gespeicherten Mengenlauf und wird vor der Berechnung in der LV-Einheit auf 3 Nachkommastellen gerundet. Ohne gespeicherte Mengenzeile wird 0 angesetzt.");
         W.DockPanel.SetDock(hint, W.Dock.Top); root.Children.Add(hint);
 
         var entries = template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);

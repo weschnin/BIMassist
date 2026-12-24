@@ -13,6 +13,7 @@ using System.Windows.Threading;
 using Brushes = System.Windows.Media.Brushes;
 using SystemColors = System.Windows.SystemColors;
 using BIMassist.Ava.Core;
+using BIMassist.UI.Services;
 
 namespace BIMassist.Ava.Views;
 
@@ -324,6 +325,9 @@ internal sealed class AvaQuantityRunWindow : UserControl
         grid.RowStyle = pricedRowStyle;
         cellMenu.SetResourceReference(StyleProperty, "Ui.ContextMenu");
         columnMenu.SetResourceReference(StyleProperty, "Ui.ContextMenu");
+        // WPF's left thumb resizes the previous visible column. Keep the native part
+        // and its visibility logic, but give it no hit area in Mengenermittlung.
+        DataGridColumnResize.SetRightEdgeOnly(grid, true);
         var headerStyle = new Style(typeof(DataGridColumnHeader), (Style)FindResource("Ui.DataGridColumnHeader"));
         headerStyle.Setters.Add(new Setter(ContextMenuService.ContextMenuProperty, columnMenu));
         grid.ColumnHeaderStyle = headerStyle;
@@ -973,7 +977,12 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private void UpdateFilterMarkers()
     {
         foreach (var column in grid.Columns)
-            column.HeaderStyle = columnFilters.ContainsKey(column) ? filteredHeaderStyle : null;
+        {
+            if (columnFilters.ContainsKey(column)) column.HeaderStyle = filteredHeaderStyle;
+            // A local null overrides the grid's column header style and falls back
+            // to WPF's default template, which reintroduces the left resize target.
+            else column.ClearValue(DataGridColumn.HeaderStyleProperty);
+        }
         clearFiltersButton.IsEnabled = columnFilters.Count > 0;
     }
 

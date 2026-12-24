@@ -202,6 +202,10 @@ internal static class Program
         try
         {
             picker.Show(); DrainDispatcher(picker);
+            Check(VisualDescendants<TextBlock>(picker).Any(label => label.IsVisible
+                && label.Text.Contains("3 Nachkommastellen", StringComparison.Ordinal)
+                && label.Text.Contains("Ohne gespeicherte Mengenzeile wird 0 angesetzt", StringComparison.Ordinal)),
+                "The cumulative source picker must explain both rounding and the zero fallback.");
             var tree = CumulativeTree(picker);
             var root = tree.Items.OfType<TreeViewItem>().Single();
             var titles = root.Items.OfType<TreeViewItem>().ToArray();

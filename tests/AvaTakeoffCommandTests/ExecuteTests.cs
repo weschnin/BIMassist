@@ -118,33 +118,36 @@ internal static class ExecuteTests
             Equal(2, updated.Records.Count);
         });
         foreach (bool formula in new[] { false, true })
-        Test($"a cumulative LV {(formula ? "formula" : "direct source")} reads another position's exact saved total and unit", f =>
+        Test($"a cumulative LV {(formula ? "formula" : "direct source")} rounds the saved total before unit conversion", f =>
         {
             var template = f.Template();
+            f.Document.Elements.Add(new FamilyInstance { Id = new(429497), TypeId = f.Type.Id, UniqueId = "second-source" });
+            template.Mappings[0].Positions[0].Quantity!.ConstantValue = 1.00025m;
             var x82 = X82.Replace("</Itemlist>", "<Item ID=\"TargetItem\" RNoPart=\"0020\"><QU>m</QU></Item></Itemlist>", StringComparison.Ordinal);
             template.LvCatalog = CatalogReaders.ReadX82(new MemoryStream(Encoding.UTF8.GetBytes(x82)), "missing-source.x82");
             f.Remember(template);
             Equal(Result.Succeeded, f.Execute());
             var previous = AvaQuantityRunStorage.Load(f.Document)!;
             var lv = template.EffectiveLvEntries.Single(entry => entry.Id == template.Mappings[0].Positions[0].LvItemId);
-            var expected = previous.Records.Where(record => record.LvItemId == lv.Id).Sum(record => record.Result);
+            Equal(2, previous.Records.Count);
+            Equal(2.00050m, previous.Records.Where(record => record.LvItemId == lv.Id).Sum(record => record.Result));
             var source = new ParameterSource { Kind = ParameterKind.CumulativeLvQuantity, LvItemId = lv.Id, LvUnit = lv.Unit,
                 Name = lv.Ordinal, Spec = UnitCatalog.SpecForUnit(lv.Unit)!, Scope = ParameterScope.Instance };
             var target = template.Mappings[0].Positions[0];
             target.LvItemId = "TargetItem";
             target.Quantity = formula
                 ? new() { Kind = QuantityKind.Formula, Source = null, Expression = $"[{lv.Ordinal}] * 2", Unit = lv.Unit,
-                    Variables = [new() { Name = lv.Ordinal, Source = source, Unit = lv.Unit }] }
-                : new() { Kind = QuantityKind.Parameter, Source = source, Unit = lv.Unit };
+                    Variables = [new() { Name = lv.Ordinal, Source = source, Unit = "cm" }] }
+                : new() { Kind = QuantityKind.Parameter, Source = source, Unit = "cm" };
             AvaQuantityRun? updated = null;
             Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Update(f.Data.Application, run => updated = run,
                 out _, out _, new AvaTakeoffTemplateSnapshot(TemplateJson.Serialize(template), f.TemplatePath, false),
                 visibleOnly: false));
-            Check(updated!.Records.Count > 0 && updated.Records.All(record => record.LvItemId == target.LvItemId
-                && record.Result == (formula ? expected * 2 : expected) && record.Unit == lv.Unit),
-                "Each target row must use the exact prior LV total (scaled in the formula) and retain its catalog unit.");
+            Check(updated!.Records.Count == 2 && updated.Records.All(record => record.LvItemId == target.LvItemId
+                && record.Result == (formula ? 4.002m : 2.001m) && record.Unit == lv.Unit),
+                "Sum the unrounded saved rows, round that total in the LV unit, then convert and use it in the target quantity.");
         });
-        foreach (var state in new[] { "two saved inputs", "second unmapped", "second newly mapped", "second condition not met", "no saved run" })
+        foreach (var state in new[] { "two saved inputs", "second unmapped", "second newly mapped", "second condition not met", "neither in saved run", "no saved run" })
         Test($"sum of two cumulative LV positions uses only saved rows: {state}", f =>
         {
             var template = f.Template();
@@ -156,8 +159,10 @@ internal static class ExecuteTests
             template.LvCatalog = CatalogReaders.ReadX82(new MemoryStream(Encoding.UTF8.GetBytes(x82)), "two-inputs.x82");
             var positions = template.Mappings.Single().Positions;
             positions.Single().Quantity!.Unit = "m3";
+            positions.Single().Quantity!.ConstantValue = 2.0005m;
             var secondPosition = new MappingPosition { LvItemId = second,
-                Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 3, Unit = "m3" } };
+                Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 3.0005m, Unit = "m3" } };
+            if (state == "neither in saved run") positions.Single().LvItemId = target;
             if (state == "two saved inputs") positions.Add(secondPosition);
             if (state == "second condition not met")
             {
@@ -169,7 +174,16 @@ internal static class ExecuteTests
                 ] });
             }
             f.Remember(template);
-            if (state != "no saved run")
+            if (state == "neither in saved run")
+            {
+                f.Data.Application.ActiveUIDocument!.ActiveView.Name = "3D Ausführungsplanung ohne Baugruben";
+                f.Instance.VisibleInViews.Add(700);
+                Equal(Result.Succeeded, f.Recalculate(true, _ => { }));
+                var previous = AvaQuantityRunStorage.Load(f.Document)!;
+                Equal(target, previous.Records.Single().LvItemId);
+                positions.Clear();
+            }
+            else if (state != "no saved run")
             {
                 Equal(Result.Succeeded, f.Execute());
                 var previous = AvaQuantityRunStorage.Load(f.Document)!;
@@ -187,36 +201,26 @@ internal static class ExecuteTests
             AvaQuantityRun? updated = null;
             Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, run => updated = run,
                 out _, out var report, snapshot));
-            if (state == "two saved inputs")
+            var expected = state switch { "two saved inputs" => 5.002m, "neither in saved run" or "no saved run" => 0m, _ => 2.001m };
+            var targetRow = updated!.Records.SingleOrDefault(row => row.LvItemId == target);
+            Check(targetRow is { Unit: "m3" } && targetRow.Result == expected,
+                "Missing saved inputs contribute zero, each saved input is rounded separately, and even a zero result needs a target row.");
+            Equal(targetRow, AvaQuantityRunStorage.Load(f.Document)!.Records.Single(row => row.LvItemId == target));
+            Check(!updated.ScopeDescription.StartsWith("Teilergebnis", StringComparison.Ordinal), "An absent saved quantity is not a takeoff error.");
+            if (state != "two saved inputs") Contains("[0020]: 0", report.Text);
+            if (state is "neither in saved run" or "no saved run") Contains("[0010]: 0", report.Text);
+            if (state == "neither in saved run")
             {
-                Check(updated!.Records.Single(row => row.LvItemId == target) is { Result: 5m, Unit: "m3" },
-                    "The sum must use the exact two saved volumes and retain the LV unit.");
-                return;
+                Equal(1, updated.Records.Count);
+                Contains("alle Modellelement-Instanzen", updated.ScopeDescription);
+                Contains("Umfang: Revit-Ansichtssichtbarkeit in „3D Ausführungsplanung ohne Baugruben“", report.Text);
             }
-            Check(updated!.Records.All(row => row.LvItemId != target), "Neither a catalog Qty nor a row from the current attempt may replace a saved input.");
-            if (state == "no saved run")
-            {
-                Contains("Kumulierte LV-Menge [0010]: In diesem Projekt ist noch kein Mengenlauf gespeichert.", report.Text);
-                return;
-            }
-            Equal(state == "second newly mapped", updated.Records.Any(row => row.LvItemId == second));
-            Contains("Kumulierte LV-Menge [0020]", report.Text);
-            Contains(state == "second unmapped" ? "in der aktuellen AVA-Vorlage keiner Mengenermittlung zugeordnet"
-                : "BGK-/Typzuordnung, Bedingungen und Berechnungsumfang", report.Text);
-            Contains("Letzter gespeicherter Lauf:", report.Text);
-            if (state == "second condition not met")
-            {
-                Contains("LV-Quelle [0020] (Leseneinheit: m3)", report.Text);
-                Contains("Quellregel: BGK 001 / Typ 02", report.Text);
-                Contains("Baugrubentiefe (Instanz) > 2 m", report.Text);
-                Contains("Baugrubentiefe (Instanz) ≤ 4 m", report.Text);
-                Check(!report.Text.Contains("Parameter 0020 | VOLUME", StringComparison.Ordinal), "The missing LV total must not be presented as a Revit parameter.");
-            }
+            Equal(state is "two saved inputs" or "second newly mapped" or "no saved run", updated.Records.Any(row => row.LvItemId == second));
             if (state == "second newly mapped")
             {
                 Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, run => updated = run,
                     out _, out _, snapshot));
-                Equal(5m, updated!.Records.Single(row => row.LvItemId == target).Result);
+                Equal(5.002m, updated!.Records.Single(row => row.LvItemId == target).Result);
             }
         });
         foreach (var change in new[] { "source", "BoQ", "OZ", "unit", "binding OZ after a fresh run" })

@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -16,6 +17,7 @@ internal static class CatalogInteractionSpecs
     {
         QuantityRowOpensExactPositionEditor();
         ThemeSelectorIsAtTopRight();
+        WorkTabHeadersAreLargeAndBoldAtMinimumWidth();
         NewBgkIsCommittedAndRevealedThroughActiveFilter();
         CatalogRowsUseCompactLeftPaddingAndKeepExpanders();
         CatalogMappingActionRevealsExactTypeWithMultipleRules();
@@ -332,6 +334,52 @@ internal static class CatalogInteractionSpecs
             Check(tree.ActualHeight > 100, $"Grouped toolbar must leave a usable LV tree at minimum window size: {tree.ActualWidth}x{tree.ActualHeight}.");
         }
         finally { w.Close(); }
+    }
+
+    private static void WorkTabHeadersAreLargeAndBoldAtMinimumWidth()
+    {
+        var oldTheme = ThemeService.Current;
+        var w = Window(Fixture());
+        try
+        {
+            w.Width = w.MinWidth; w.Height = w.MinHeight;
+            w.Show(); Pump(w);
+            var tabs = Tabs(w);
+            var items = tabs.Items.Cast<TabItem>().ToArray();
+            Check(items.Select(tab => tab.Header).SequenceEqual(
+                new[] { "BGK-Katalog", "LV-Katalog", "Zuordnungen", "Mengenermittlung" }),
+                "The four work tabs must keep their exact string headers and order.");
+            var bodySize = (double)w.FindResource("FontSize.Body");
+            var headingSize = (double)w.FindResource("FontSize.Heading");
+            var family = (FontFamily)w.FindResource("Font.Family");
+            foreach (var theme in new[] { UiTheme.Light, UiTheme.Dark })
+            {
+                ThemeService.SetTheme(theme);
+                foreach (var selected in items)
+                {
+                    tabs.SelectedItem = selected; Pump(w);
+                    var body = (FrameworkElement)tabs.SelectedContent;
+                    Check(body.IsVisible && TextElement.GetFontSize(body) == bodySize
+                        && TextElement.GetFontWeight(body) == FontWeights.Normal,
+                        $"'{selected.Header}' selected content must keep its normal body typography in {theme}.");
+                    double right = 0;
+                    foreach (var item in items)
+                    {
+                        var label = Visual<TextBlock>(item).Single(text => Equals(text.Text, item.Header));
+                        var state = $"{theme}, {(item.IsSelected ? "selected" : "unselected")}, '{item.Header}'";
+                        Check(label.FontSize == headingSize && label.FontWeight == FontWeights.Bold && Equals(label.FontFamily, family),
+                            $"{state}: expected rendered {family} {headingSize} DIP Bold; got {label.FontFamily} {label.FontSize} DIP {label.FontWeight}.");
+                        Check(Equals(label.Foreground, w.FindResource("Brush.TextPrimary")), $"{state}: header must keep the theme foreground.");
+                        var bounds = label.TransformToAncestor(tabs).TransformBounds(new Rect(label.RenderSize));
+                        Check(label.IsVisible && label.ActualWidth >= label.DesiredSize.Width - 1
+                            && bounds.Left >= right - 1 && bounds.Right <= tabs.ActualWidth + 1,
+                            $"{state}: the header must fit in order without clipping at minimum width.");
+                        right = bounds.Right;
+                    }
+                }
+            }
+        }
+        finally { w.Close(); ThemeService.SetTheme(oldTheme); }
     }
 
     private static void TemplateButtonStylesReserveRedForDestructiveActions()

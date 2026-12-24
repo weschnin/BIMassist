@@ -74,6 +74,8 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         var reportSkips = new List<TakeoffSkip>();
         var reportRows = new List<TakeoffLine>();
         var issues = new List<TakeoffIssue>();
+        var zeroLvSources = new Dictionary<string, LvEntry>(StringComparer.Ordinal);
+        AvaQuantityRun? cumulativeRun = null;
         try
         {
             if (requestedVisibleOnly.HasValue && present == null) throw new ArgumentNullException(nameof(present));
@@ -170,7 +172,7 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 ? "unsaved:" + document.Title : Path.GetFullPath(document.PathName);
             var transactions = new TakeoffTransactions(application, document);
             var defaults = new SharedDefaults(document, transactions);
-            var cumulativeRun = previous ?? AvaQuantityRunStorage.Load(document);
+            cumulativeRun = previous ?? AvaQuantityRunStorage.Load(document);
             var cumulativeLvQuantities = new Lazy<Dictionary<string, (decimal Value, string Ordinal, string Unit, bool Consistent)>>(() => (cumulativeRun?.Records ?? [])
                 .GroupBy(row => row.LvItemId, StringComparer.Ordinal)
                 .ToDictionary(group => group.Key, group =>
@@ -188,39 +190,26 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 return (sameSource, savedTemplate.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal));
             });
             var currentLv = new Lazy<Dictionary<string, LvEntry>>(() => template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal));
-            var sourceRules = new Lazy<ILookup<string, (MappingRule Rule, QuantitySource Quantity)>>(() => template.Mappings
-                .SelectMany(rule => rule.Positions.Where(position => position.Quantity != null)
-                    .Select(position => (position.LvItemId, Rule: rule, Quantity: position.Quantity!)))
-                .ToLookup(item => item.LvItemId, item => (item.Rule, item.Quantity), StringComparer.Ordinal));
             TakeoffValue ReadCumulativeLvQuantity(ParameterSource source, string requestedUnit)
             {
+                if (!currentLv.Value.TryGetValue(source.LvItemId, out var current))
+                    throw new InvalidDataException($"Die gebundene LV-Position [{source.Name}] fehlt im aktuellen LV. Bitte die LV-Quelle in der Mengenregel neu auswählen.");
+                if (source.Name != current.Ordinal || source.LvUnit != current.Unit)
+                    throw new InvalidDataException($"Die gebundene LV-Position [{source.Name}] stimmt nicht mit der aktuellen Position [{current.Ordinal}] überein. Bitte die LV-Quelle in der Mengenregel neu auswählen.");
                 if (!cumulativeLvQuantities.Value.TryGetValue(source.LvItemId, out var aggregate))
                 {
-                    string missing = cumulativeRun == null ? "In diesem Projekt ist noch kein Mengenlauf gespeichert."
-                        : "Im letzten gespeicherten Mengenlauf fehlt eine Mengenzeile für diese Position.";
-                    var rules = sourceRules.Value[source.LvItemId].ToArray();
-                    string remedy = rules.Length > 0
-                        ? "BGK-/Typzuordnung, Bedingungen und Berechnungsumfang der Quellposition prüfen."
-                        : "Die Position ist in der aktuellen AVA-Vorlage keiner Mengenermittlung zugeordnet. Zuerst eine Zuordnung mit Mengenregel anlegen.";
-                    string evidence = cumulativeRun == null ? "" : $"\nLetzter gespeicherter Lauf: {cumulativeRun.CreatedUtc:O}; Umfang: {cumulativeRun.ScopeDescription}.";
-                    if (rules.Length > 0)
-                    {
-                        evidence += "\nZuordnungen der Quellposition in der aktuellen Vorlage:\n" + string.Join("\n", rules.Take(5).Select(item =>
-                            $"Quellregel: BGK {item.Rule.BgkKey} / Typ {item.Rule.TypeNumber} – {TemplateValidator.DescribeConditions(item.Rule.Conditions)}; Menge: {item.Quantity}."));
-                        if (rules.Length > 5) evidence += $"\nWeitere Zuordnungen: {rules.Length - 5}.";
-                    }
-                    throw new InvalidDataException($"Kumulierte LV-Menge [{source.Name}]: {missing} {remedy} "
-                        + "Die Quellposition berechnen und im Ergebnis prüfen. Sobald ihre Menge im gespeicherten Lauf vorliegt, die abhängige Position erneut berechnen."
-                        + evidence);
+                    var zero = UnitCatalog.Convert(0m, current.Unit, requestedUnit);
+                    if (captureReport) zeroLvSources.TryAdd(current.Id, current);
+                    return new(Number: zero);
                 }
                 if (!savedLv.Value.SameSource || !savedLv.Value.ById.TryGetValue(source.LvItemId, out var saved)
-                    || !currentLv.Value.TryGetValue(source.LvItemId, out var current) || saved.BoqId != current.BoqId
+                    || saved.BoqId != current.BoqId
                     || saved.Ordinal != current.Ordinal || !saved.NumberParts.SequenceEqual(current.NumberParts, StringComparer.Ordinal)
                     || !aggregate.Consistent || aggregate.Ordinal != current.Ordinal || saved.Unit != current.Unit || aggregate.Unit != current.Unit)
                     throw new InvalidDataException($"Die LV-Position [{source.Name}] stimmt nicht mit der gespeicherten Position überein (Quell-LV, OZ oder Einheit). Zuerst ihre Menge mit dem aktuellen LV ermitteln und speichern.");
-                if (source.Name != current.Ordinal || source.LvUnit != current.Unit)
-                    throw new InvalidDataException($"Die gebundene LV-Position [{source.Name}] stimmt nicht mit der aktuellen Position [{current.Ordinal}] überein. Bitte die LV-Quelle in der Mengenregel neu auswählen.");
-                return new(Number: UnitCatalog.Convert(aggregate.Value, aggregate.Unit, requestedUnit));
+                // Round the cumulative total in its LV unit, never the individual saved rows.
+                var rounded = decimal.Round(aggregate.Value, 3, MidpointRounding.AwayFromZero);
+                return new(Number: UnitCatalog.Convert(rounded, aggregate.Unit, requestedUnit));
             }
             result = QuantityTakeoff.Calculate(template, RevitQuantityReader.Elements(document, template,
                 (element, source, candidates) =>
@@ -386,7 +375,13 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
         {
             if (captureReport)
             {
-                var context = string.Join("\n\n", new[] { templateDiagnostics, warningContext,
+                var zeroNotes = zeroLvSources.Count == 0 ? null
+                    : "Kumulierte LV-Eingänge ohne gespeicherte Mengenzeile (als 0 angesetzt, kein Berechnungsfehler):\n"
+                        + (cumulativeRun == null ? "Kein vorheriger Mengenlauf gespeichert."
+                            : $"Vorheriger Mengenlauf: {cumulativeRun.CreatedUtc:O}; Umfang: {cumulativeRun.ScopeDescription}.")
+                        + "\n" + string.Join("\n", zeroLvSources.Values.OrderBy(entry => entry.Ordinal, StringComparer.Ordinal)
+                            .Select(entry => $"[{entry.Ordinal}]: 0 {entry.Unit}"));
+                var context = string.Join("\n\n", new[] { templateDiagnostics, warningContext, zeroNotes,
                     previousTemplateFailure == attemptFailure || previousTemplateFailure == null ? null
                         : "Vorherige Vorlagenauswahl nicht verwendbar:\n" + previousTemplateFailure }.OfType<string>());
                 report = new AvaQuantityAttemptReport(string.IsNullOrWhiteSpace(message)
