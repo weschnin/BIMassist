@@ -213,13 +213,23 @@ internal static class Program
             var formula = QuantityTakeoff.Calculate(template, [Element("42", template, (_, _) => new(Number: 1.23456789m))]).Rows.Single();
             Equal("[L] * 2", formula.FormulaWithParameters);
             Equal("[L] * 2", formula.FormulaExpression);
-            Equal(2.46913578m, formula.Value);
+            Equal(2.47m, formula.Value);
             Equal(QuantityFormula.CreateReb91Approach("[L] * 2", new Dictionary<string, (decimal Value, string Unit, string Spec)>
-                { ["L"] = (1.23456789m, "m", "LENGTH") }, "m", "m"), formula.CalculationApproach);
+                { ["L"] = (1.235m, "m", "LENGTH") }, "m", "m"), formula.CalculationApproach);
             Contains(formula.CalculationApproach!, formula.FormulaWithValues);
-            Contains("L=" + 1.23456789m.ToString(System.Globalization.CultureInfo.CurrentCulture), formula.FormulaWithValues);
+            Contains("L=" + 1.235m.ToString(System.Globalization.CultureInfo.CurrentCulture), formula.FormulaWithValues);
             Contains(source.ToString(), formula.Explanation);
-            Contains("1.23456789", formula.Explanation);
+            Contains("1.235", formula.Explanation);
+            if (formula.FormulaWithValues.Contains("1.23456789", StringComparison.Ordinal))
+                throw new Exception("Formula inputs must be rounded to three decimal places before evaluation and reporting.");
+            foreach (var (rawInput, expectedInput, expectedResult) in new[]
+                { (1.2345m, 1.235m, 2.47m), (-1.2345m, -1.235m, -2.47m) })
+            {
+                var tie = QuantityTakeoff.Calculate(template,
+                    [Element("42", template, (_, _) => new(Number: rawInput))]).Rows.Single();
+                Equal(expectedResult, tie.Value);
+                Contains("L=" + expectedInput.ToString(System.Globalization.CultureInfo.GetCultureInfo("de-DE")), tie.FormulaWithValues);
+            }
         });
         Test("constant positions use no quantity parameter", () =>
         {
@@ -429,15 +439,16 @@ internal static class Program
             Equal("unique-42", result.Rows[1].ElementUniqueId);
             Equal("Timber Beam", result.Rows[1].FamilyName);
             Equal("300x300", result.Rows[1].TypeName);
-            Equal(13.0086m, result.Rows[0].Value); Equal(4.3362m, result.Rows[1].Value);
+            Equal(13.0086m, result.Rows[0].Value);
+            Equal(4.3364333270557729168790803108m, result.Rows[1].Value);
             Equal("m²", result.Rows[0].Unit); Equal("m²", result.Rows[1].Unit);
             Equal("m²", template.LvCatalog.Entries[0].Unit);
             Equal(4, reads.Count); // Shared Schnittlänge is read once from the same source/unit.
-            Contains("Volumen=1.30086 m3", result.Rows[1].Explanation);
+            Contains("Volumen=1.301 m3", result.Rows[1].Explanation);
             Contains("sqrt(Volumen/Schnittlänge)*Schnittlänge", result.Rows[1].FormulaWithParameters);
             Contains("Volumen", result.Rows[1].FormulaWithParameters);
             Contains("**", result.Rows[1].FormulaWithValues);
-            Contains(1.30086m.ToString(System.Globalization.CultureInfo.CurrentCulture), result.Rows[1].FormulaWithValues);
+            Contains(1.301m.ToString(System.Globalization.CultureInfo.CurrentCulture), result.Rows[1].FormulaWithValues);
             Contains("Structural Framing", result.Rows[1].Explanation);
             var symbolic = typeof(TakeoffLine).GetProperty("FormulaExpression");
             var numeric = typeof(TakeoffLine).GetProperty("CalculationApproach");

@@ -26,6 +26,7 @@ internal static class Program
             QuantityRunWindowTests.NativeHeaderGrippersPersistManualWidths, QuantityRunWindowTests.ActionDropdownsFitTheirEntries,
             QuantityRunWindowTests.MarksCurrentRevitSelection, QuantityRunWindowTests.ColumnSearchOnlyHighlights,
             QuantityRunWindowTests.ColumnSearchTracksNativeHeaders, QuantityRunWindowTests.NarrowColumnsWrapAndGrowRows,
+            QuantityRunWindowTests.RegisterUsesVerticalSpaceForTheRunTable,
             QuantityRunWindowTests.X82QuantityChoice };
         var failures = new List<Exception>();
         foreach (var test in cases)

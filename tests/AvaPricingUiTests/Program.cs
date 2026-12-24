@@ -124,7 +124,7 @@ internal static class Program
                 "Only a click posts an action; isolation reset is available even without table filters or selected rows.");
             Check(reset.ToolTip is string resetHelp && resetHelp.Contains("aktiven Revit-Ansicht") && resetHelp.Contains("temporär")
                 && buttons["Revit-Auswahl markieren"].ToolTip is string markHelp
-                && markHelp.Contains("Tabellenfilter zurückgesetzt") && markHelp.Contains("Revit-Auswahl und -Ansicht bleiben unverändert"),
+                && markHelp.Contains("Tabellenfilter werden bei Bedarf zurückgesetzt") && markHelp.Contains("Revit-Auswahl und -Ansicht bleiben unverändert"),
                 "Tooltips must distinguish a Revit isolation reset from the table-only marking and filter changes.");
             Check(new[] { "Mengenermittlung ▾", "Tabellenzeilen ▾", "Fehlende Elemente ▾", "Nicht geprüfte Elemente ▾", "X31 Menge ▾", "X82 LV ▾" }
                 .All(buttons.ContainsKey), "Calculation, model and file actions must be grouped into compact dropdown buttons.");

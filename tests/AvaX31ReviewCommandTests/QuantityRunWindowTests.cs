@@ -505,9 +505,9 @@ internal static class QuantityRunWindowTests
             Check(menus.Length >= 4, "The quantity actions must expose their context menus.");
             var update = Descendants<Button>(pane).Single(button => Equals(button.Content, "Mengenermittlung ▾"));
             var updateHelp = update.ToolTip as string ?? "";
-            Check(updateHelp.Contains("bei vorhandener Revit-Auswahl nur ausgewählte Elemente", StringComparison.Ordinal)
-                && updateHelp.Contains("ohne Revit-Auswahl", StringComparison.Ordinal)
-                && updateHelp.Contains("Ansichts-/Modellumfang", StringComparison.Ordinal),
+            Check(updateHelp.Contains("bei Revit-Auswahl nur diese Elemente", StringComparison.Ordinal)
+                && updateHelp.Contains("sonst gilt der gewählte Ansichts-/Modellumfang", StringComparison.Ordinal)
+                && updateHelp.Contains("Läufe nicht vermischt", StringComparison.Ordinal),
                 "The quantity-action tooltip must distinguish selected, view-scoped and whole-model updates.");
             var invalid = menus.Where(menu => !double.IsPositiveInfinity(menu.MaxHeight)
                 || ScrollViewer.GetVerticalScrollBarVisibility(menu) != ScrollBarVisibility.Hidden)
@@ -1128,9 +1128,10 @@ internal static class QuantityRunWindowTests
                 && unreviewedHelp.Contains("aktiven Ansicht") && unreviewedHelp.Contains("im aktuellen Lauf enthalten")
                 && unreviewedHelp.Contains("noch nicht als geprüft markiert"),
                 "Tooltips must distinguish missing elements outside the run from unreviewed ones in the run, both scoped to the active view.");
-            Check(((Grid)window.Content).Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<TextBlock>())
-                .Any(text => text.Text.Contains("Kandidaten") && text.Text.Contains("aktiven Ansicht")),
-                "The heading must explain missing candidates within the active view.");
+            Check(!VisualDescendants<TextBlock>(window).Any(text => text.IsVisible && text.Text == "Mengenermittlung"),
+                "The tab already identifies the register; do not repeat its heading inside the result pane.");
+            Check(((Grid)window.Content).Margin == new Thickness(8) && RunOptions(window).Margin.Bottom <= 2,
+                "The register header should use compact vertical spacing.");
             Choose(window, "OZ");
             Check(changes[^1].Grouping == "OZ", "Grouping choices must post current settings.");
             var visible = runOptions.Children.OfType<CheckBox>().Single();
@@ -1176,6 +1177,27 @@ internal static class QuantityRunWindowTests
         }
         finally { ClosePane(freshPane); }
         Console.WriteLine("PASS: single ordered toolbar row, action dropdown callbacks, scope defaults, and settings controls (real WPF).");
+    }
+
+    internal static void RegisterUsesVerticalSpaceForTheRunTable()
+    {
+        var pane = new AvaQuantityRunWindow(Run(Record()), [], (_, _) => { }, () => { }, () => { }, _ => { }, _ => { });
+        var owner = ShowPane(pane, atMinimumHeight: true);
+        try
+        {
+            owner.UpdateLayout();
+            Check(!VisualDescendants<TextBlock>(pane).Any(text => text.IsVisible && text.Text == "Mengenermittlung"),
+                "The duplicate in-register Mengenermittlung heading must be removed.");
+            var title = VisualDescendants<TextBlock>(pane).Single(text => text.Name == "QuantityFinancialTotals");
+            var net = VisualDescendants<TextBlock>(pane).Single(text => text.Name == "QuantityNetAmount");
+            Check(ReferenceEquals(LogicalTreeHelper.GetParent(title), LogicalTreeHelper.GetParent(net)),
+                "The cost label and amounts must share a line instead of spending a separate row.");
+            Check(Grid(pane).ActualHeight >= 250,
+                $"Compact metadata and footer must reserve vertical space for the result table; grid={Grid(pane).ActualHeight}.");
+            Check(Status(pane).Text.Contains("Zelle rechtsklicken", StringComparison.Ordinal),
+                "The compact footer must retain the essential filter/sort instruction.");
+        }
+        finally { ClosePane(pane); }
     }
 
     internal static void ExcelCapturesCurrentPresentation()

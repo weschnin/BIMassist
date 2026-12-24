@@ -471,8 +471,8 @@ internal static class Program
                     expression.Text = "[02.10.0120]*1,1";
                 }
                 var footer = ((DockPanel)editor.Content).Children.OfType<WrapPanel>().Single();
-                Check(editor.EvaluatePreview(new Dictionary<string, decimal> { ["02.10.0120"] = 10m }) == 11m,
-                    "An obsolete binding blocked the screenshot formula preview");
+                Check(editor.EvaluatePreview(new Dictionary<string, decimal> { ["02.10.0120"] = 10.12345m }) == 11.1353m,
+                    "Preview must round a formula input to three decimals before evaluating the screenshot formula.");
                 expression.Text += "+[Fehlt]";
                 Click(footer, "Position übernehmen");
                 Check(editor.Result == null && editor.IsVisible && errors.Count == 1 && errors[0].Message.Contains("Fehlt", StringComparison.Ordinal),
@@ -483,10 +483,10 @@ internal static class Program
                 foreach (var row in rows)
                 {
                     string? name = (string?)row.GetType().GetProperty("Name")!.GetValue(row);
-                    row.GetType().GetProperty("Value")!.SetValue(row, name == "02.10.0120" ? "10" : "kein Testwert");
+                    row.GetType().GetProperty("Value")!.SetValue(row, name == "02.10.0120" ? "10.12345" : "kein Testwert");
                 }
                 Click(panel, "Mit Testwerten berechnen");
-                Check(Field<TextBlock>(editor, "preview").Text.StartsWith("Testrechnung: 11", StringComparison.Ordinal)
+                Check(Field<TextBlock>(editor, "preview").Text.StartsWith("Testrechnung: 11,1353", StringComparison.Ordinal)
                     && Field<ListBox>(editor, "variables").Items.Count == 3, "Preview must skip unused test values without discarding draft bindings");
                 Click(footer, "Position übernehmen");
                 Check(!editor.IsVisible && errors.Count == 0 && editor.Result?.Quantity is { Expression: "[02.10.0120]*1,1", Unit: "m3" } quantity

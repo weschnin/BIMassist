@@ -186,7 +186,7 @@ internal sealed class PositionEditorWindow : Window
         variableButtons.Children.Add(EditorUi.Button("Entfernen", () => { if (SelectedVariable() is { } item) { bindings.Remove(item); RefreshBindings(); } }));
         variableButtons.Children.Add(EditorUi.Button("Name in Formel einfügen", () => { if (SelectedVariable() is { } item) InsertVariable(item.Name, expression.SelectionStart, expression.SelectionLength); }));
         formulaPanel.Children.Add(variables);
-        formulaPanel.Children.Add(EditorUi.Text("Nur in der Formel verwendete Bindungen werden getestet und übernommen. Optionale Testwerte in den deklarierten Eingabeeinheiten eingeben; sie stammen nicht aus Revit und werden nicht gespeichert."));
+        formulaPanel.Children.Add(EditorUi.Text("Nur verwendete Bindungen werden übernommen. Eingaben werden vor der Formelberechnung auf 3 Nachkommastellen gerundet. Testwerte in Eingabeeinheiten eingeben; sie stammen nicht aus Revit."));
         testValues.Columns.Add(new W.DataGridTextColumn { Header = "Formelname / Quelle / Eingabeeinheit", Binding = new Binding(nameof(PreviewRow.Label)), IsReadOnly = true, Width = new W.DataGridLength(1, W.DataGridLengthUnitType.Star), MinWidth = 240 });
         testValues.Columns.Add(new W.DataGridTextColumn { Header = "Testwert", Binding = new Binding("Value") { Mode = System.Windows.Data.BindingMode.TwoWay, UpdateSourceTrigger = System.Windows.Data.UpdateSourceTrigger.PropertyChanged }, Width = 160 });
         formulaPanel.Children.Add(testValues);
@@ -469,7 +469,8 @@ internal sealed class PositionEditorWindow : Window
         var position = BuildValidatedPosition();
         if (position.Quantity is not { Kind: QuantityKind.Formula } formula) throw new InvalidDataException("Für eine Testrechnung zuerst Formel wählen.");
         var value = QuantityFormula.EvaluateWithUnits(formula.Expression,
-                formula.Variables.ToDictionary(v => v.Name, v => (Value: readValue(v.Name), v.Unit, v.Source.Spec),
+                formula.Variables.ToDictionary(v => v.Name,
+                    v => (Value: decimal.Round(readValue(v.Name), 3, MidpointRounding.AwayFromZero), v.Unit, v.Source.Spec),
                     StringComparer.Ordinal), formula.Unit,
                 formula.Variables.Where(variable => variable.Source.Kind == ParameterKind.CumulativeLvQuantity)
                     .Select(variable => variable.Name).ToHashSet(StringComparer.Ordinal));

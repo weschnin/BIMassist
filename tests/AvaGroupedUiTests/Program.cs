@@ -167,7 +167,8 @@ internal static class Program
                 ]
             } });
             Layout(beamPreview);
-            Check(beamPreview.EvaluatePreview(new Dictionary<string, decimal> { ["Volumen"] = 1.30086m, ["Schnittlänge"] = 14.454m }) == 43362m,
+            Check(beamPreview.EvaluatePreview(new Dictionary<string, decimal> { ["Volumen"] = 1.30086m, ["Schnittlänge"] = 14.454m })
+                == 43364.333270557729168790803108m,
                 "Formula preview must normalize typed inputs and show the declared result unit, not raw input-unit arithmetic");
             beamPreview.Close();
             t.LvCatalog.Entries.RemoveAll(entry => entry.Id == "beam-area");

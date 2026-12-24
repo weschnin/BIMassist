@@ -271,7 +271,8 @@ public static class QuantityTakeoff
             var inputs = new List<string>();
             foreach (var variable in quantity.Variables)
             {
-                var input = Numeric(read(variable.Source, variable.Unit), variable.Source);
+                var input = decimal.Round(Numeric(read(variable.Source, variable.Unit), variable.Source),
+                    3, MidpointRounding.AwayFromZero);
                 values.Add(variable.Name, (input, variable.Unit, variable.Source.Spec));
                 inputs.Add($"{variable.Name}={input.ToString(CultureInfo.InvariantCulture)} {variable.Unit} [Quelle: {variable.Source}]");
             }

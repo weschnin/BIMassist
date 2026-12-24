@@ -123,28 +123,25 @@ internal sealed class AvaQuantityRunWindow : UserControl
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
 
-        var layout = new Grid { Margin = new Thickness(12) };
+        var layout = new Grid { Margin = new Thickness(8) };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
-        heading.Children.Add(new TextBlock { Text = "Mengenermittlung", FontSize = 18, FontWeight = FontWeights.SemiBold });
+        var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 2) };
         runHeading = ThemedText(new TextBlock
         {
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new Thickness(0, 3, 0, 0)
+            Margin = new Thickness(0, 0, 0, 2)
         }, "Brush.TextSecondary");
         heading.Children.Add(runHeading);
         const string missingExplanation = "Fehlende Elemente: Kandidaten in der aktiven Ansicht, die im aktuellen Lauf nicht enthalten sind (nicht zwingend sichtbar).";
-        heading.Children.Add(ThemedText(new TextBlock { Text = missingExplanation, TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 3, 0, 0) }, "Brush.TextSecondary"));
         Grid.SetRow(heading, 0);
         layout.Children.Add(heading);
 
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 3) };
         groupingSelector = new ComboBox { Width = 160, MinHeight = 28, Margin = new Thickness(0, 0, 12, 0),
             VerticalAlignment = VerticalAlignment.Center, DisplayMemberPath = "DisplayName" };
         groupingSelector.SetBinding(ToolTipProperty, new Binding("SelectedItem.DisplayName") { Source = groupingSelector });
@@ -160,9 +157,9 @@ internal sealed class AvaQuantityRunWindow : UserControl
         };
 
         visibleOnly = new CheckBox { Content = "Nur sichtbare Elemente", VerticalAlignment = VerticalAlignment.Center,
-            ToolTip = "Bei „Neu berechnen“ oder „Mengen aktualisieren“ ohne Revit-Auswahl auf den Umfang der aktiven Ansicht beschränken; keine Verdeckungsprüfung.",
+            ToolTip = "Ohne Revit-Auswahl auf den Ansichtsbereich begrenzen. Keine Verdeckungsprüfung.",
             Margin = new Thickness(0, 0, 8, 0), IsThreeState = false, IsChecked = run?.VisibleOnly ?? false };
-        var runOptions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 4) };
+        var runOptions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 2) };
         runOptions.Children.Add(new TextBlock { Text = "Gruppierung:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
         runOptions.Children.Add(groupingSelector);
         runOptions.Children.Add(visibleOnly);
@@ -197,14 +194,13 @@ internal sealed class AvaQuantityRunWindow : UserControl
         var recalculateButton = ActionMenuButton("Mengenermittlung",
             ("Neu berechnen", () => this.postRecalculate(visibleOnly.IsChecked == true)),
             ("Mengen aktualisieren", postUpdate == null ? null : () => postUpdate(visibleOnly.IsChecked == true)));
-        recalculateButton.ToolTip = "„Neu berechnen“ nutzt die Option „Nur sichtbare Elemente“. „Mengen aktualisieren“ bearbeitet bei vorhandener Revit-Auswahl nur ausgewählte Elemente; ohne Revit-Auswahl gilt der gewählte Ansichts-/Modellumfang. Bei geänderter Vorlage oder Katalog wird ein selektiertes Teilupdate abgebrochen, damit keine Ergebnisse aus verschiedenen Vorlagen vermischt werden.";
+        recalculateButton.ToolTip = "Neu berechnen ersetzt den Lauf. Mengen aktualisieren ändert bei Revit-Auswahl nur diese Elemente; sonst gilt der gewählte Ansichts-/Modellumfang. Vorlagen- oder LV-Wechsel brechen ein Teilupdate ab, damit Läufe nicht vermischt werden.";
         var selectionButton = ActionMenuButton("Tabellenzeilen",
             ("Ausgewählte Zeilen in Revit isolieren", () => ApplySelection(true)),
             ("Ausgewählte Zeilen in Revit selektieren", () => ApplySelection(false)));
         selectionButton.ToolTip = "Isoliert oder selektiert die Revit-Elemente der ausgewählten Tabellenzeilen.";
         var markSelectionButton = Button("Revit-Auswahl markieren", () => postReadSelection?.Invoke());
-        markSelectionButton.ToolTip = "Markiert alle zur Revit-Auswahl passenden Zeilen, sortiert die Revit-ElementID numerisch aufsteigend und springt zur ersten passenden Zeile in der Tabelle. "
-            + "Bei Bedarf werden Tabellenfilter zurückgesetzt. Die Revit-Auswahl und -Ansicht bleiben unverändert.";
+        markSelectionButton.ToolTip = "Markiert passende Zeilen, sortiert numerisch nach Element-ID und springt zum ersten Treffer. Tabellenfilter werden bei Bedarf zurückgesetzt; Revit-Auswahl und -Ansicht bleiben unverändert.";
         var x31Button = x31ActionButton = ActionMenuButton("X31 Menge",
             ("Menge exportieren", this.postX31), ("X31 betrachten", openX31Viewer),
             ("Excel exportieren", postExcel == null ? null : () =>
@@ -226,7 +222,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
         var uncomputedButton = ActionMenuButton("Nicht geprüfte Elemente",
             ("Nicht geprüfte Elemente isolieren", postUncomputedIsolation == null ? null : () => postUncomputedIsolation(true)),
             ("Nicht geprüfte Elemente selektieren", postUncomputedIsolation == null ? null : () => postUncomputedIsolation(false)));
-        uncomputedButton.ToolTip = "Isoliert oder selektiert in der aktiven Ansicht Elemente, die im aktuellen Lauf enthalten und noch nicht als geprüft markiert sind (Ansichtsbereich, nicht zwingend sichtbar).";
+        uncomputedButton.ToolTip = "In der aktiven Ansicht – im aktuellen Lauf enthaltene Elemente im Ansichtsbereich, noch nicht als geprüft markiert; nicht zwingend sichtbar.";
         toolbar.Children.Add(recalculateButton);
         toolbar.Children.Add(ToolbarDivider());
         toolbar.Children.Add(selectionButton);
@@ -275,7 +271,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
             HeadersVisibility = DataGridHeadersVisibility.Column,
             GridLinesVisibility = DataGridGridLinesVisibility.Horizontal,
             AlternationCount = 2,
-            Margin = new Thickness(0, 0, 0, 8)
+            Margin = new Thickness(0, 0, 0, 4)
         };
         AddColumn("Revit-ElementID", nameof(RunRow.RevitElementId), 130);
         AddColumn("OZ", nameof(RunRow.Ordinal), 100);
@@ -354,12 +350,13 @@ internal sealed class AvaQuantityRunWindow : UserControl
         layout.Children.Add(grid);
         grid.LayoutUpdated += AlignColumnSearchInputs;
 
-        status = new TextBlock { Name = "QuantityStatus", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
+        status = new TextBlock { Name = "QuantityStatus", TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0) };
         var footer = new StackPanel();
-        financialTotals = new TextBlock { Name = "QuantityFinancialTotals", Text = "Kostenberechnung",
-            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 2) };
-        footer.Children.Add(financialTotals);
+        financialTotals = new TextBlock { Name = "QuantityFinancialTotals", Text = "Kostenberechnung:",
+            FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         var financialLine = new WrapPanel { Margin = new Thickness(0, 0, 0, 2), VerticalAlignment = VerticalAlignment.Center };
+        financialLine.Children.Add(financialTotals);
         void AmountGroup(string label, TextBlock amount)
         {
             financialLine.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) });
@@ -702,8 +699,9 @@ internal sealed class AvaQuantityRunWindow : UserControl
             }
             var selectedParameter = preferredGrouping
                 ?? run.Records.Select(record => record.GroupingParameter).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "";
-            runHeading.Text = $"Projekt: {run.ProjectTitle}    Letzter Lauf: {run.CreatedUtc.ToLocalTime():g}    Umfang: {run.ScopeDescription}";
-            runHeading.ToolTip = run.ProjectPath;
+            var compactScope = CompactScope(run.ScopeDescription);
+            runHeading.Text = $"{run.ProjectTitle} · Lauf {run.CreatedUtc.ToLocalTime():g} · {compactScope}";
+            runHeading.ToolTip = run.ScopeDescription + (string.IsNullOrWhiteSpace(run.ProjectPath) ? "" : "\n" + run.ProjectPath);
             var options = new List<GroupingChoice>
             {
                 new("Keine Gruppierung", null, ""),
@@ -990,9 +988,27 @@ internal sealed class AvaQuantityRunWindow : UserControl
     {
         var count = columnFilters.Count == 0 ? $"{rows.Count}" : $"{grid.Items.Count} von {rows.Count}";
         status.Text = CurrentRun == null ? "" :
-            $"{count} Mengenermittlungsdatensätze im letzten Lauf. Rechtsklick auf eine Zelle zum Filtern und Sortieren; Rechtsklick auf einen Spaltenkopf zur Spaltenauswahl.";
-        if (!actionsEnabled) status.Text += " Neuberechnung ist in dieser Ansicht noch nicht angeboten.";
+            $"{count} Zeilen · Zelle rechtsklicken: filtern/sortieren · Spaltenkopf rechtsklicken: Spalten wählen";
+        if (!actionsEnabled) status.Text += " · Neuberechnung hier nicht verfügbar";
+        status.ToolTip = status.Text;
         RefreshFinancialTotals();
+    }
+
+    private static string CompactScope(string scope)
+    {
+        var separator = scope.IndexOf(" — ", StringComparison.Ordinal);
+        if (separator < 0) return scope;
+        var summary = scope[..separator];
+        var detail = scope[(separator + 3)..];
+        if (detail.StartsWith("Revit-Ansichtssichtbarkeit in ", StringComparison.Ordinal))
+        {
+            var start = detail.IndexOf('„');
+            var end = start < 0 ? -1 : detail.IndexOf('“', start + 1);
+            if (start >= 0 && end > start) detail = "Ansicht " + detail[start..(end + 1)];
+        }
+        var explanation = detail.IndexOf(" (", StringComparison.Ordinal);
+        if (explanation >= 0) detail = detail[..explanation];
+        return summary + " · " + detail;
     }
 
     private void SortColumn(object? sender, DataGridSortingEventArgs args)
@@ -1105,7 +1121,9 @@ internal sealed class AvaQuantityRunWindow : UserControl
     {
         void Present()
         {
-            if (!presentationClosed) status.Text = message;
+            if (presentationClosed) return;
+            status.Text = message;
+            status.ToolTip = message;
         }
         if (Dispatcher.CheckAccess()) Present();
         else if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
