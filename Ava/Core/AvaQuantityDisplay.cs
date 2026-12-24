@@ -43,7 +43,7 @@ public static class AvaQuantityDisplay
     public static string FormulaWithValues(string stored)
     {
         ArgumentNullException.ThrowIfNull(stored);
-        return Tokens.Replace(stored, match =>
+        return Tokens.Replace(EvaluatedExpression(stored), match =>
         {
             var token = match.Value;
             if (token[0] == '[' || char.IsLetter(token[0]) || token[0] == '_') return token;
@@ -52,5 +52,30 @@ public static class AvaQuantityDisplay
             var formatted = Round(number).ToString("0.###", CultureInfo.InvariantCulture);
             return token.Contains(',') ? formatted.Replace('.', ',') : formatted;
         });
+    }
+
+    private static string EvaluatedExpression(string stored)
+    {
+        var arrow = stored.IndexOf(" ⇒ ", StringComparison.Ordinal);
+        if (arrow < 0) return stored;
+        var expression = stored[(arrow + " ⇒ ".Length)..];
+        var bindings = expression.IndexOf(" [", StringComparison.Ordinal);
+        if (bindings >= 0) expression = expression[..bindings];
+        expression = expression.Trim();
+        while (IsWrappedInParentheses(expression)) expression = expression[1..^1];
+        return expression;
+    }
+
+    private static bool IsWrappedInParentheses(string expression)
+    {
+        if (expression.Length < 2 || expression[0] != '(' || expression[^1] != ')') return false;
+        var depth = 0;
+        for (var index = 0; index < expression.Length; index++)
+        {
+            if (expression[index] == '(') depth++;
+            else if (expression[index] == ')' && --depth == 0 && index < expression.Length - 1) return false;
+            if (depth < 0) return false;
+        }
+        return depth == 0;
     }
 }

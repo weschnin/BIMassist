@@ -17,7 +17,7 @@ internal static class CatalogInteractionSpecs
     {
         QuantityRowOpensExactPositionEditor();
         ThemeSelectorIsAtTopRight();
-        WorkTabHeadersAreLargeAndBoldAtMinimumWidth();
+        WorkTabHeadersAreModeratelySizedAndBoldAtMinimumWidth();
         NewBgkIsCommittedAndRevealedThroughActiveFilter();
         CatalogRowsUseCompactLeftPaddingAndKeepExpanders();
         CatalogMappingActionRevealsExactTypeWithMultipleRules();
@@ -336,7 +336,7 @@ internal static class CatalogInteractionSpecs
         finally { w.Close(); }
     }
 
-    private static void WorkTabHeadersAreLargeAndBoldAtMinimumWidth()
+    private static void WorkTabHeadersAreModeratelySizedAndBoldAtMinimumWidth()
     {
         var oldTheme = ThemeService.Current;
         var w = Window(Fixture());
@@ -350,7 +350,7 @@ internal static class CatalogInteractionSpecs
                 new[] { "BGK-Katalog", "LV-Katalog", "Zuordnungen", "Mengenermittlung" }),
                 "The four work tabs must keep their exact string headers and order.");
             var bodySize = (double)w.FindResource("FontSize.Body");
-            var headingSize = (double)w.FindResource("FontSize.Heading");
+            const double tabHeaderSize = 18;
             var family = (FontFamily)w.FindResource("Font.Family");
             foreach (var theme in new[] { UiTheme.Light, UiTheme.Dark })
             {
@@ -367,8 +367,8 @@ internal static class CatalogInteractionSpecs
                     {
                         var label = Visual<TextBlock>(item).Single(text => Equals(text.Text, item.Header));
                         var state = $"{theme}, {(item.IsSelected ? "selected" : "unselected")}, '{item.Header}'";
-                        Check(label.FontSize == headingSize && label.FontWeight == FontWeights.Bold && Equals(label.FontFamily, family),
-                            $"{state}: expected rendered {family} {headingSize} DIP Bold; got {label.FontFamily} {label.FontSize} DIP {label.FontWeight}.");
+                        Check(label.FontSize == tabHeaderSize && label.FontWeight == FontWeights.Bold && Equals(label.FontFamily, family),
+                            $"{state}: expected rendered {family} {tabHeaderSize} DIP Bold; got {label.FontFamily} {label.FontSize} DIP {label.FontWeight}.");
                         Check(Equals(label.Foreground, w.FindResource("Brush.TextPrimary")), $"{state}: header must keep the theme foreground.");
                         var bounds = label.TransformToAncestor(tabs).TransformBounds(new Rect(label.RenderSize));
                         Check(label.IsVisible && label.ActualWidth >= label.DesiredSize.Width - 1

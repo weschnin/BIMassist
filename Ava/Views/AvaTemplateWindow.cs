@@ -276,7 +276,7 @@ public sealed class AvaTemplateWindow : Window
         // Style only the visible labels, leaving string headers and content typography intact.
         var tabLabel = new FrameworkElementFactory(typeof(W.TextBlock));
         tabLabel.SetBinding(W.TextBlock.TextProperty, new Binding());
-        tabLabel.SetResourceReference(W.TextBlock.FontSizeProperty, "FontSize.Heading");
+        tabLabel.SetValue(W.TextBlock.FontSizeProperty, 18d);
         tabLabel.SetValue(W.TextBlock.FontWeightProperty, FontWeights.Bold);
         var tabAncestor = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(W.TabItem), 1);
         tabLabel.SetBinding(W.TextBlock.FontFamilyProperty, new Binding(nameof(W.TabItem.FontFamily)) { RelativeSource = tabAncestor });

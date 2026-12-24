@@ -1454,8 +1454,8 @@ internal static class QuantityRunWindowTests
     {
         var record = Record() with
         {
-            FormulaWithParameters = "x * y [x ← Volumen | VOLUME | Instance | HOST_VOLUME_COMPUTED; y ← Länge | LENGTH | Instance | CURVE_ELEM_LENGTH]",
-            FormulaWithValues = "3.123456 * 2.987654"
+            FormulaWithParameters = "2*F [F ← Fläche | AREA | Instance | HOST_AREA_COMPUTED]",
+            FormulaWithValues = "2*F ⇒ (2*8,372) [F=8,372[m2]]"
         };
         var window = WithSettings(Run(record), new(), _ => { });
         try
@@ -1465,14 +1465,14 @@ internal static class QuantityRunWindowTests
             Check(((System.Windows.Data.Binding)result.Binding).StringFormat == "0.###", "Numeric result display must use max-three-decimal binding formatting.");
             var row = grid.Items[0];
             Check(Equals(Value(row, "Result"), 3.123m), "Display must round results through the shared helper.");
-            Check(Equals(Value(row, "FormulaWithParameters"), "x * y"), "Symbolic display must remove legacy technical source bindings through the shared helper.");
-            Check(Equals(Value(row, "FormulaWithValues"), "3.123 * 2.988"), "Numeric formula display must round literals through the shared helper.");
-            Check(record.Result == 3.123456m && record.FormulaWithValues == "3.123456 * 2.987654" && record.FormulaWithParameters.Contains("HOST_VOLUME_COMPUTED"),
+            Check(Equals(Value(row, "FormulaWithParameters"), "2*F"), "Symbolic display must remove legacy technical source bindings through the shared helper.");
+            Check(Equals(Value(row, "FormulaWithValues"), "2*8,372"), "Numeric formula display must keep only the substituted expression and its values.");
+            Check(record.Result == 3.123456m && record.FormulaWithValues == "2*F ⇒ (2*8,372) [F=8,372[m2]]" && record.FormulaWithParameters.Contains("HOST_AREA_COMPUTED"),
                 "Display cleanup must not mutate the stored full result or formulas.");
             var table = window.CaptureTable();
             var symbolicIndex = table.Columns.Select(column => column.Key).ToList().IndexOf("FormulaWithParameters");
             var numericIndex = table.Columns.Select(column => column.Key).ToList().IndexOf("FormulaWithValues");
-            Check(Equals(table.Rows[0][symbolicIndex], "x * y") && Equals(table.Rows[0][numericIndex], "3.123 * 2.988"),
+            Check(Equals(table.Rows[0][symbolicIndex], "2*F") && Equals(table.Rows[0][numericIndex], "2*8,372"),
                 "Excel must use the same cleaned display formulas, not hidden legacy metadata.");
         }
         finally { ClosePane(window); }
