@@ -54,7 +54,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
     private readonly QuantityGrid grid;
     private readonly Canvas columnSearchStrip = new() { Height = 32, ClipToBounds = true };
     private readonly RectangleGeometry columnSearchClip = new();
-    private readonly Dictionary<DataGridColumn, (Grid Slot, TextBox Input)> columnSearchInputs = [];
+    private readonly Dictionary<DataGridColumn, (Grid Slot, TextBox Input, Button Clear)> columnSearchInputs = [];
     private DispatcherOperation? columnSearchRefresh;
     private bool scrollToSearchMatch;
     private ScrollViewer? gridScrollViewer;
@@ -265,8 +265,10 @@ internal sealed class AvaQuantityRunWindow : UserControl
             CanUserSortColumns = true,
             CanUserReorderColumns = true,
             CanUserResizeColumns = true,
+            MinColumnWidth = 76, // Keep a usable text area beside the inline search-clear button.
             MaxColumnWidth = MaxPersistedColumnWidth,
             CanUserResizeRows = false,
+            RowHeight = double.NaN,
             SelectionMode = DataGridSelectionMode.Extended,
             SelectionUnit = DataGridSelectionUnit.FullRow,
             HeadersVisibility = DataGridHeadersVisibility.Column,
@@ -296,10 +298,6 @@ internal sealed class AvaQuantityRunWindow : UserControl
         AddColumn("BGK", nameof(RunRow.Bgk), 100, mandatory: true);
         AddColumn("Typ", nameof(RunRow.BgkTypeNumber), 85, mandatory: true);
         descriptionColumn = AddColumn("Beschreibung", nameof(RunRow.BgkTypeDescription), 120, mandatory: true);
-        var descriptionText = new Style(typeof(TextBlock), DataGridTextColumn.DefaultElementStyle);
-        // The spreadsheet/settings formats cap widths; exceptionally long text stays readable by wrapping.
-        descriptionText.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.Wrap));
-        descriptionColumn.ElementStyle = descriptionText;
 
         foreach (var column in grid.Columns.Where(column => column is not MandatoryColumn))
         {
@@ -312,6 +310,7 @@ internal sealed class AvaQuantityRunWindow : UserControl
             columnMenu.Items.Add(item);
         }
         grid.SetResourceReference(StyleProperty, "Ui.DataGrid");
+        grid.SetResourceReference(DataGrid.MinRowHeightProperty, "Size.Row");
         var pricedRowStyle = new Style(typeof(DataGridRow), (Style)FindResource("Ui.DataGridRow"));
         var missingPriceTrigger = new DataTrigger { Binding = new Binding(nameof(RunRow.MissingPrice)), Value = true };
         missingPriceTrigger.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension("Brush.Error")));
@@ -432,15 +431,31 @@ internal sealed class AvaQuantityRunWindow : UserControl
         var hint = ThemedText(new TextBlock { Text = "Suchen", IsHitTestVisible = false,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0),
             TextTrimming = TextTrimming.CharacterEllipsis }, "Brush.TextSecondary");
+        var clear = new Button { Content = "×", Width = 22, Height = 22, MinHeight = 0, Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 3, 0), IsTabStop = false, Visibility = Visibility.Collapsed,
+            ToolTip = $"Suche in {column.Header} leeren (Esc)" };
+        clear.SetResourceReference(StyleProperty, "GhostButton");
+        AutomationProperties.SetName(clear, $"Suche in {column.Header} leeren");
+        clear.Click += (_, _) => { input.Clear(); input.Focus(); };
+        input.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape || input.Text.Length == 0) return;
+            input.Clear();
+            e.Handled = true;
+        };
         input.TextChanged += (_, _) =>
         {
-            hint.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var hasText = input.Text.Length != 0;
+            hint.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
+            clear.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
             QueueColumnSearch(bringFirstIntoView: true);
         };
         input.GotKeyboardFocus += (_, _) => BringSearchInputIntoView(slot);
         slot.Children.Add(input);
         slot.Children.Add(hint);
-        columnSearchInputs.Add(column, (slot, input));
+        slot.Children.Add(clear);
+        columnSearchInputs.Add(column, (slot, input, clear));
         columnSearchStrip.Children.Add(slot);
     }
 
@@ -464,13 +479,23 @@ internal sealed class AvaQuantityRunWindow : UserControl
         var left = origin - gridScrollViewer.ContentHorizontalOffset;
         foreach (var column in ColumnsInPresentationOrder())
         {
-            var (slot, input) = columnSearchInputs[column];
+            var (slot, input, clear) = columnSearchInputs[column];
             slot.Visibility = column.Visibility;
             if (column.Visibility != Visibility.Visible) continue;
             input.TabIndex = column.DisplayIndex;
             Canvas.SetLeft(slot, left);
             slot.Width = column.ActualWidth;
-            left += column.ActualWidth;
+            var right = left + column.ActualWidth;
+            var visibleRight = Math.Min(right, columnSearchClip.Rect.Right);
+            var visibleWidth = visibleRight - Math.Max(left, origin);
+            // Keep the cross in the visible part of a clipped field when there is room
+            // for both it and some text. The field itself stays aligned with its header.
+            var clippedRight = input.Text.Length != 0 && visibleWidth >= clear.Width + 16 ? right - visibleRight : 0;
+            var margin = new Thickness(0, 0, 3 + clippedRight, 0);
+            if (clear.Margin != margin) clear.Margin = margin;
+            var padding = new Thickness(4, 0, input.Text.Length == 0 ? 4 : clear.Width + margin.Right + 2, 0);
+            if (input.Padding != padding) input.Padding = padding;
+            left = right;
         }
     }
 
@@ -1265,12 +1290,10 @@ internal sealed class AvaQuantityRunWindow : UserControl
             Mode = BindingMode.OneWay,
             StringFormat = property == nameof(RunRow.Result) ? ResultFormat : null
         };
-        if (IsPriceColumn(property))
-        {
-            var priceText = new Style(typeof(TextBlock), DataGridTextColumn.DefaultElementStyle);
-            priceText.Setters.Add(new Setter(TextBlock.TextAlignmentProperty, TextAlignment.Right));
-            column.ElementStyle = priceText;
-        }
+        var cellText = new Style(typeof(TextBlock), DataGridTextColumn.DefaultElementStyle);
+        cellText.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.Wrap));
+        if (IsPriceColumn(property)) cellText.Setters.Add(new Setter(TextBlock.TextAlignmentProperty, TextAlignment.Right));
+        column.ElementStyle = cellText;
         column.Width = new DataGridLength(width);
         if (mandatory) column.MinWidth = Math.Min(width, 100);
         column.CanUserReorder = true;

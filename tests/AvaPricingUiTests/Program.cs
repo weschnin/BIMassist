@@ -82,7 +82,8 @@ internal static class Program
             window.Width = window.MinWidth;
             ShowPane(window); Pump();
             var layout = (Grid)window.Content;
-            var toolbarButtons = Descendants(window).OfType<Button>().Where(button => button.Content is string && button.Name != "QuantityMissingSelectionDetails").ToArray();
+            var toolbarButtons = layout.Children.OfType<StackPanel>().SelectMany(Descendants).OfType<Button>()
+                .Where(button => button.Content is string && button.Name != "QuantityMissingSelectionDetails").ToArray();
             Check(toolbarButtons.Length >= 9 && toolbarButtons.Select(button => button.Content?.ToString()).Contains("Fehlende Elemente ▾"),
                 "Compact action dropdowns must keep every requested action reachable.");
             foreach (var theme in new[] { BIMassist.UI.Services.UiTheme.Light, BIMassist.UI.Services.UiTheme.Dark })

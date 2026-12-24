@@ -75,8 +75,9 @@ internal static class FileViewerUiTests
             owner.Show();
             owner.UpdateLayout();
             Program.Check(ReferenceEquals(Window.GetWindow(window), owner), "Mengenermittlung must attach directly to the real host, without a hidden window.");
-            var buttons = Descendants<Button>(window).ToDictionary(button => button.Content.ToString()!);
             var layout = (Grid)window.Content;
+            var buttons = layout.Children.OfType<StackPanel>().SelectMany(Descendants<Button>)
+                .ToDictionary(button => (string)button.Content);
             var x31Button = buttons["X31 Menge ▾"]; var x82Button = buttons["X82 LV ▾"];
             var recalculate = buttons["Mengenermittlung ▾"];
             var report = buttons["Ergebnisbericht speichern …"];

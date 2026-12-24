@@ -144,7 +144,7 @@ internal static class ExecuteTests
                 && record.Result == (formula ? expected * 2 : expected) && record.Unit == lv.Unit),
                 "Each target row must use the exact prior LV total (scaled in the formula) and retain its catalog unit.");
         });
-        foreach (var state in new[] { "two saved inputs", "second unmapped", "second newly mapped", "no saved run" })
+        foreach (var state in new[] { "two saved inputs", "second unmapped", "second newly mapped", "second condition not met", "no saved run" })
         Test($"sum of two cumulative LV positions uses only saved rows: {state}", f =>
         {
             var template = f.Template();
@@ -159,6 +159,15 @@ internal static class ExecuteTests
             var secondPosition = new MappingPosition { LvItemId = second,
                 Quantity = new() { Kind = QuantityKind.Constant, Source = null, ConstantValue = 3, Unit = "m3" } };
             if (state == "two saved inputs") positions.Add(secondPosition);
+            if (state == "second condition not met")
+            {
+                f.Instance.Parameters.Add(new("Baugrubentiefe", SpecTypeId.Length, 5d, StorageType.Double));
+                var depth = new ParameterSource { Name = "Baugrubentiefe", Kind = ParameterKind.ByName, Scope = ParameterScope.Instance, Spec = "LENGTH" };
+                template.Mappings.Add(new() { BgkKey = "001", TypeNumber = "02", Positions = [secondPosition], Conditions = [
+                    new() { Source = depth, Operator = ConditionOperator.Greater, Operand = OperandKind.Numeric, Number = 2m, Unit = "m" },
+                    new() { Source = depth, Operator = ConditionOperator.LessOrEqual, Operand = OperandKind.Numeric, Number = 4m, Unit = "m" }
+                ] });
+            }
             f.Remember(template);
             if (state != "no saved run")
             {
@@ -194,6 +203,15 @@ internal static class ExecuteTests
             Contains("Kumulierte LV-Menge [0020]", report.Text);
             Contains(state == "second unmapped" ? "in der aktuellen AVA-Vorlage keiner Mengenermittlung zugeordnet"
                 : "BGK-/Typzuordnung, Bedingungen und Berechnungsumfang", report.Text);
+            Contains("Letzter gespeicherter Lauf:", report.Text);
+            if (state == "second condition not met")
+            {
+                Contains("LV-Quelle [0020] (Leseneinheit: m3)", report.Text);
+                Contains("Quellregel: BGK 001 / Typ 02", report.Text);
+                Contains("Baugrubentiefe (Instanz) > 2 m", report.Text);
+                Contains("Baugrubentiefe (Instanz) ≤ 4 m", report.Text);
+                Check(!report.Text.Contains("Parameter 0020 | VOLUME", StringComparison.Ordinal), "The missing LV total must not be presented as a Revit parameter.");
+            }
             if (state == "second newly mapped")
             {
                 Equal(Result.Succeeded, AvaQuantityTakeoffCommand.Recalculate(f.Data.Application, false, run => updated = run,

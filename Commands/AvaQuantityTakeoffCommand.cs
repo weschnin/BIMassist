@@ -188,19 +188,30 @@ public sealed class AvaQuantityTakeoffCommand : IExternalCommand
                 return (sameSource, savedTemplate.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal));
             });
             var currentLv = new Lazy<Dictionary<string, LvEntry>>(() => template.EffectiveLvEntries.ToDictionary(entry => entry.Id, StringComparer.Ordinal));
-            var configuredQuantityIds = new Lazy<HashSet<string>>(() => template.Mappings.SelectMany(rule => rule.Positions)
-                .Where(position => position.Quantity != null).Select(position => position.LvItemId).ToHashSet(StringComparer.Ordinal));
+            var sourceRules = new Lazy<ILookup<string, (MappingRule Rule, QuantitySource Quantity)>>(() => template.Mappings
+                .SelectMany(rule => rule.Positions.Where(position => position.Quantity != null)
+                    .Select(position => (position.LvItemId, Rule: rule, Quantity: position.Quantity!)))
+                .ToLookup(item => item.LvItemId, item => (item.Rule, item.Quantity), StringComparer.Ordinal));
             TakeoffValue ReadCumulativeLvQuantity(ParameterSource source, string requestedUnit)
             {
                 if (!cumulativeLvQuantities.Value.TryGetValue(source.LvItemId, out var aggregate))
                 {
                     string missing = cumulativeRun == null ? "In diesem Projekt ist noch kein Mengenlauf gespeichert."
                         : "Im letzten gespeicherten Mengenlauf fehlt eine Mengenzeile für diese Position.";
-                    string remedy = configuredQuantityIds.Value.Contains(source.LvItemId)
+                    var rules = sourceRules.Value[source.LvItemId].ToArray();
+                    string remedy = rules.Length > 0
                         ? "BGK-/Typzuordnung, Bedingungen und Berechnungsumfang der Quellposition prüfen."
                         : "Die Position ist in der aktuellen AVA-Vorlage keiner Mengenermittlung zugeordnet. Zuerst eine Zuordnung mit Mengenregel anlegen.";
+                    string evidence = cumulativeRun == null ? "" : $"\nLetzter gespeicherter Lauf: {cumulativeRun.CreatedUtc:O}; Umfang: {cumulativeRun.ScopeDescription}.";
+                    if (rules.Length > 0)
+                    {
+                        evidence += "\nZuordnungen der Quellposition in der aktuellen Vorlage:\n" + string.Join("\n", rules.Take(5).Select(item =>
+                            $"Quellregel: BGK {item.Rule.BgkKey} / Typ {item.Rule.TypeNumber} – {TemplateValidator.DescribeConditions(item.Rule.Conditions)}; Menge: {item.Quantity}."));
+                        if (rules.Length > 5) evidence += $"\nWeitere Zuordnungen: {rules.Length - 5}.";
+                    }
                     throw new InvalidDataException($"Kumulierte LV-Menge [{source.Name}]: {missing} {remedy} "
-                        + "Die Quellposition berechnen und im Ergebnis prüfen. Sobald ihre Menge im gespeicherten Lauf vorliegt, die abhängige Position erneut berechnen.");
+                        + "Die Quellposition berechnen und im Ergebnis prüfen. Sobald ihre Menge im gespeicherten Lauf vorliegt, die abhängige Position erneut berechnen."
+                        + evidence);
                 }
                 if (!savedLv.Value.SameSource || !savedLv.Value.ById.TryGetValue(source.LvItemId, out var saved)
                     || !currentLv.Value.TryGetValue(source.LvItemId, out var current) || saved.BoqId != current.BoqId

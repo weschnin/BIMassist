@@ -497,6 +497,11 @@ internal static class QuantityRunWindowTests
             Settle();
             var idSearch = SearchBox(pane, "Revit-ElementID");
             var textSearch = SearchBox(pane, "Kurztext");
+            Button ClearButton(TextBox input) => VisualDescendants<Button>(VisualTreeHelper.GetParent(input))
+                .SingleOrDefault(button => Equals(button.Content, "×")) ?? throw new Exception("A column search field needs its own clear button.");
+            var clearId = ClearButton(idSearch);
+            var clearText = ClearButton(textSearch);
+            Check(!clearId.IsVisible && !clearText.IsVisible, "Empty search fields must not show a clear button.");
             Choose(pane, "Familie und Typ");
             var filter = OpenCellMenu(grid, "RevitElementId");
             Toggle(filter, "00997");
@@ -523,6 +528,13 @@ internal static class QuantityRunWindowTests
             idSearch.Text = "00"; // Only the literal displayed ID has the leading zeroes.
             textSearch.Text = "treffer";
             Settle();
+            var clearTopLeft = clearId.TranslatePoint(new Point(), idSearch);
+            var clearPoint = clearId.TranslatePoint(new Point(clearId.ActualWidth / 2, clearId.ActualHeight / 2), pane);
+            var clearHit = pane.InputHitTest(clearPoint) as DependencyObject;
+            while (clearHit is Visual && clearHit != clearId) clearHit = VisualTreeHelper.GetParent(clearHit);
+            Check(clearId.IsVisible && clearText.IsVisible && ReferenceEquals(clearHit, clearId) && clearTopLeft.X > 0
+                && clearTopLeft.X + clearId.ActualWidth <= idSearch.ActualWidth,
+                "A nonempty field must show a clickable clear button inside its right edge.");
             bool Highlighted(object item) => VisualDescendants<DataGridRow>(grid)
                 .Any(row => ReferenceEquals(row.Item, item) && Equals(row.BorderBrush, pane.FindResource("Brush.Warning")));
             Check(IsInGridViewport(grid, idColumn, first) && !IsInGridViewport(grid, idColumn, lastMatch),
@@ -541,8 +553,11 @@ internal static class QuantityRunWindowTests
             Settle();
             Check(IsInGridViewport(grid, idColumn, lastMatch) && Highlighted(lastMatch) && !Highlighted(manual),
                 "Later matches must become highlighted on manual scrolling without yanking the viewport back.");
-            idSearch.Clear();
-            textSearch.Clear();
+            clearId.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Settle();
+            Check(idSearch.Text == "" && !clearId.IsVisible && textSearch.Text == "treffer" && clearText.IsVisible,
+                "Clicking the cross must clear only its own field and hide its own button.");
+            clearText.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Settle();
             Check(!Highlighted(lastMatch) && ReferenceEquals(grid.SelectedItem, manual) && GridIds(grid).SequenceEqual(before),
                 "Clearing search must remove the visual marks only.");
@@ -582,7 +597,7 @@ internal static class QuantityRunWindowTests
                 "Each column must use a real themed TextBox in the search strip.");
             AssertAligned(originalHeader, resultSearch);
             var dataViewport = VisualDescendants<ScrollContentPresenter>(scroll).First();
-            Check(strip.ActualHeight <= 34 && dataViewport.ActualHeight >= 4 * grid.RowHeight && scroll.ScrollableHeight > 0,
+            Check(strip.ActualHeight <= 34 && dataViewport.ActualHeight >= 4 * (double)pane.FindResource("Size.Row") && scroll.ScrollableHeight > 0,
                 $"At minimum dimensions the search strip must be compact and leave data space (strip={strip.ActualHeight}, viewport={dataViewport.ActualHeight}).");
 
             result.DisplayIndex = 0;
@@ -629,6 +644,27 @@ internal static class QuantityRunWindowTests
             Check(resultSearch.IsVisible && resultSearch.Text == displayedResult && FirstHighlighted(),
                 "Showing the column again must retain its search text and restore matching marks.");
 
+            unitSearch.Text = "m";
+            resultHeader = ColumnHeader(grid, result.SortMemberPath);
+            thumb = (Thumb)resultHeader.Template.FindName("PART_RightHeaderGripper", resultHeader);
+            thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+            thumb.RaiseEvent(new DragDeltaEventArgs(-500, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+            thumb.RaiseEvent(new DragCompletedEventArgs(-500, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+            AssertAligned(ColumnHeader(grid, result.SortMemberPath), resultSearch);
+            var clear = VisualDescendants<Button>(originalSlot).Single(button => Equals(button.Content, "×"));
+            var clearEdge = clear.TranslatePoint(new Point(), resultSearch).X;
+            var textLeft = resultSearch.GetRectFromCharacterIndex(0, false).Left;
+            var textRight = resultSearch.GetRectFromCharacterIndex(displayedResult.Length - 1, true).Right;
+            var clearPoint = clear.TranslatePoint(new Point(clear.ActualWidth / 2, clear.ActualHeight / 2), pane);
+            var clearHit = pane.InputHitTest(clearPoint) as DependencyObject;
+            while (clearHit is Visual && clearHit != clear) clearHit = VisualTreeHelper.GetParent(clearHit);
+            Check(textLeft >= 0 && textRight > textLeft && textRight < clearEdge && clearEdge + clear.ActualWidth <= resultSearch.ActualWidth
+                && ReferenceEquals(clearHit, clear) && FirstHighlighted(), "At minimum column width, the typed value and the clear button must both fit.");
+            clear.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Settle();
+            Check(resultSearch.Text.Length == 0 && !clear.IsVisible && unitSearch.Text == "m" && FirstHighlighted(),
+                "The narrow field's clear button must clear only its own criterion.");
+
             var description = grid.Columns.Single(column => Equals(column.Header, "Beschreibung"));
             // Use the native horizontal scrollbar path: ScrollIntoView(item, column) tries
             // to reveal the whole column, which is not possible for this oversized header.
@@ -641,6 +677,36 @@ internal static class QuantityRunWindowTests
             var clip = strip.Clip.Bounds;
             Check(scroll.ContentHorizontalOffset > 0 && Math.Abs(clip.Left - dx) <= 1
                 && Math.Abs(clip.Width - headers.ActualWidth) <= 1, "Far search fields must scroll with the headers and clip to their viewport.");
+
+            var descriptionSearch = SearchBox(pane, "Beschreibung");
+            var descriptionClear = VisualDescendants<Button>(VisualTreeHelper.GetParent(descriptionSearch))
+                .Single(button => Equals(button.Content, "×"));
+            descriptionSearch.Text = "Beschreibung";
+            Settle();
+            var rightEnd = scroll.ContentHorizontalOffset;
+            var shift = Math.Min(120, (descriptionSearch.ActualWidth - clip.Width) / 2);
+            Check(shift > 30, "Fixture must have a description field wider than the viewport.");
+            foreach (var offset in new[] { rightEnd - shift, rightEnd - shift / 2, rightEnd })
+            {
+                scroll.ScrollToHorizontalOffset(offset);
+                Settle();
+                var inputLeft = descriptionSearch.TranslatePoint(new Point(), strip).X;
+                var inputRight = inputLeft + descriptionSearch.ActualWidth;
+                var buttonLeft = descriptionClear.TranslatePoint(new Point(), strip).X;
+                var buttonRight = buttonLeft + descriptionClear.ActualWidth;
+                if (offset < rightEnd) Check(inputRight > clip.Right + 1, "The description field's right edge must be clipped.");
+                var clearCenter = descriptionClear.TranslatePoint(new Point(descriptionClear.ActualWidth / 2, descriptionClear.ActualHeight / 2), pane);
+                var descriptionHit = pane.InputHitTest(clearCenter) as DependencyObject;
+                while (descriptionHit is Visual && descriptionHit != descriptionClear) descriptionHit = VisualTreeHelper.GetParent(descriptionHit);
+                Check(buttonLeft >= Math.Max(clip.Left, inputLeft) && buttonRight <= Math.Min(clip.Right, inputRight)
+                    && ReferenceEquals(descriptionHit, descriptionClear), "The clear button of an oversized column must follow its visible right edge.");
+            }
+            scroll.ScrollToHorizontalOffset(rightEnd - shift);
+            Settle();
+            descriptionClear.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Settle();
+            Check(descriptionSearch.Text.Length == 0 && !descriptionClear.IsVisible && unitSearch.Text == "m",
+                "Clearing a clipped field must still leave the other criterion untouched.");
 
             void AssertAligned(DataGridColumnHeader header, TextBox input)
             {
@@ -655,6 +721,53 @@ internal static class QuantityRunWindowTests
         }
         finally { ClosePane(pane); }
         Console.WriteLine("PASS: native styled, clipped column inputs track header scroll, drag resize, reorder and visibility at minimum size; localized display text is searchable.");
+    }
+
+    internal static void NarrowColumnsWrapAndGrowRows()
+    {
+        const string description = "Beschreibung mit mehreren Wörtern und einem SehrLangemZusammengesetztemBegriff";
+        const string shortText = "Kurzer Text, der in einem schmalen Feld trotzdem umbricht";
+        var pane = new AvaQuantityRunWindow(Run(Record("1") with { Kurztext = shortText, BgkTypeDescription = description },
+            Record("2") with { Kurztext = "Kurz", BgkTypeDescription = "Kurz" }), [], (_, _) => { },
+            () => { }, () => { }, _ => { }, _ => { }, settings: new AvaQuantityViewSettings { Grouping = "" });
+        try
+        {
+            ShowPane(pane);
+            var grid = Grid(pane);
+            var descriptions = grid.Columns.Single(column => Equals(column.Header, "Beschreibung"));
+            var shortTexts = grid.Columns.Single(column => Equals(column.Header, "Kurztext"));
+            descriptions.DisplayIndex = 0;
+            shortTexts.DisplayIndex = 1;
+            var first = grid.Items[0];
+            var second = grid.Items[1];
+            void Settle()
+            {
+                grid.ScrollIntoView(first);
+                pane.UpdateLayout();
+                pane.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                pane.UpdateLayout();
+            }
+            double Height(object item) => ((DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(item)).ActualHeight;
+            descriptions.Width = shortTexts.Width = new DataGridLength(540);
+            Settle();
+            var wideHeight = Height(first);
+            Check(Math.Abs(wideHeight - Height(second)) <= 1, "Wide columns must fit both rows on one line.");
+            descriptions.Width = new DataGridLength(105);
+            Settle();
+            Check(Height(first) > wideHeight + 10 && Math.Abs(Height(second) - wideHeight) <= 1
+                && ((TextBlock)descriptions.GetCellContent(first)).Text == description,
+                "A narrow description must wrap all of its text and grow only the affected row.");
+            descriptions.Width = new DataGridLength(540);
+            shortTexts.Width = new DataGridLength(105);
+            Settle();
+            Check(Height(first) > wideHeight + 10 && ((TextBlock)shortTexts.GetCellContent(first)).Text == shortText,
+                "Other text cells must also grow the row when their column narrows.");
+            shortTexts.Width = new DataGridLength(540);
+            Settle();
+            Check(Math.Abs(Height(first) - wideHeight) <= 1, "The row must shrink again when the text fits.");
+        }
+        finally { ClosePane(pane); }
+        Console.WriteLine("PASS: native row layout grows and shrinks with wrapped quantity-cell text.");
     }
 
     private static TextBox SearchBox(AvaQuantityRunWindow pane, string header) => VisualDescendants<TextBox>(pane)

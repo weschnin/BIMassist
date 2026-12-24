@@ -23,7 +23,7 @@ internal static class Program
         var cases = new Action[] { QuantityRunWindowTests.MandatoryCatalogColumns, QuantityRunWindowTests.DescriptionFitsAllRecords,
             QuantityRunWindowTests.NativeHeaderGrippersPersistManualWidths, QuantityRunWindowTests.ActionDropdownsFitTheirEntries,
             QuantityRunWindowTests.MarksCurrentRevitSelection, QuantityRunWindowTests.ColumnSearchOnlyHighlights,
-            QuantityRunWindowTests.ColumnSearchTracksNativeHeaders,
+            QuantityRunWindowTests.ColumnSearchTracksNativeHeaders, QuantityRunWindowTests.NarrowColumnsWrapAndGrowRows,
             QuantityRunWindowTests.X82QuantityChoice };
         var failures = new List<Exception>();
         foreach (var test in cases)

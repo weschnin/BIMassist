@@ -110,7 +110,10 @@ public static class QuantityTakeoff
                     }
                     catch (Exception ex) when (ex is InvalidDataException or OverflowException)
                     {
-                        failure = new InvalidDataException($"Parameter {source}; requested unit '{unit}': {ex.Message}", ex);
+                        string input = source.Kind == ParameterKind.CumulativeLvQuantity
+                            ? $"LV-Quelle [{source.Name}] (Leseneinheit: {unit})"
+                            : $"Parameter {source}; requested unit '{unit}'";
+                        failure = new InvalidDataException($"{input}: {ex.Message}", ex);
                         failedReads.Add(key, failure);
                         throw failure;
                     }
